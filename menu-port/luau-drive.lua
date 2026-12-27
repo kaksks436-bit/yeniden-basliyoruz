@@ -16,19 +16,9 @@ local function step(name, fn)
 	end
 end
 
--- the runner hands the module over either as a pre-compiled chunk (real Luau, no
--- loadstring) or as source text; both paths must agree.
-local lib
-if type(MODULE_CHUNK) == "function" then
-	lib = MODULE_CHUNK(function() return nil end)
-else
-	local chunk, compileError = loadstring(MODULE_SOURCE, "@Valkyrie")
-	if not chunk then
-		print("COMPILE FAIL :: " .. tostring(compileError))
-		return
-	end
-	lib = chunk(function() return nil end)
-end
+-- the runner provides a Bootstrap-shaped requireModule (luau-web has no loadstring)
+assert(type(requireModule) == "function", "driver needs the runner's requireModule")
+local lib = requireModule("Valkyrie")
 assert(type(lib) == "table", "module must return a table, got " .. typeof(lib))
 
 local window, tab, box

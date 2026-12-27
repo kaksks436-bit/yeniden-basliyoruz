@@ -2630,7 +2630,38 @@ function addons:Get() return self.Value end
 addons.Set = addons.SetValue
 addons.ChangeName = addons.SetText
 addons.SetTitle = addons.SetText
-addons.OnChanged = function(self, func) self.Changed = func end
+addons.OnChanged = function(self, func)
+	if func == nil then return end
+	local handlers = rawget(self, "ChangedHandlers")
+	if handlers == nil then
+		handlers = {}
+		-- a Callback registered first must keep running
+		if type(rawget(self, "Changed")) == "function" then
+			table.insert(handlers, rawget(self, "Changed"))
+		end
+		rawset(self, "ChangedHandlers", handlers)
+		self.Changed = function(...)
+			local snapshot = {}
+			for index = 1, #handlers do snapshot[index] = handlers[index] end
+			for _, handler in ipairs(snapshot) do fireSignal(handler, ...) end
+		end
+	end
+	table.insert(handlers, func)
+end
+
+-- generic fallback: element types that got a bespoke SetValues override it above,
+-- everything else still has to tolerate the call (Main uses it on dropdowns)
+function addons:SetValues(values)
+	if typeof(values) ~= "table" then return end
+	if tonumber(values.Min) ~= nil then self.Min = tonumber(values.Min) end
+	if tonumber(values.Max) ~= nil then self.Max = tonumber(values.Max) end
+	if values.Values ~= nil or #values > 0 then
+		self.Values = values.Values or values
+		if self.UIElement ~= nil and type(self.UIElement.Refresh) == "function" then
+			self.UIElement:Refresh(self.Values)
+		end
+	end
+end
 addons.OnClick = function(self, func) self.Clicked = func end
 addons.RunCallback = function(self) self:DoClick() end
 

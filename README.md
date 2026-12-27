@@ -45,6 +45,15 @@ hiçbir `bvc` token'ı kalmaz):
 cd menu-port && python3 build.py
 ```
 
+### Hata raporlayıcı (yükleme hatası ekranda görünür)
+
+`script`'in Bootstrap'i, `Main` içindeki bir hatayı `xpcall` ile yakalayıp **cleanup**'ı
+çalıştırıyor ve sadece `warn()` ile konsola yazıyor — yani konsola bakmayan biri için
+belirti şudur: **yükleme ekranı gelir, kaybolur ve menü hiç gelmez** (cleanup tüm UI'yi
+yok ettiği için). `build.py` bu yüzden Bootstrap'e bağımlılıksız bir hata kutusu enjekte
+eder (`menu-port/onerror.py`): hata metnini ekrana çizer, tıklayınca kapanır, 120 sn'de
+kendi düşer. Kapatmak için `build.py` içinde `ON_ERROR_BOX = False`.
+
 ### Doğrulama
 
 ```sh
@@ -56,9 +65,21 @@ node .tools/luau-check.mjs ana-script.lua ana-script /tmp/merged/*.luau
 cd menu-port && /tmp/luav/bin/python -c \
   'from lupa import LuaRuntime; LuaRuntime().execute(open("smoke.lua").read())'
 
-# 3) Gerçek Luau VM çalıştırması — mock Roblox DOM'u üzerinde modül + facade
-node .tools/run-luau.mjs
+# 3) Gerçek Luau VM çalıştırmaları (node .tools/compose.mjs)
+node .tools/compose.mjs             # facade + UI: 19 adım
+node .tools/compose.mjs --integrate # gerçek Presentation/Startup/Neon + facade: 11 adım
+node .tools/compose.mjs --boot      # tüm Main modülü, Bootstrap gibi; menü inşa edilmeli
 ```
+
+`--boot` en kapsamlısı: `script`'in 26.000 satırlık `Main` modülünü mock Roblox dünyası
+üzerinde Bootstrap'in yaptığı sırada çalıştırır ve `MainFrame.Visible = true` olana kadar
+takip eder (`luau-drive`/`integrate` tek başına bunu göremez, çünkü menüyü görünür kılan
+`Startup` modülünün gecikmeli `window:Toggle(true)` çağrısıdır).
+
+`python3 build.py` artık kendi çıktısını doğrular: üretilen dosyadaki **10 gömülü modülün
+her birini + dış loader'ı gerçek Luau derleyicisinden geçirir**, biri derlenmezse build
+başarısız sayılır (`menu-port/check_build.py`). Not: `luau-web`'in `loadstring`'i hata
+fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return tipine bakıyor.
 
 2026-12-27 itibarıyla üçü de yeşil: Luau derleme OK, `SMOKE OK (432 instances)`,
 `LUAU DRIVER: 19 passed, 0 failed`.
