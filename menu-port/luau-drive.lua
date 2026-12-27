@@ -272,6 +272,38 @@ step("theme pipeline", function()
 	lib:SetBackgroundImage("123456")
 end)
 
+-- Roblox RAISES on Enum.Font[<unknown name>] instead of returning nil, and a Font value's
+-- .Family is an asset path ("rbxasset://fonts/families/GothamSSm.json") that is never a
+-- valid member name.  Feeding such a name through the theme pipeline used to abort the
+-- whole startup, so the resolution rules below are pinned rather than assumed.
+step("font resolution is total", function()
+	local okRaw, rawError = pcall(function() return Enum.Font["GothamSSm"] end)
+	assert(okRaw == false and string.find(tostring(rawError), "valid member", 1, true) ~= nil,
+		"the mock must reproduce Roblox's raising enum index")
+	assert(Enum.Font.Gotham ~= nil, "a known member still indexes")
+
+	local okScheme = pcall(function()
+		lib.Scheme = { Font = Font.fromEnum(Enum.Font.GothamMedium) }
+	end)
+	assert(okScheme, "scheme swap with a Font value must not raise")
+	assert(typeof(lib.Font) == "EnumItem" and lib.Font.Name == "GothamMedium",
+		"got " .. tostring(lib.Font and lib.Font.Name))
+	assert(typeof(lib.FontFace) == "Font", "FontFace stays a Font value")
+
+	assert(pcall(function() lib:SetFont("rbxasset://fonts/families/GothamSSm.json") end),
+		"family asset path must not raise")
+	assert(lib.Font.Name == "Gotham", "family path resolves to its enum member, got " .. tostring(lib.Font.Name))
+
+	assert(pcall(function() lib:SetFont("NoSuchFontAtAll") end), "unknown font name must not raise")
+	assert(typeof(lib.Font) == "EnumItem", "unknown font name falls back to a real member")
+
+	assert(pcall(function() lib:SetFont(Font.fromEnum(Enum.Font.SourceSans)) end), "Font value through SetFont")
+	assert(lib.Font.Name == "SourceSans", "got " .. tostring(lib.Font.Name))
+
+	assert(pcall(function() lib:SetFont(Enum.Font.Arcade) end), "EnumItem path intact")
+	assert(lib.Font.Name == "Arcade", "Enum.Font member round trip")
+end)
+
 step("keybind engine", function()
 	lib.ToggleKeybind = Enum.KeyCode.RightShift
 	lib.KeybindFrame = lib.KeybindFrame or { Visible = true }

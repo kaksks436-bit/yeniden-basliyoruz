@@ -93,6 +93,44 @@ yok ettiği için). `build.py` bu yüzden Bootstrap'e bağımlılıksız bir hat
 eder (`menu-port/onerror.py`): hata metnini ekrana çizer, tıklayınca kapanır, 120 sn'de
 kendi düşer. Kapatmak için `build.py` içinde `ON_ERROR_BOX = False`.
 
+### Enum isimleri (gerçek Roblox'ta çıkan ilk hata)
+
+Gerçek istemcide görülen hata:
+
+```
+rbxasset://fonts/families/GothamSSm.json is not a valid member of "Enum.Font"
+  Resonance/Valkyrie:1984 function __newindex
+  Resonance/Valkyrie:3767
+  Resonance/ThemeManager:465 function SetDefaultTheme
+  Resonance/Main:26024
+```
+
+Sebep: Roblox'ta bir enum'a **tanınmayan bir isimle** erişmek `nil` dönmez, **hata
+fırlatır**. Yani `Enum.Font[x] or Enum.Font.Gotham` satırındaki fallback ölüdür. Bu
+senaryoda `x`, `Font.fromEnum(Enum.Font.Gotham).Family` değeriydi — yani bir enum üye
+adı değil, bir **asset yolu**. Zincir: Main sabit paletini `ThemeManager:SetDefaultTheme`
+ile uygular → ThemeManager `Library.Scheme = ...` yazar → port'un `__newindex`'i
+`pushPalette`'i çağırır → oradaki ham `Enum.Font[fontFace]` patlar → hata
+`requireModule("Main")`'den dışarı kaçar → Bootstrap cleanup'ı çalıştırır → menü hiç
+görünmez.
+
+Üç katman düzeltildi:
+
+1. **Port (facade):** tüm dinamik enum erişimleri `enumMember` / `fontEnum` üzerinden;
+   `rbxasset://fonts/families/<X>.json` → `<X>` soyulur, `GothamSSm → Gotham` gibi
+   aile takma adları çözülür, bulunamazsa `Enum.Font.Gotham`'a düşülür.
+2. **Script:** `build.py`, `Enum.Font[...]` ile yapılan **6 dinamik erişimin** her birini
+   modülüne enjekte ettiği `VALKYRIEFontMember(name)` helper'ına çevirir (bilinmeyen isim
+   `nil` döner, hata değil). Tema dosyalarındaki `FontFace` serbest metin olduğu için
+   `SetDefaultTheme`'e ayrıca açık bir fallback eklendi.
+3. **Mock:** `Enum.Font` artık gerçek 53 üyeyle **strict** — bilinmeyen isimde hata
+   fırlatıyor — ve `Font.fromEnum` gerçek aile yollarını (`rbxasset://fonts/families/
+   GothamSSm.json`) üretiyor. Bu sayede hata sınıffı harness'te de görünüyor; düzeltmeyi
+   geri alırsanız `theme pipeline` adımı **birebir bu mesajla** kırmızıya dönüyor.
+
+Ayrıca `menu-port/integrate.lua`daki `ThemeManager:SetDefaultTheme survives the facade`
+adımı, kullanıcının hatasındaki tam zinciri (ThemeManager → facade → font) test ediyor.
+
 ### Doğrulama
 
 ```sh
@@ -100,13 +138,13 @@ kendi düşer. Kapatmak için `build.py` içinde `ON_ERROR_BOX = False`.
 python3 .tools/extract-sources.py ana-script.lua /tmp/merged
 node .tools/luau-check.mjs ana-script.lua ana-script /tmp/merged/*.luau
 
-# 2) Lua 5.5 (lupa) smoke harness — 19 adım
+# 2) Lua 5.5 (lupa) smoke harness — 19 adım (menu-port/ içinde çalıştır)
 cd menu-port && /tmp/luav/bin/python -c \
   'from lupa import LuaRuntime; LuaRuntime().execute(open("smoke.lua").read())'
 
 # 3) Gerçek Luau VM çalıştırmaları (node .tools/compose.mjs)
-node .tools/compose.mjs             # facade + UI: 19 adım
-node .tools/compose.mjs --integrate # gerçek Presentation/Startup/Neon + facade: 11 adım
+node .tools/compose.mjs             # facade + UI: 22 adım
+node .tools/compose.mjs --integrate # gerçek Presentation/Startup/Neon/ThemeManager + facade: 12 adım
 node .tools/compose.mjs --boot      # tüm Main modülü, Bootstrap gibi; menü inşa edilmeli
 ```
 
@@ -121,9 +159,9 @@ başarısız sayılır (`menu-port/check_build.py`). Not: `luau-web`'in `loadstr
 fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return tipine bakıyor.
 
 2026-12-27 itibarıyla dördü de yeşil: Luau derleme OK, `SMOKE OK (432 instances)`,
-`LUAU DRIVER: 21 passed, 0 failed`,
-`INTEGRATION: 11 passed, 0 failed` ve `VERDICT: MENU BUILT | checks 15/15`
-(target actions dispatch dahil).
+`LUAU DRIVER: 22 passed, 0 failed`,
+`INTEGRATION: 12 passed, 0 failed` ve `VERDICT: MENU BUILT | checks 15/15`
+(target actions dispatch + font/enum hattı dahil).
 
 > **Not:** Bu testler Roblox içinde çalıştırılmadı; Lua VM'i ve Roblox API'sinin
 > taklitleri (mock) üzerinden doğrulandı. Gerçek istemcide görsel/performans

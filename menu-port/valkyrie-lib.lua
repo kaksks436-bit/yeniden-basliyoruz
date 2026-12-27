@@ -139,6 +139,76 @@ local schemeAlias = {
 	Outline = "OutlineColor",
 }
 
+-- Indexing an enum with a name Roblox does not know RAISES ("X is not a valid member
+-- of \"Enum.Font\"") rather than returning nil.  Themes, save files and Font values all
+-- hand names to this module, so every dynamic enum lookup goes through enumMember.
+local memberCache = {}
+
+local function enumMember(enumType, name)
+	if enumType == nil or type(name) ~= "string" or name == "" then return nil end
+	local cacheKey = tostring(enumType.Name) .. "." .. name
+	local cached = memberCache[cacheKey]
+	if cached ~= nil then return cached == false and nil or cached end
+	local found = nil
+	local ok, items = pcall(function() return enumType:GetEnumItems() end)
+	if ok and type(items) == "table" then
+		for _, item in ipairs(items) do
+			memberCache[tostring(enumType.Name) .. "." .. item.Name] = item
+			if item.Name == name then found = item end
+		end
+	end
+	memberCache[cacheKey] = found or false
+	return found
+end
+
+-- a Font value reports its family as an asset path, never as an enum name, and some
+-- families are spelled differently from the Enum.Font member that stands for them
+-- ("GothamSSm.json" is Enum.Font.Gotham).  Anything not listed here is tried verbatim.
+local fontFamilies = {
+	GothamSSm = "Gotham",
+	Gotham = "Gotham",
+	Montserrat = "Gotham",
+	MontserratMedium = "GothamMedium",
+	MontserratBold = "GothamBold",
+	MontserratBlack = "GothamBlack",
+	Inconsolata = "Code",
+	PressStart2P = "Arcade",
+	Zekton = "SciFi",
+	ComicNeueAngular = "Cartoon",
+	Guru = "Garamond",
+	AccanthisADFStdNoThree = "Bodoni",
+	RobotoLight = "Roboto",
+	SourceSansPro = "SourceSans",
+	BuilderSansExtrabold = "BuilderSansExtraBold",
+	BuilderSansSemibold = "BuilderSansBold",
+}
+
+local function fontEnum(value)
+	if value == nil then return nil end
+	local candidates = {}
+	local kind = typeof(value)
+	if kind == "EnumItem" then
+		table.insert(candidates, value.Name)
+	elseif kind == "Font" then
+		table.insert(candidates, tostring(value.Family))
+		table.insert(candidates, tostring(value))
+	elseif kind == "string" then
+		table.insert(candidates, trim(value))
+	end
+	local path = candidates[1]
+	if type(path) == "string" then
+		path = (path:gsub("^rbxasset://fonts/families/", ""))
+		path = (path:gsub("%.json$", ""))
+		path = (path:gsub("%.ttf$", ""))
+		table.insert(candidates, 1, fontFamilies[path] or path)
+	end
+	for _, candidate in ipairs(candidates) do
+		local found = enumMember(Enum.Font, candidate)
+		if found ~= nil then return found end
+	end
+	return nil
+end
+
 local function resolvePalette()
 	for key, fallback in pairs(defaultColors) do
 		local value = scheme[key]
@@ -167,7 +237,9 @@ end
 
 pushPalette = function()
 	resolvePalette()
-	local enum = Enum.Font[fontFace] or Enum.Font.Gotham
+	-- fontFace can be a family asset path coming out of a Font value
+	local enum = fontEnum(fontFace) or fontEnum(scheme.Font) or Enum.Font.Gotham
+	fontFace = enum.Name
 	Library.Font = enum
 	Library.FontFace = Font.fromEnum(enum)
 	UI:SetColors({
@@ -346,15 +418,13 @@ function Library:SetFont(value)
 		scheme.Font = value
 	elseif typeof(value) == "Font" then
 		Library.FontFace = value
-		local match = nil
-		for _, font in pairs(Enum.Font:GetEnumItems()) do
-			if font.Name == tostring(value.Family) then match = font break end
-		end
-		Library.Font = match or Enum.Font.Gotham
-		fontFace = Library.Font.Name
+		local match = fontEnum(value) or Enum.Font.Gotham
+		Library.Font = match
+		fontFace = match.Name
 		scheme.Font = value
 	elseif typeof(value) == "string" then
-		Library:SetFont(Enum.Font[trim(value)] or Enum.Font.Gotham)
+		-- an unknown name must fall back, never reach a dynamic enum index
+		Library:SetFont(fontEnum(value) or Enum.Font.Gotham)
 		return
 	else
 		return
@@ -466,7 +536,7 @@ local function pickerDown(self)
 	if special ~= nil then
 		return UserInputService:IsMouseButtonPressed(special)
 	end
-	local code = Enum.KeyCode[self.Value]
+	local code = enumMember(Enum.KeyCode, self.Value)
 	return code ~= nil and UserInputService:IsKeyDown(code)
 end
 

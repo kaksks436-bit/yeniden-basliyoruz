@@ -1956,6 +1956,76 @@ local schemeAlias = {
 	Outline = "OutlineColor",
 }
 
+-- Indexing an enum with a name Roblox does not know RAISES ("X is not a valid member
+-- of \"Enum.Font\"") rather than returning nil.  Themes, save files and Font values all
+-- hand names to this module, so every dynamic enum lookup goes through enumMember.
+local memberCache = {}
+
+local function enumMember(enumType, name)
+	if enumType == nil or type(name) ~= "string" or name == "" then return nil end
+	local cacheKey = tostring(enumType.Name) .. "." .. name
+	local cached = memberCache[cacheKey]
+	if cached ~= nil then return cached == false and nil or cached end
+	local found = nil
+	local ok, items = pcall(function() return enumType:GetEnumItems() end)
+	if ok and type(items) == "table" then
+		for _, item in ipairs(items) do
+			memberCache[tostring(enumType.Name) .. "." .. item.Name] = item
+			if item.Name == name then found = item end
+		end
+	end
+	memberCache[cacheKey] = found or false
+	return found
+end
+
+-- a Font value reports its family as an asset path, never as an enum name, and some
+-- families are spelled differently from the Enum.Font member that stands for them
+-- ("GothamSSm.json" is Enum.Font.Gotham).  Anything not listed here is tried verbatim.
+local fontFamilies = {
+	GothamSSm = "Gotham",
+	Gotham = "Gotham",
+	Montserrat = "Gotham",
+	MontserratMedium = "GothamMedium",
+	MontserratBold = "GothamBold",
+	MontserratBlack = "GothamBlack",
+	Inconsolata = "Code",
+	PressStart2P = "Arcade",
+	Zekton = "SciFi",
+	ComicNeueAngular = "Cartoon",
+	Guru = "Garamond",
+	AccanthisADFStdNoThree = "Bodoni",
+	RobotoLight = "Roboto",
+	SourceSansPro = "SourceSans",
+	BuilderSansExtrabold = "BuilderSansExtraBold",
+	BuilderSansSemibold = "BuilderSansBold",
+}
+
+local function fontEnum(value)
+	if value == nil then return nil end
+	local candidates = {}
+	local kind = typeof(value)
+	if kind == "EnumItem" then
+		table.insert(candidates, value.Name)
+	elseif kind == "Font" then
+		table.insert(candidates, tostring(value.Family))
+		table.insert(candidates, tostring(value))
+	elseif kind == "string" then
+		table.insert(candidates, trim(value))
+	end
+	local path = candidates[1]
+	if type(path) == "string" then
+		path = (path:gsub("^rbxasset://fonts/families/", ""))
+		path = (path:gsub("%.json$", ""))
+		path = (path:gsub("%.ttf$", ""))
+		table.insert(candidates, 1, fontFamilies[path] or path)
+	end
+	for _, candidate in ipairs(candidates) do
+		local found = enumMember(Enum.Font, candidate)
+		if found ~= nil then return found end
+	end
+	return nil
+end
+
 local function resolvePalette()
 	for key, fallback in pairs(defaultColors) do
 		local value = scheme[key]
@@ -1984,7 +2054,9 @@ end
 
 pushPalette = function()
 	resolvePalette()
-	local enum = Enum.Font[fontFace] or Enum.Font.Gotham
+	-- fontFace can be a family asset path coming out of a Font value
+	local enum = fontEnum(fontFace) or fontEnum(scheme.Font) or Enum.Font.Gotham
+	fontFace = enum.Name
 	Library.Font = enum
 	Library.FontFace = Font.fromEnum(enum)
 	UI:SetColors({
@@ -2163,15 +2235,13 @@ function Library:SetFont(value)
 		scheme.Font = value
 	elseif typeof(value) == "Font" then
 		Library.FontFace = value
-		local match = nil
-		for _, font in pairs(Enum.Font:GetEnumItems()) do
-			if font.Name == tostring(value.Family) then match = font break end
-		end
-		Library.Font = match or Enum.Font.Gotham
-		fontFace = Library.Font.Name
+		local match = fontEnum(value) or Enum.Font.Gotham
+		Library.Font = match
+		fontFace = match.Name
 		scheme.Font = value
 	elseif typeof(value) == "string" then
-		Library:SetFont(Enum.Font[trim(value)] or Enum.Font.Gotham)
+		-- an unknown name must fall back, never reach a dynamic enum index
+		Library:SetFont(fontEnum(value) or Enum.Font.Gotham)
 		return
 	else
 		return
@@ -2283,7 +2353,7 @@ local function pickerDown(self)
 	if special ~= nil then
 		return UserInputService:IsMouseButtonPressed(special)
 	end
-	local code = Enum.KeyCode[self.Value]
+	local code = enumMember(Enum.KeyCode, self.Value)
 	return code ~= nil and UserInputService:IsKeyDown(code)
 end
 
@@ -18687,6 +18757,14 @@ getgenv().Library = Library
 return Library
 ]====]
 sources.ThemeManager = [====[
+-- guarded font lookup: an unknown name returns nil instead of raising
+local function VALKYRIEFontMember(name)
+	if type(name) ~= "string" or name == "" then return nil end
+	local ok, member = pcall(function() return Enum.Font[name] end)
+	if ok and member ~= nil then return member end
+	return nil
+end
+
 local cloneref = (cloneref or clonereference or function(instance: any)
     return instance
 end)
@@ -19139,8 +19217,9 @@ function ThemeManager:SetDefaultTheme(Theme: any)
         FinalTheme.FontFace = FontFace.Name
 
     elseif FontFaceType == "string" then
-        LibraryScheme.Font = Font.fromEnum(Enum.Font[FontFace] :: Enum.Font)
-        FinalTheme.FontFace = FontFace
+        local ThemeFont = VALKYRIEFontMember(FontFace) or Enum.Font.Gotham
+        LibraryScheme.Font = Font.fromEnum(ThemeFont)
+        FinalTheme.FontFace = ThemeFont.Name
     
     else
         LibraryScheme.Font = Font.fromEnum(Enum.Font.Code)
@@ -19332,8 +19411,8 @@ function ThemeManager:ApplyThemeData(ThemeData: any): (boolean, string?)
         local FinalValue = Value
 
         if Index == "FontFace" then
-            if typeof(Value) ~= "string" or not Enum.Font[Value] then continue end
-            ThemeManager.Library:SetFont(Enum.Font[Value])
+            if typeof(Value) ~= "string" or not VALKYRIEFontMember(Value) then continue end
+            ThemeManager.Library:SetFont(VALKYRIEFontMember(Value))
 
         elseif Index == "BackgroundImage" then
             if typeof(Value) ~= "string" then continue end
@@ -19806,7 +19885,7 @@ function ThemeManager:CreateThemeManager(Themesbox: any)
     AccentColor:OnChanged(UpdateTheme)
     OutlineColor:OnChanged(UpdateTheme)
     FontColor:OnChanged(UpdateTheme)
-    FontFace:OnChanged(function(Value) ThemeManager.Library:SetFont(Enum.Font[Value]) end)
+    FontFace:OnChanged(function(Value) ThemeManager.Library:SetFont(VALKYRIEFontMember(Value)) end)
     BackgroundImage:OnChanged(function(Value) ThemeManager.Library:SetBackgroundImage(Value) end)
 
     ThemeManager:LoadDefault()
@@ -21184,7 +21263,7 @@ function Neon.Attach(library, window)
     local frame = window.MainFrame
     local state = {theme="Valkyrie", intensity=22, density=8, speed=1, glow=18,
         background=false, particles=false, grid=false, clicks="Minimal", reduced=false,
-        sounds=false, volume=0.15, soundId="", accent=palettes.Valkyrie[1], base=palettes.Valkyrie[3]}
+        sounds=false, volume=0.15, soundId="", accent=palettes.Cyberpunk[1], base=palettes.Cyberpunk[3]}
     local controller = {State=state}
     library.ValkyrieNeon = controller
     local alive, activeBursts, lastSound = true, 0, 0
@@ -21437,6 +21516,14 @@ return Neon
 
 ]====]
 sources.Main = [====[
+-- guarded font lookup: an unknown name returns nil instead of raising
+local function VALKYRIEFontMember(name)
+	if type(name) ~= "string" or name == "" then return nil end
+	local ok, member = pcall(function() return Enum.Font[name] end)
+	if ok and member ~= nil then return member end
+	return nil
+end
+
 local requireModule, reloadPath, registerCleanup = ...
 local cloneref = cloneref or clonereference or function(value) return value end
 local gethui = gethui or get_hidden_gui or function() return game:GetService("CoreGui") end
@@ -27821,7 +27908,7 @@ end
 								local flag12 = str5:match("Bold$") ~= nil
 
 								local ok, result = pcall(function()
-									return Enum.Font[str6]
+									return VALKYRIEFontMember(str6)
 								end)
 
 								if not (ok and result) then
@@ -47101,7 +47188,7 @@ Escape Timer: %*]]
 		local Typography = tbl15.Settings:AddLeftGroupbox("Font", "type")
 		Typography:AddDropdown("ValkyrieFont", {
 			Text = "Font", Values = {"Gotham", "SourceSans", "Roboto"}, Default = "Gotham",
-			Callback = function(value) lib:SetFont(Enum.Font[value]) end,
+			Callback = function(value) lib:SetFont(VALKYRIEFontMember(value)) end,
 		})
 	end
 
@@ -47470,7 +47557,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 	})
 
 	-- Restore the saved font after the fixed palette initializes.
-	lib:SetFont(Enum.Font[options.ValkyrieFont.Value or "Gotham"])
+	lib:SetFont(VALKYRIEFontMember(options.ValkyrieFont.Value or "Gotham"))
 	lib.ValkyrieNeon:ApplyTheme()
 	lib.ValkyrieNeon:RefreshMotion()
 
