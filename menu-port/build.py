@@ -60,7 +60,7 @@ def _font_guard(name):
             "local function VALKYRIEFontMember(name)\n"
             "\tif type(name) ~= \"string\" or name == \"\" then return nil end\n"
             "\tlocal ok, member = pcall(function() return Enum.Font[name] end)\n"
-            "\tif ok and member ~= nil then return member end\n"
+            "\tif ok and typeof(member) == \"EnumItem\" then return member end\n"
             "\treturn nil\n"
             "end\n"
         )
@@ -69,6 +69,32 @@ def _font_guard(name):
 
 ENUM_FONT_INDEX = re.compile(r"Enum\.Font\[([^\]\n]+)\]")
 MODULE_BLOCK = re.compile(r"^sources\.([A-Za-z]+) = \[====\[", re.M)
+
+
+# The Roblox Font enum, exactly as documented (53 members).  Gotham/GothamMedium/... are
+# "removed" but still index fine (they render Montserrat); family file names such as
+# GothamSSm are NOT members, which is the whole reason the theme pipeline crashed.
+ROBLOX_FONT_MEMBERS = frozenset("""
+Legacy Arial ArialBold SourceSans SourceSansBold SourceSansLight SourceSansItalic Bodoni
+Garamond Cartoon Code Highway SciFi Arcade Fantasy Antique SourceSansSemibold Gotham
+GothamMedium GothamBold GothamBlack AmaticSC Bangers Creepster DenkOne Fondamento FredokaOne
+GrenzeGotisch IndieFlower JosefinSans Jura Kalam LuckiestGuy Merriweather Michroma Nunito
+Oswald PatrickHand PermanentMarker Roboto RobotoCondensed RobotoMono Sarpanch SpecialElite
+TitilliumWeb Ubuntu BuilderSans BuilderSansMedium BuilderSansBold BuilderSansExtraBold
+Arimo ArimoBold Unknown
+""".split())
+
+FONT_STATIC_USE = re.compile(r"Enum\.Font\.([A-Za-z][A-Za-z0-9_]*)")
+
+
+def audit_font_usage(text, label):
+    """A typo in a static font member is a hard crash in a real client, and the mock
+    cannot see it because it indexes the same table it built -- so check the names."""
+    bad = sorted(set(FONT_STATIC_USE.findall(text)) - ROBLOX_FONT_MEMBERS)
+    if bad:
+        raise SystemExit("font audit: %s uses %s, which is not in Roblox's Font enum" % (
+            label, ", ".join("Enum.Font." + name for name in bad)))
+    print("font audit: %s only names real Enum.Font members" % label)
 
 
 def guard_font_lookups(text):
@@ -189,6 +215,7 @@ def main():
     ui = read(UI).rstrip("\n")
     lib = read(LIB).rstrip("\n")
     combined = HEADER + ui + MIDDLE + lib + "\n"
+    audit_font_usage(combined, "the valkyrie module")
     closer = "]" + BRACKET + "]"
     if closer in combined:
         raise SystemExit("the long-bracket terminator appears inside the module source")
@@ -210,6 +237,7 @@ def main():
         target_actions.report()
 
     merged = guard_font_lookups(merged)
+    audit_font_usage(merged, "the merged script")
 
     if ON_ERROR_BOX:
         merged = onerror.apply(merged, check)
