@@ -289,6 +289,80 @@ step("keybind engine", function()
 	lib:Toggle(false)
 end)
 
+step("multi dropdown value shape", function()
+	local shapeBox = tab:AddLeftGroupbox("Multi shape", "list-checks")
+	local picked = nil
+	local dd = shapeBox:AddDropdown("MultiShapeDD", {
+		Text = "Shape",
+		Values = { "Kick", "Sky", "Fling" },
+		Multi = true,
+		AllowNull = true,
+		Callback = function(value) picked = value end,
+	})
+	assert(type(dd.Value) == "table", "a multi dropdown starts with a table value")
+
+	-- Main reads these as sets: targetMethods.Kick, tbl7.Auras["Sky"], and
+	-- SelectedPlayers keyed by Player instances
+	dd:SetValue({ Sky = true, Fling = true })
+	assert(type(picked) == "table", "the callback receives a table")
+	assert(picked.Sky == true and picked.Fling == true, "value must be keyed by the item")
+	assert(picked[1] == nil, "value must not be an array, got #" .. tostring(#picked))
+	assert(dd.Value.Sky == true, "the stored value matches")
+
+	-- the shape it emits has to survive being fed back in (save files, SetValue)
+	dd:SetValue(picked)
+	assert(dd.Value.Sky == true and dd.Value.Fling == true, "SetValue round-trips the keyed shape")
+
+	-- non-string keys (Player objects) must work too
+	local who = Instance.new("Folder")
+	who.Name = "TargetPlayer"
+	local dd2 = shapeBox:AddDropdown("ObjectKeyDD", {
+		Text = "Objects", Values = { who }, Multi = true, Callback = function() end,
+	})
+	dd2:SetValue({ [who] = true })
+	assert(dd2.Value[who] == true, "multi dropdowns must support instance keys")
+
+	-- dependency boxes have to notice membership in that shape
+	local dep = shapeBox:AddDependencyBox()
+	dep:AddToggle("DependentToggle", { Text = "Dependent", Default = false, Callback = function() end })
+	dep:SetupDependencies({ { dd, "Sky" } })
+	assert(dep.Visibility == true, "dependency met through a keyed multi value")
+	local dep2 = shapeBox:AddDependencyBox()
+	dep2:AddToggle("DependentToggle2", { Text = "Dependent2", Default = false, Callback = function() end })
+	dep2:SetupDependencies({ { dd, "Kick" } })
+	assert(dep2.Visibility == false, "unselected item must keep the dependency hidden")
+end)
+
+step("special player dropdowns are populated", function()
+	local targetBox = tab:AddRightGroupbox("Choose players", "scan-face")
+	local peer = MockAddPlayer("MockPeer")
+	local dd = targetBox:AddDropdown("TargetPick", {
+		Text = "Targets", SpecialType = "Player", ExcludeLocalPlayer = true, Multi = true,
+		AllowNull = true, Callback = function() end,
+	})
+	local names = {}
+	for _, player in ipairs(dd.Values) do names[tostring(player.Name)] = true end
+	assert(#dd.Values >= 1, "SpecialType Player must fill values, got " .. #dd.Values)
+	assert(names["Tester"] == nil, "ExcludeLocalPlayer must drop the local player")
+	local keyed = true
+	for _, player in ipairs(dd.Values) do
+		if typeof(player) ~= "Instance" then keyed = false end
+	end
+	assert(keyed, "values must be the Player objects themselves")
+
+	-- joining must refresh every special dropdown
+	local joiner = MockAddPlayer("LateJoiner")
+	local found = false
+	for _, player in ipairs(dd.Values) do
+		if player == joiner then found = true end
+	end
+	assert(found, "PlayerAdded must refresh the dropdown (values " .. #dd.Values .. ")")
+
+	-- and selecting a Player must survive the round trip
+	dd:SetValue({ [joiner] = true })
+	assert(dd.Value[joiner] == true, "instance keys round-trip through a special dropdown")
+end)
+
 step("save/load contract", function()
 	assert(lib.Toggles.WalkspeedToggle.Value ~= nil, "Toggle.Value")
 	assert(lib.Options.WalkspeedSlider.Value ~= nil, "Slider.Value")

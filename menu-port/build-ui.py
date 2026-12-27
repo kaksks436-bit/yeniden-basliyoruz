@@ -1387,8 +1387,22 @@ def main():
                 local multi = config.Multi == true
                 local selected, disabledSet = {}, {}
                 local search, filter = nil, ""
+
+                -- a multi value is keyed by item (Player instances included), but
+                -- callers also pass plain lists, so accept either shape
+                local function absorb(target, source)
+                    if type(source) ~= "table" then return end
+                    if #source > 0 then
+                        for _, item in ipairs(source) do target[item] = true end
+                    else
+                        for item, flag in pairs(source) do
+                            if flag then target[item] = true end
+                        end
+                    end
+                end
+
                 if multi then
-                    for _, item in ipairs(type(config.Value) == "table" and config.Value or {}) do selected[item] = true end
+                    absorb(selected, config.Value)
                 end
                 if config.Value == nil and config.Default ~= nil then value = config.Default end
                 for _, item in ipairs(type(config.DisabledValues) == "table" and config.DisabledValues or {}) do disabledSet[item] = true end
@@ -1410,9 +1424,13 @@ def main():
                         for _, item in ipairs(values) do
                             if selected[item] then table.insert(out, captionFor(item)) end
                         end
+                        -- The original Library gives a multi callback a table keyed by
+                        -- the chosen item, not an array: Main reads TargetMethods.Kick,
+                        -- Auras["Sky"], Grabs.Ragdoll, and SelectedPlayers is keyed by
+                        -- Player instances (which cannot be array values at all).
                         value = {}
                         for _, item in ipairs(values) do
-                            if selected[item] then table.insert(value, item) end
+                            if selected[item] then value[item] = true end
                         end
                         if #out == 0 then return tostring(config.NullText or "Select") end
                         return table.concat(out, ", ")
@@ -1490,11 +1508,21 @@ def main():
                 function control:Set(v, silent)
                     if multi then
                         selected = {}
-                        for _, item in ipairs(type(v) == "table" and v or {}) do selected[item] = true end
+                        absorb(selected, v)
                     elseif type(v) == "table" then
                         selected = {}
-                        for _, item in ipairs(v) do selected[item] = true end
-                        v = v[1]
+                        absorb(selected, v)
+                        if v[1] == nil then
+                            -- a single-select value passed as {item = true}
+                            for item, flag in pairs(v) do
+                                if flag then
+                                    v = item
+                                    break
+                                end
+                            end
+                        else
+                            v = v[1]
+                        end
                     end
                     if not multi then value = v end
                     render()
