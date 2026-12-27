@@ -58,6 +58,99 @@ RETIRED = {
     "Vault": "Settings",  # held four pages at once; the shell settings named it
 }
 
+# ------------------------------------------------- deliberate departures (request 13)
+#
+# Three changes of shape were asked for on top of the parity work: the Bindings page is gone
+# and its shortcuts live on the grab page under one section per keybind, the house and plot
+# features have a page of their own, and an admin page hands out chat commands.  They are
+# declared here, in the open, so the boot harness compares the live menu against THIS layout
+# instead of quietly letting it drift away from the script's.
+PAGE_RETIRE = {"Bindings"}
+
+# handle, title, icon, tooltip, and the page it has to sit after
+PAGE_ADD = (
+    ("House", "House", "map", "House", "World & camera"),
+    ("Admin", "Admin", "user-check", "Admin", "Access lists"),
+)
+
+# sections whose controls were dropped along with the page or the feature
+SECTION_RETIRE = {"Trigger controls", "Character shortcuts", "Player shortcuts",
+                  "Object shortcuts", "Touch shortcuts"}
+
+# whole sections that simply move page
+SECTION_MOVE = {"Plot destinations": ("House", "Right")}
+
+# the Bindings page dissolved into named sections on the grab page.  `flags` are the option
+# indices whose call sites are repointed at the new box; `rest` catches whatever else the old
+# box still holds (dividers, buttons, the mobile bind list).
+KEYBIND_SECTIONS = (
+    dict(var="CharBinds", side="Left", title="Character binds", icon="fingerprint-pattern",
+         flags=["SmoothClickTP", "ClickTPKey", "ResetCharKey", "SitOnBlobmanKey", "ZoomKey",
+                "OwnSelfKey", "FrontflipKey", "BackflipKey"]),
+    dict(var="LegBinds", side="Left", title="Remove legs binds", icon="fingerprint-pattern",
+         flags=["RemoveLegsKey1", "RemoveLegsKey"]),
+    dict(var="ArmBinds", side="Left", title="Remove arms binds", icon="fingerprint-pattern",
+         flags=["RemoveArmsKey1", "RemoveArmsKey"]),
+    dict(var="LimbBinds", side="Left", title="Remove limbs binds",
+         icon="fingerprint-pattern", flags=["RemoveAllKey1", "RemoveAllKey"]),
+    dict(var="PlayerBinds", side="Left", title="Player binds", icon="scan-face",
+         flags=["rmgucciplr", "bringplr", "bkickplr"]),
+    dict(var="PalletBinds", side="Left", title="Pallet spawn binds", icon="blocks",
+         flags=["SpawnPallet"]),
+    dict(var="ControlBinds", side="Left", title="Object control binds", icon="hand",
+         flags=["ControlObject", "AutoClicker", "ExpOnMouse", "MobileKeybindsList"]),
+    dict(var="KillBinds", side="Right", title="Kill binds", icon="scan-face",
+         flags=["killplr"]),
+    dict(var="VoidBinds", side="Right", title="Void binds", icon="blocks", flags=[]),
+    dict(var="FlingBinds", side="Right", title="Fling binds", icon="orbit", flags=[]),
+    dict(var="AnchorBinds", side="Right", title="Anchor binds", icon="blocks",
+         flags=["anchorobject"]),
+    dict(var="DestroyBinds", side="Right", title="Destroy binds", icon="blocks",
+         flags=["destroyobject"]),
+)
+# where the leftovers of each dissolved box end up
+KEYBIND_FALLBACK = {"LocalPlayer": "CharBinds", "Players2": "PlayerBinds",
+                    "Objects": "ControlBinds", "v20": "ControlBinds"}
+BINDING_BOX = re.compile(
+    r'\n\t\tlocal (\w+) = tbl15\.Keybinds:Add(?:Left|Right)Groupbox\("([^"]*)", "([^"]*)"\)')
+
+# two keybinds the source script never had: the grab page asks for them by name, and the
+# shortcut runs the same feature the target page runs
+KEYBIND_ADDED = """\t\ttbl12.AddKeybind(tbl15.VoidBinds, "voidplr", "Void Player", nil, "Press", function()
+\t\t\tlocal picked = tbl12.GetTarget()
+
+\t\t\tif picked ~= nil and picked.Parent ~= nil and Players:FindFirstChild(picked.Parent.Name) ~= nil then
+\t\t\t\ttbl12.Void(Players:FindFirstChild(picked.Parent.Name))
+\t\t\tend
+\t\tend)
+
+\t\ttbl12.AddKeybind(tbl15.FlingBinds, "flingplr", "Fling Player", nil, "Press", function()
+\t\t\tlocal picked = tbl12.GetTarget()
+
+\t\t\tif picked ~= nil and picked.Parent ~= nil and Players:FindFirstChild(picked.Parent.Name) ~= nil then
+\t\t\t\ttbl12.Fling(Players:FindFirstChild(picked.Parent.Name))
+\t\t\tend
+\t\tend)
+"""
+
+BINDINGS_ANCHOR = 'tbl15.Keybinds:AddLeftGroupbox("Character shortcuts"'
+TRIGGER_ANCHOR = 'tbl15.Aim:AddLeftGroupbox("Trigger controls"'
+METHOD_LABEL = 'AddLabel("SilentAimMethod"'
+HOUSE_BOX = 'local Barrier = tbl15.Toys:AddLeftGroupbox("Barriers"'
+HOUSE_PAGE = "tbl15.HouseBox = tbl15.House:AddLeftGroupbox(\"House controls\", \"map\")"
+HOUSE_MOVES = (
+    ('Barrier:AddToggle("BreakBarrierT"', 'tbl15.HouseBox:AddToggle("BreakBarrierT"'),
+    ('Auto:AddToggle("autohouse"', 'tbl15.HouseBox:AddToggle("autohouse"'),
+)
+# the two sections the admin page is built out of, in the order its script creates them
+ADMIN_SECTIONS = (
+    ("Admin", "Left", "Admin access", "user-check"),
+    ("Admin", "Right", "Admin policy", "sliders-horizontal"),
+)
+
+ADMIN_ANCHOR = '\tlocal appearance = '
+ADMIN_PAGE = os.path.join(HERE, "pages", "admin.lua")
+
 TAB_LINE = re.compile(r'\n\t\t(\w+)\.(\w+) = ([\w.]+):AddTab\("[^"]*", "[^"]*", "[^"]*"\)')
 ADD_TAB = re.compile(r'([\w.]+):AddTab\("([^"]*)", "([^"]*)", "([^"]*)"\)')
 SECTION = re.compile(
@@ -66,6 +159,162 @@ SECTION = re.compile(
 PRISTINE_TAB = re.compile(r'tbl15\.(\w+) = \w+:AddTab\("([^"]*)", "([^"]*)", "([^"]*)"\)')
 PRISTINE_SECTION = re.compile(
     r'tbl15\.(\w+):Add(Left|Right)(Groupbox|Tabbox)\(\s*"([^"]*)"(?:\s*,\s*"([^"]*)")?')
+
+
+def block_span(text, needle, label):
+    """The `do ... end` block (one tab deep) whose body contains needle."""
+    at = text.find(needle)
+    if at < 0:
+        raise SystemExit("layout: %s is not in the script any more" % label)
+    start = text.rfind("\n\tdo\n", 0, at)
+    stop = text.find("\n\tend\n", at)
+    if start < 0 or stop < 0:
+        raise SystemExit("layout: the block holding %s is not a do/end block" % label)
+    return start, stop + len("\n\tend\n")
+
+
+def drop_block(text, needle, label, note=print):
+    """Delete a whole do/end block, together with the blank line that followed it."""
+    start, stop = block_span(text, needle, label)
+    return text[:start] + text[stop:], text[start:stop].count("\n")
+
+
+def drop_call(text, needle, label, note=print):
+    """Delete one control call: from its line through the line that closes it."""
+    at = text.find(needle)
+    if at < 0:
+        raise SystemExit("layout: %s is not in the script any more" % label)
+    lines = text.split("\n")
+    index = text.count("\n", 0, at)
+    indent = len(lines[index]) - len(lines[index].lstrip("\t"))
+    if lines[index].rstrip().endswith("})"):
+        del lines[index]
+        return "\n".join(lines), 1
+    closing = "\t" * (indent + 1) + "})"
+    last = index
+    while last < len(lines) and lines[last].rstrip() != closing:
+        last += 1
+    if last >= len(lines):
+        raise SystemExit("layout: the call for %s never closes where it should" % label)
+    del lines[index:last + 1]
+    return "\n".join(lines), last - index + 1
+
+
+def overlay(tabs, sections, note=print):
+    """Retire the pages and sections that were asked for, then add the new ones back."""
+    kept = [tab for tab in tabs if tab[1] not in PAGE_RETIRE]
+    if len(kept) != len(tabs) - len(PAGE_RETIRE):
+        raise SystemExit("layout: a retired page is not in the source script")
+    for handle, title, icon, tip, after in PAGE_ADD:
+        slot = None
+        for index, entry in enumerate(kept):
+            if entry[0] == "Tail":
+                break
+            if entry[1] == after:
+                slot = index + 1
+        if slot is None:
+            raise SystemExit("layout: %s was to follow %s, which is not a page" % (title, after))
+        kept.insert(slot, (handle, title, icon, tip))
+    note("layout: %d page retired and %d added -- the sidebar is now %s"
+         % (len(PAGE_RETIRE), len(PAGE_ADD), ", ".join(entry[1] for entry in kept)))
+
+    targets = dict(SECTION_MOVE)
+    held = []
+    for entry in sections:
+        if entry[3] in SECTION_RETIRE:
+            continue
+        if entry[3] in targets:
+            handle, side = targets[entry[3]]
+            entry = (handle, side, entry[2], entry[3], entry[4])
+        held.append(entry)
+    for entry in KEYBIND_SECTIONS:
+        held.append(("Combat", entry["side"], "Groupbox", entry["title"], entry["icon"]))
+    held.append(("House", "Left", "Groupbox", "House controls", "map"))
+    for handle, side, title, icon in ADMIN_SECTIONS:
+        held.append((handle, side, "Groupbox", title, icon))
+    note("layout: %d sections retired, %d added, %d moved page"
+         % (len(SECTION_RETIRE), len(KEYBIND_SECTIONS) + 1 + len(ADMIN_SECTIONS), len(targets)))
+    return kept, held
+
+
+def move_keybinds(text, note=print):
+    """Put the shortcuts of the deleted Bindings page on the grab page, one section each.
+
+    The four boxes of that page are four separate do-blocks, so the new sections are created as
+    fields on the page table rather than as locals: every block below can then reach them, and
+    the option order inside each section stays exactly as the script wrote it.
+    """
+    found = list(BINDING_BOX.finditer(text))
+    if len(found) != 4:
+        raise SystemExit("layout: the Bindings page has %d boxes, expected 4" % len(found))
+    first = text.rfind("\n\tdo\n", 0, found[0].start())
+    last = text.find("\n\tend\n", found[-1].end()) + len("\n\tend\n")
+    region = text[first:last]
+    olds = [match.group(1) for match in found]
+    titles = [match.group(3) for match in found]
+
+    for match in reversed(list(BINDING_BOX.finditer(region))):
+        line_end = region.index("\n", match.end())
+        region = region[:match.start()] + region[line_end:]
+    decls = "".join('\n\t\ttbl15.%s = tbl15.Combat:Add%sGroupbox("%s", "%s")'
+                    % (entry["var"], entry["side"], entry["title"], entry["icon"])
+                    for entry in KEYBIND_SECTIONS)
+    head = region.index("\n\t\t", 1) + 1
+    region = region[:head] + decls.lstrip("\n") + "\n\n" + region[head:]
+
+    pattern = "|".join(re.escape(var) for var in olds)
+    for entry in KEYBIND_SECTIONS:
+        for flag in entry["flags"]:
+            region, hits = re.subn(r'AddKeybind\((?:%s),\s*"%s"' % (pattern, re.escape(flag)),
+                                   'AddKeybind(tbl15.%s, "%s"' % (entry["var"], flag), region)
+            region, more = re.subn(r'\b(?:%s):(Add\w+)\("%s"' % (pattern, re.escape(flag)),
+                                   'tbl15.%s:\\1("%s"' % (entry["var"], flag), region)
+            if hits + more == 0:
+                raise SystemExit("layout: no call site builds the %s shortcut" % flag)
+    for var in olds:
+        rest = KEYBIND_FALLBACK.get(var)
+        if rest is None:
+            raise SystemExit("layout: no home declared for the leftovers of %s" % var)
+        region = re.sub(r'\b%s:(Add\w+)\(' % re.escape(var), r'tbl15.%s:\1(' % rest, region)
+    stranded = [var for var in olds
+                if re.search(r'\b%s[.:]Add' % re.escape(var), region)]
+    if stranded:
+        raise SystemExit("layout: these dissolved boxes are still used: %s" % ", ".join(stranded))
+    tail = region.rfind("\n\tend\n")
+    if tail < 0:
+        raise SystemExit("layout: the moved shortcut blocks lost their end")
+    region = region[:tail] + "\n\n" + KEYBIND_ADDED.rstrip("\n") + region[tail:]
+    note("layout: %d keybind sections built on the grab page, out of %s"
+         % (len(KEYBIND_SECTIONS), ", ".join(titles)))
+    return text[:first] + region + text[last:]
+
+
+def add_house_page(text, note=print):
+    """The house switch and the auto-teleport switch now share a page with the plot list."""
+    at = text.find(HOUSE_BOX)
+    if at < 0:
+        raise SystemExit("layout: the barriers box is not where it used to be")
+    line = text.rfind("\n", 0, at) + 1
+    text = text[:line] + "\t\t" + HOUSE_PAGE + "\n\n" + text[line:]
+    for old, new in HOUSE_MOVES:
+        if text.count(old) != 1:
+            raise SystemExit("layout: %s is not a single call any more" % old)
+        text = text.replace(old, new, 1)
+    note("layout: the house barrier and the auto-teleport switch moved to the House page")
+    return text
+
+
+def inject_admin_page(text, note=print):
+    """The admin page is new script, so it lives in its own reviewed file."""
+    block = io.open(ADMIN_PAGE, encoding="utf-8").read().rstrip("\n")
+    at = text.find(ADMIN_ANCHOR)
+    if at < 0:
+        raise SystemExit("layout: the end of the build is not where it used to be")
+    if "tbl15.Admin:AddLeftGroupbox" in text:
+        raise SystemExit("layout: the admin page was injected twice")
+    text = text[:at] + block + "\n\n" + text[at:]
+    note("layout: the admin page was added (%d lines of new script)" % block.count("\n"))
+    return text
 
 
 def read_pristine():
@@ -282,7 +531,17 @@ def write_audit(tabs, want, sequence, fixed, path=AUDIT):
 
 
 def apply(text, note=print):
+    if os.environ.get("LAYOUT_DUMP"):
+        io.open(os.environ["LAYOUT_DUMP"], "w", encoding="utf-8").write(text)
     tabs, sections = read_pristine()
+    tabs, sections = overlay(tabs, sections, note)
+    text, gone = drop_block(text, TRIGGER_ANCHOR, "the trigger controls section", note)
+    note("layout: the trigger controls section is gone (%d lines)" % gone)
+    text, gone = drop_call(text, METHOD_LABEL, "the silent aim method label", note)
+    note("layout: the method label is gone from silent aim (%d lines)" % gone)
+    text = move_keybinds(text, note)
+    text = add_house_page(text, note)
+    text = inject_admin_page(text, note)
     text = restore_tabs(text, tabs, note)
     text, want, sequence, fixed = place_sections(text, tabs, sections, note)
     write_audit(tabs, want, sequence, fixed)

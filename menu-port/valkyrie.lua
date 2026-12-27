@@ -697,6 +697,7 @@ local UI = (function()
             end
             for i = 1, 2 do layouts[i]:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateCanvas) end
             local tab, nextOrder, sectionOrder, group, host = {}, 0, 0, nil, nil
+            local searchRows, searchSections = {}, {}
             local function createGroup(titleText, column)
                 sectionOrder = sectionOrder + 1
                 group = make("Frame", {
@@ -733,6 +734,10 @@ local UI = (function()
                 end
                 layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(resizeGroup)
                 table.insert(groups, { frame = thisGroup, resize = resizeGroup })
+                table.insert(searchSections, {
+                    frame = thisGroup, page = page,
+                    title = string.lower(tostring(titleText)), hits = 0,
+                })
                 return group
             end
             local function currentGroup() return host or group or createGroup("General") end
@@ -740,6 +745,7 @@ local UI = (function()
                 nextOrder = nextOrder + 1
                 instance.LayoutOrder = nextOrder
                 instance.Size = UDim2.new(1, 0, 0, height)
+                table.insert(searchRows, { frame = instance, group = instance.Parent, page = page, shown = nil })
                 return instance
             end
             local function textStack(parent, config, width, centered)
@@ -754,6 +760,7 @@ local UI = (function()
                 local layout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, stack)
                 local label = text(stack, (config.Parent and "  " or "") .. tostring(config.Title or ""), 13)
                 label.Name, label.LayoutOrder = "Title", 1
+                parent.SearchCaption = tostring(config.Title or "")
                 label.Size, label.AutomaticSize = UDim2.new(1, 0, 0, 0), Enum.AutomaticSize.Y
                 label.TextWrapped, label.TextTruncate, label.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
                 if centered then label.TextXAlignment = Enum.TextXAlignment.Center end
@@ -780,6 +787,12 @@ local UI = (function()
                 local label, layout = textStack(frame, config, width or 0.65, false)
                 fitRow(frame, layout, minimum, extra or 8)()
                 return frame, label
+            end
+            for _, entry in ipairs(pages) do
+                if entry.page == page then
+                    entry.title = string.lower(tostring(config.Title or "Page"))
+                    entry.searchRows, entry.searchSections = searchRows, searchSections
+                end
             end
             tab.Frame, tab.NavButton, tab.Title = page, nav, tostring(config.Title or "Page")
             function tab:Select() show(page) end
@@ -817,19 +830,33 @@ local UI = (function()
                 local switchEdge = outline(switch)
                 switchEdge.Color = colors.border
                 switchEdge.Transparency = 0.4
+                local KNOB_ON, KNOB_OFF = Color3.fromRGB(96, 214, 140), Color3.fromRGB(226, 84, 84)
+                local TRACK_ON, TRACK_OFF = Color3.fromRGB(24, 54, 40), Color3.fromRGB(56, 30, 32)
                 local dot = make("Frame", {
-                    BackgroundColor3 = colors.muted, BorderSizePixel = 0,
+                    Name = "Knob", BackgroundColor3 = KNOB_OFF, BorderSizePixel = 0,
                     Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(3, 3),
                 }, switch)
                 round(dot, 7)
                 local value = config.Value == true
                 local control = {}
-                local function render()
-                    dot.Position = value and UDim2.new(1, -17, 0, 3) or UDim2.fromOffset(3, 3)
-                    dot.BackgroundColor3 = value and Color3.fromRGB(248, 246, 246) or colors.muted
-                    switch.BackgroundColor3 = value and colors.accent or colors.recess
-                    switchEdge.Transparency = value and 0.45 or 0.4
+                local function render(instant)
+                    -- the knob carries the state: red off, green on, never white
+                    local target = value and UDim2.new(1, -17, 0, 3) or UDim2.fromOffset(3, 3)
+                    local tint = value and KNOB_ON or KNOB_OFF
+                    dot.BackgroundColor3 = tint
+                    switch.BackgroundColor3 = value and TRACK_ON or TRACK_OFF
+                    switchEdge.Color = tint
+                    switchEdge.Transparency = value and 0.45 or 0.5
                     switch.Size = UDim2.fromOffset(40, 20)
+                    if instant then
+                        dot.Position = target
+                    else
+                        local slid = pcall(function()
+                            TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad,
+                                Enum.EasingDirection.Out), { Position = target }):Play()
+                        end)
+                        if not slid then dot.Position = target end
+                    end
                 end
                 function control:Set(v, silent) value = v == true; render(); if not silent then callback(config, value) end end
                 function control:Get() return value end
@@ -837,8 +864,8 @@ local UI = (function()
                     if control.Disabled then return end
                     control:Set(not value)
                 end)
-                switch.MouseLeave:Connect(render)
-                render()
+                switch.MouseLeave:Connect(function() render(true) end)
+                render(true)
                 control.Frame, control.TitleLabel, control.Switch = frame, label, switch
                 function control:SetDisabled(state)
                     self.Disabled = state and true or false
@@ -996,6 +1023,54 @@ local UI = (function()
                     return tostring(item)
                 end
 
+                local function avatarIdFor(item)
+                    local id
+                    if item ~= nil then
+                        local ok, value = pcall(function() return item.UserId end)
+                        if ok then id = tonumber(value) end
+                    end
+                    if id == nil and type(item) == "table" then
+                        id = tonumber(rawget(item, "UserId"))
+                    end
+                    if id and id > 0 and id < 10000000000 then return math.floor(id) end
+                    if type(item) == "string" then
+                        local printed = tonumber(string.match(item, "%((%d+)%)"))
+                        if printed and printed > 0 and printed < 10000000000 then return printed end
+                    end
+                    return nil
+                end
+
+                -- a TextButton cannot indent its own label, so an avatar row drops
+                -- the button text and draws the caption next to the head shot
+                local function decorateOption(option, item)
+                    local id = avatarIdFor(item)
+                    if not id then return end
+                    option.AutomaticSize = Enum.AutomaticSize.None
+                    option.Size = UDim2.new(1, 0, 0, 28)
+                    option.Text = ""
+                    local plate = make("Frame", {
+                        Name = "AvatarPlate", BackgroundColor3 = Color3.fromRGB(40, 25, 28),
+                        BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+                        Position = UDim2.new(0, 6, 0.5, 0), Size = UDim2.fromOffset(22, 22),
+                    }, option)
+                    round(plate, 11)
+                    local face = make("ImageLabel", {
+                        Name = "Avatar", BackgroundTransparency = 1, BorderSizePixel = 0,
+                        Position = UDim2.fromOffset(1, 1), Size = UDim2.fromOffset(20, 20),
+                        Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144",
+                    }, plate)
+                    round(face, 10)
+                    local caption = text(option, captionFor(item), 12, colors.text)
+                    caption.Name = "Caption"
+                    caption.Font = Enum.Font.Gotham
+                    caption.Position = UDim2.new(0, 34, 0, 0)
+                    caption.Size = UDim2.new(1, -40, 1, 0)
+                    caption.TextXAlignment = Enum.TextXAlignment.Left
+                    caption.TextYAlignment = Enum.TextYAlignment.Center
+                    caption.TextWrapped, caption.TextTruncate = true, Enum.TextTruncate.AtEnd
+                    option.CaptionLabel = caption
+                end
+
                 local function displayValue()
                     if multi then
                         local out = {}
@@ -1062,10 +1137,14 @@ local UI = (function()
                         option.Size = UDim2.new(1, 0, 0, 28)
                         option.TextSize, option.TextWrapped, option.TextTruncate = 12, true, Enum.TextTruncate.None
                         option.AutomaticSize = Enum.AutomaticSize.Y
+                        decorateOption(option, item)
                         if disabledSet[item] then
                             option.Active = false
                             option.BackgroundTransparency = 0.55
                             option.TextColor3 = colors.muted
+                            if option.CaptionLabel then
+                                option.CaptionLabel.TextColor3 = colors.muted
+                            end
                         else
                             option.Activated:Connect(function()
                                 if multi then
@@ -1081,6 +1160,9 @@ local UI = (function()
                         if multi and selected[item] then
                             option.BackgroundColor3 = colors.hover
                             option.TextColor3 = colors.silver
+                            if option.CaptionLabel then
+                                option.CaptionLabel.TextColor3 = colors.silver
+                            end
                         end
                     end
                 end
@@ -1501,14 +1583,32 @@ local UI = (function()
                 local frame = nextItem(make("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0 }, currentGroup()), PICKER_HEADER)
                 local label = text(frame, tostring(config.Title or "Color"), 12, colors.text)
                 label.Font = Enum.Font.Gotham
-                label.Position, label.Size = UDim2.fromOffset(5, 0), UDim2.new(1, -62, 1, 0)
+                label.Position, label.Size = UDim2.fromOffset(5, 0), UDim2.new(1, -118, 1, 0)
                 label.TextTruncate, label.TextYAlignment = Enum.TextTruncate.AtEnd, Enum.TextYAlignment.Center
                 local swatch = button(frame, "")
                 swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0.5), UDim2.new(1, -4, 0.5, 0), UDim2.fromOffset(44, 22)
                 round(swatch, 5)
+                swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0.5), UDim2.new(1, -5, 0.5, 0), UDim2.fromOffset(46, 24)
                 local swatchEdge = outline(swatch)
-                swatchEdge.Color = colors.border
-                swatchEdge.Transparency = 0.3
+                swatchEdge.Color = colors.silver
+                swatchEdge.Transparency = 0.45
+                -- plate behind the swatch: without it a dark picked colour read as
+                -- "nothing selected" once the card was closed
+                local swatchPlate = make("Frame", {
+                    Name = "SwatchPlate", BackgroundColor3 = Color3.fromRGB(18, 18, 20),
+                    BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -3, 0.5, 0), Size = UDim2.fromOffset(50, 28),
+                }, frame)
+                round(swatchPlate, 7)
+                swatchPlate.ZIndex = swatch.ZIndex - 1
+                swatch.ZIndex = swatchPlate.ZIndex + 1
+                local swatchHex = text(frame, "#ffffff", 11, colors.silver)
+                swatchHex.Name = "SwatchHex"
+                swatchHex.Font = Enum.Font.Code
+                swatchHex.AnchorPoint = Vector2.new(1, 0.5)
+                swatchHex.Position = UDim2.new(1, -58, 0.5, 0)
+                swatchHex.Size = UDim2.fromOffset(46, 16)
+                swatchHex.TextXAlignment = Enum.TextXAlignment.Right
                 local editor = make("Frame", {
                     Name = "Editor", BackgroundColor3 = colors.window, BorderSizePixel = 0,
                     Position = UDim2.new(0, 2, 0, PICKER_HEADER + 4), Size = UDim2.new(1, -4, 0, 0),
@@ -1545,6 +1645,20 @@ local UI = (function()
                 readout.LayoutOrder = 90
                 readout.Size = UDim2.new(1, 0, 0, PICKER_READOUT)
                 readout.TextTruncate = Enum.TextTruncate.AtEnd
+                local closeRow = make("Frame", {
+                    Name = "CloseRow", BackgroundTransparency = 1, BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 91,
+                }, editor)
+                local closePicker = button(closeRow, "Close")
+                closePicker.Font, closePicker.TextSize = Enum.Font.GothamMedium, 11
+                closePicker.TextColor3 = colors.silver
+                closePicker.BackgroundColor3 = colors.card
+                closePicker.Position, closePicker.Size = UDim2.new(1, -1, 0, 0), UDim2.fromOffset(60, 22)
+                round(closePicker, 5)
+                local closeEdge = outline(closePicker)
+                closeEdge.Color = colors.border
+                closeEdge.Transparency = 0.3
+                closePicker.Activated:Connect(function() control:Open(false) end)
                 local function syncRamps()
                     -- every ramp depends on channels other than its own, so all three are
                     -- rebuilt together: dragging Saturation used to leave Value stale
@@ -1562,11 +1676,15 @@ local UI = (function()
                 end
                 local function emit()
                     local picked = Color3.fromHSV(hue, sat, vib)
+                    local hex = ("#%02x%02x%02x"):format(
+                        math.floor(picked.R * 255 + 0.5), math.floor(picked.G * 255 + 0.5),
+                        math.floor(picked.B * 255 + 0.5))
                     swatch.BackgroundColor3 = picked
                     swatch.BackgroundTransparency = 1 - alpha
-                    readout.Text = ("#%02x%02x%02x  %d%%"):format(
-                        math.floor(picked.R * 255 + 0.5), math.floor(picked.G * 255 + 0.5),
-                        math.floor(picked.B * 255 + 0.5), math.floor(alpha * 100 + 0.5))
+                    swatchHex.Text = hex
+                    swatchHex.TextColor3 = (sat < 0.2 and vib < 0.35) and colors.silver or picked
+                    readout.Text = hex .. "  " .. math.floor(alpha * 100 + 0.5) .. "%"
+
                     if type(config.Callback) == "function" then
                         local ok, err = pcall(config.Callback, picked, 1 - alpha)
                         if not ok then warn("[VALKYRIE UI] " .. tostring(config.Title) .. ": " .. tostring(err)) end
@@ -1595,7 +1713,11 @@ local UI = (function()
                 editor.Size = UDim2.new(1, -4, 0, pickerHeight() - PICKER_HEADER - 4)
 
                 function control:Open(state)
-                    editor.Visible = state == nil and not editor.Visible or (state and true or false)
+                    if state == nil then
+                        editor.Visible = not editor.Visible
+                    else
+                        editor.Visible = state and true or false
+                    end
                     frame.Size = UDim2.new(1, 0, 0, editor.Visible and pickerHeight() or PICKER_HEADER)
                     placeAll()
                     tab:Invalidate()
@@ -1626,9 +1748,28 @@ local UI = (function()
                 function control:SetTitle(newText) label.Text = tostring(newText or "") end
                 swatch.Activated:Connect(function()
                     if control.Disabled then return end
-                    control:Open()
+                    control:Open(not editor.Visible)
                 end)
-                control:SetColor(config.Value or config.Default or Color3.fromRGB(255, 255, 255), config.Transparency or 0)
+                local function setColor(picked, transparency)
+                    if typeof(picked) == "Color3" then
+                        hue, sat, vib = picked:ToHSV()
+                    end
+                    alpha = math.clamp(1 - (tonumber(transparency) or 0), 0, 1)
+                    syncRamps()
+                    placeAll()
+                    swatch.BackgroundColor3 = Color3.fromHSV(hue, sat, vib)
+                    swatch.BackgroundTransparency = 1 - alpha
+                    emit()
+                end
+                control.SetColor = function(_, picked, transparency)
+                    setColor(picked, transparency)
+                end
+                local seeded = config.Value or config.Default or Color3.fromRGB(255, 255, 255)
+                hue, sat, vib = seeded:ToHSV()
+                alpha = math.clamp(1 - (tonumber(config.Transparency) or 0), 0, 1)
+                syncRamps()
+                placeAll()
+                setColor(seeded, config.Transparency or 0)
                 control:Open(false)
                 return control
             end
@@ -1781,7 +1922,67 @@ local UI = (function()
         window.FPSLabel = fpsLabel
         window.FooterLabel = footer
         window.Pages = pages
+        local searchBadge = text(search, "", 10, colors.muted)
+        searchBadge.Name = "SearchBadge"
+        searchBadge.AnchorPoint = Vector2.new(1, 0.5)
+        searchBadge.Position = UDim2.new(1, -6, 0.5, 0)
+        searchBadge.Size = UDim2.fromOffset(46, 14)
+        searchBadge.TextXAlignment = Enum.TextXAlignment.Right
+        search.PlaceholderText = "Search all pages"
+
+        local function applySearch()
+            local needle = string.lower(string.match(tostring(search.Text or ""), "^%s*(.-)%s*$") or "")
+            local bestPage, bestCount = nil, 0
+            local grandTotal = 0
+            for _, entry in ipairs(pages) do
+                local rows, sections = entry.searchRows, entry.searchSections
+                if rows then
+                    local counts = {}
+                    for _, section in ipairs(sections) do
+                        section.hits = 0
+                        counts[section.frame] = 0
+                    end
+                    for _, rowEntry in ipairs(rows) do
+                        local frame = rowEntry.frame
+                        local caption = frame.SearchCaption
+                        -- rows without a caption of their own (dividers, sub-tab
+                        -- panels) are structure, not results, so they stay put
+                        local keep = caption == nil or needle == ""
+                            or string.find(string.lower(tostring(caption)), needle, 1, true) ~= nil
+                        if keep then
+                            if rowEntry.shown ~= nil then
+                                frame.Visible = rowEntry.shown and true or false
+                                rowEntry.shown = nil
+                            end
+                            if needle ~= "" then
+                                entry.hits = (entry.hits or 0) + 1
+                                if counts[frame.Parent] ~= nil then
+                                    counts[frame.Parent] = counts[frame.Parent] + 1
+                                end
+                            end
+                        else
+                            if rowEntry.shown == nil then rowEntry.shown = frame.Visible end
+                            frame.Visible = false
+                        end
+                    end
+                    for _, section in ipairs(sections) do
+                        local named = needle ~= "" and string.find(section.title, needle, 1, true) ~= nil
+                        if named then section.hits = section.hits + 1 end
+                        section.frame.Visible = needle == "" or named or counts[section.frame] > 0
+                    end
+                end
+                local titled = needle ~= "" and string.find(entry.title or "", needle, 1, true) ~= nil
+                entry.nav.Visible = needle == "" or titled or (entry.hits or 0) > 0
+                grandTotal = grandTotal + (entry.hits or 0)
+                if (entry.hits or 0) > bestCount then bestPage, bestCount = entry.page, entry.hits end
+            end
+            for _, entry in ipairs(pages) do entry.hits = 0 end
+            searchBadge.Text = (needle == "" and "" or tostring(grandTotal) .. " hit" .. (grandTotal == 1 and "" or "s"))
+            if needle ~= "" and bestPage then show(bestPage) end
+        end
+        search:GetPropertyChangedSignal("Text"):Connect(applySearch)
         window.SearchBox = search
+        window.ApplySearch = applySearch
         window.Info = options
         if options.Footer ~= nil then footer.Text = tostring(options.Footer) end
         function window:SetBackgroundImage(imageId)

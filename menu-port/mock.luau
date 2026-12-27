@@ -772,6 +772,7 @@ methods.Stop = function(self) self.IsPlaying = false end
 methods.SetPrimaryPart = function() end
 methods.PivotTo = function() end
 methods.TweenTo = function() end
+methods.IsFocused = function(self) return false end
 methods.GetAttribute = function() return nil end
 methods.SetAttribute = function() end
 
@@ -842,6 +843,9 @@ local function autoStub(key)
 	return function() return nil end
 end
 
+-- per-instance property-change signals that have been asked for
+local firingProp = setmetatable({}, { __mode = "k" })
+
 instanceMeta = {}
 
 function instanceMeta.__index(instance, key)
@@ -887,9 +891,40 @@ function instanceMeta.__newindex(instance, key, value)
 		end
 		return
 	end
-	rawset(instance, key, value)
-	local props = rawset and rawget(instance, "__props")
-	if props then props[key] = value end
+	-- Properties live in __props only: writing straight onto the instance would make the
+	-- key a plain field, and Lua then skips __newindex for existing keys, so every later
+	-- write would go unnoticed and no property signal could ever fire.
+	local props = rawget(instance, "__props")
+	if props == nil then
+		rawset(instance, key, value)
+	else
+		props[key] = value
+	end
+	-- Writing a property is a property change: on Roblox GetPropertyChangedSignal("Text")
+	-- and TextChanged both fire, and the menu's search boxes only work because of that.
+	-- A handler that writes the same property again must not recurse forever, so the
+	-- notification is skipped while one is already running for that instance and key.
+	local cache = signalsCache[instance]
+	local guard = firingProp[instance]
+	if cache ~= nil then
+		if guard == nil then
+			guard = {}
+			firingProp[instance] = guard
+		end
+	end
+	if cache ~= nil and guard ~= nil and not guard[key] then
+		local function notify(signal, first)
+			if signal ~= nil and signal.Fire ~= nil then
+				guard[key] = true
+				local ok, err = pcall(function() signal:Fire(first) end)
+				guard[key] = nil
+				if not ok then warn("[mock] property handler " .. tostring(key) .. ": " .. tostring(err)) end
+			end
+		end
+		notify(cache["prop:" .. tostring(key)], instance)
+		notify(cache[tostring(key) .. "Changed"], value)
+		if key == "Text" then notify(cache.TextChanged, value) end
+	end
 end
 
 Instance = {}

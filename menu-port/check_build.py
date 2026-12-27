@@ -66,12 +66,15 @@ BANNED_PAGES = [
     "Settings", "Visual", "Teleport", "Fling", "Auto", "Binds",
 ]
 
-# the script's own pages, in its own order: they have to be in the shipped file
-REQUIRED_PAGES = [
-    "Overview", "Character", "Travel", "Target actions", "Grab & auras", "Defense",
-    "Aim controls", "Object tools", "Effects", "Blobman", "Automation", "Visual overlays",
-    "World & camera", "Bindings", "Access lists", "Utilities", "Preferences", "Appearance",
-]
+# the script's own pages, in its own order, with the layout pass's declared departures on
+# top of them (the Bindings page is gone; the House and Admin pages were added).  Read from
+# menu-port/layout.py rather than repeated here, so the two cannot drift apart.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import layout as _layout  # noqa: E402
+
+_tabs, _sections = _layout.read_pristine()
+_tabs, _sections = _layout.overlay(_tabs, _sections, note=lambda *a, **k: None)
+REQUIRED_PAGES = [title for _, title, _, _ in _tabs]
 
 LIVE = ("Valkyrie", "Main", "Neon", "SaveManager", "Presentation", "Bootstrap")
 

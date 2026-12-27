@@ -14,7 +14,6 @@ Character  [fingerprint-pattern]  Character
 Travel  [route]  Travel
     L 1.  Locations & travel
     R 1.  Player destinations
-    R 2.  Plot destinations
 
 Target actions  [scan-face]  Target actions
     L 1.  Choose players
@@ -23,8 +22,20 @@ Target actions  [scan-face]  Target actions
 
 Grab & auras  [orbit]  Grab & auras
     L 1.  Grab controls
+    L 2.  Character binds
+    L 3.  Remove legs binds
+    L 4.  Remove arms binds
+    L 5.  Remove limbs binds
+    L 6.  Player binds
+    L 7.  Pallet spawn binds
+    L 8.  Object control binds
     R 1.  Line tools
     R 2.  Player auras
+    R 3.  Kill binds
+    R 4.  Void binds
+    R 5.  Fling binds
+    R 6.  Anchor binds
+    R 7.  Destroy binds
 
 Defense  [shield-half]  Defense
     L 1.  Protection switches
@@ -34,8 +45,7 @@ Defense  [shield-half]  Defense
     R 3.  Network behavior
 
 Aim controls  [focus]  Aim controls
-    L 1.  Trigger controls
-    L 2.  Silent aim controls
+    L 1.  Silent aim controls
     R 1.  Camera assistance
 
 Object tools  [blocks]  Object tools
@@ -75,15 +85,17 @@ World & camera  [sun-moon]  World & camera
     L 2.  Sky & atmosphere
     R 1.  Scene rendering
 
-Bindings  [command]  Bindings
-    L 1.  Character shortcuts
-    L 2.  Object shortcuts
-    R 1.  Player shortcuts
-    R 2.  Touch shortcuts
+House  [map]  House
+    L 1.  House controls
+    R 1.  Plot destinations
 
 Access lists  [list-filter]  Access lists
     L 1.  Protected players
     R 1.  Allowed players
+
+Admin  [user-check]  Admin
+    L 1.  Admin access
+    R 1.  Admin policy
 
 Utilities  [toolbox]  Utilities
     L 1.  Gamepass utilities
@@ -97,5 +109,7 @@ Preferences  [sliders-horizontal]  Preferences
 
 Appearance  [palette]  Themes, motion and interaction
 
+# moved back by this pass:
+    Plot destinations: Travel/Right -> House/Right
 
 # dropped on purpose: About bvc.dabest, Session activity

@@ -4,6 +4,7 @@
 Search controls
 find
 [ press a key ]
+Search all pages
 find a key
 Toggle
 Input
