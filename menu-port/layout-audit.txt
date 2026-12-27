@@ -1,0 +1,101 @@
+# the menu layout, taken from the source script
+# pages in the sidebar order the script creates them, sections in the order
+# each column stacks them.  (L) near column, (R) far column.
+
+Overview  [layout-dashboard]  Overview
+    R 1.  Session controls
+
+Character  [fingerprint-pattern]  Character
+    L 1.  Movement values
+    L 2.  Animation controls
+    R 1.  Character behavior
+    R 2.  Character poses
+
+Travel  [route]  Travel
+    L 1.  Locations & travel
+    R 1.  Player destinations
+    R 2.  Plot destinations
+
+Target actions  [scan-face]  Target actions
+    L 1.  Choose players
+    L 2.  Action behavior
+    R 1.  Run target actions
+
+Grab & auras  [orbit]  Grab & auras
+    L 1.  Grab controls
+    R 1.  Line tools
+    R 2.  Player auras
+
+Defense  [shield-half]  Defense
+    L 1.  Protection switches
+    L 2.  Protection tuning
+    R 1.  Recovery & safeguards
+    R 2.  Response actions
+    R 3.  Network behavior
+
+Aim controls  [focus]  Aim controls
+    L 1.  Trigger controls
+    L 2.  Silent aim controls
+    R 1.  Camera assistance
+
+Object tools  [blocks]  Object tools
+    L 1.  Barriers
+    L 2.  Anchoring
+    L 3.  Object utilities
+    R 1.  Object auras
+    R 2.  Aura behavior
+    R 3.  Object collections
+
+Effects  [sparkles]  Effects
+    L 1.  Object effects
+    L 2.  Sound tools
+    R 1.  Explosion effects
+    R 2.  Experimental effects
+
+Blobman  [bot]  Blobman
+    L 1.  Choose Blobman targets
+    L 2.  Blobman behavior
+    R 1.  Run Blobman actions
+    R 2.  Blobman options
+
+Automation  [workflow]  Automation
+    L 1.  Automation setup
+    L 2.  Saved figures
+    L 3.  Automatic utilities
+    R 1.  Automation targets
+    R 2.  Transform tuning
+
+Visual overlays  [radar]  Visual overlays
+    L 1.  Overlay controls
+    R 1.  Character visuals
+    R 2.  Game overlays
+
+World & camera  [sun-moon]  World & camera
+    L 1.  Camera controls
+    L 2.  Sky & atmosphere
+    R 1.  Scene rendering
+
+Bindings  [command]  Bindings
+    L 1.  Character shortcuts
+    L 2.  Object shortcuts
+    R 1.  Player shortcuts
+    R 2.  Touch shortcuts
+
+Access lists  [list-filter]  Access lists
+    L 1.  Protected players
+    R 1.  Allowed players
+
+Utilities  [toolbox]  Utilities
+    L 1.  Gamepass utilities
+    L 2.  Player inspection
+    R 1.  Advanced network tools
+
+Preferences  [sliders-horizontal]  Preferences
+    L 1.  Font
+    L 2.  Alerts & sounds
+    R 1.  Menu & input
+
+Appearance  [palette]  Themes, motion and interaction
+
+
+# dropped on purpose: About bvc.dabest, Session activity

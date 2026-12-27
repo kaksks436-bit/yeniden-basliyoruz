@@ -24993,19 +24993,23 @@ Escape Timer: %*]]
 		end)
 
 		handles = {}
-		handles.Mark = marker:AddTab("Targets", "crosshair", "what you do to other players")
-		handles.Grip = marker:AddTab("Grab", "hand-helping", "hold, orbit, drag and pin")
-		handles.Ward = marker:AddTab("Defense", "shield-ellipsis", "stay untouched")
-		handles.Core = marker:AddTab("Character", "person-standing", "your own frame")
-		handles.Fold = marker:AddTab("Movement", "footprints", "move through the map")
-		handles.Focus = marker:AddTab("Aim", "aperture", "lock, ring and pull")
-		handles.Props = marker:AddTab("Objects", "toy-brick", "objects, cues and sets")
-		handles.Bloom = marker:AddTab("Effects", "flower-2", "look, effects and noise")
-		handles.Scene = marker:AddTab("World", "mountain", "world, sky and camera")
-		handles.Puppet = marker:AddTab("Blobman", "accessibility", "the blobman rig")
-		handles.Loop = marker:AddTab("Automation", "recycle", "things that repeat for you")
-		handles.Keys = marker:AddTab("Bindings", "key-round", "what each key does")
-		handles.Vault = marker:AddTab("System", "vault", "guests, shell, signals and exit")
+		handles.Home = marker:AddTab("Overview", "layout-dashboard", "Overview")
+		handles.Player = marker:AddTab("Character", "fingerprint-pattern", "Character")
+		handles.Travel = marker:AddTab("Travel", "route", "Travel")
+		handles.Target = marker:AddTab("Target actions", "scan-face", "Target actions")
+		handles.Combat = marker:AddTab("Grab & auras", "orbit", "Grab & auras")
+		handles.Invincibility = marker:AddTab("Defense", "shield-half", "Defense")
+		handles.Aim = marker:AddTab("Aim controls", "focus", "Aim controls")
+		handles.Toys = marker:AddTab("Object tools", "blocks", "Object tools")
+		handles.Effects = marker:AddTab("Effects", "sparkles", "Effects")
+		handles.Blobman = marker:AddTab("Blobman", "bot", "Blobman")
+		handles.AutoClicker = marker:AddTab("Automation", "workflow", "Automation")
+		handles.Visual = marker:AddTab("Visual overlays", "radar", "Visual overlays")
+		handles.World = marker:AddTab("World & camera", "sun-moon", "World & camera")
+		handles.Keybinds = marker:AddTab("Bindings", "command", "Bindings")
+		handles.Lists = marker:AddTab("Access lists", "list-filter", "Access lists")
+		handles.Misc = marker:AddTab("Utilities", "toolbox", "Utilities")
+		handles.Settings = marker:AddTab("Preferences", "sliders-horizontal", "Preferences")
 
 		local valkyrieBuiltSections = 0
 		for _, page in pairs(handles) do
@@ -25021,36 +25025,12 @@ Escape Timer: %*]]
 					return box
 				end
 			end
-		end
-
--- sections were regrouped under a new structure; the old handles stay valid
-		handles.Aim = handles.Focus
-		handles.AutoClicker = handles.Loop
-		handles.Blobman = handles.Puppet
-		handles.Combat = handles.Grip
-		handles.Effects = handles.Bloom
-		handles.Home = handles.Vault
-		handles.Invincibility = handles.Ward
-		handles.Keybinds = handles.Keys
-		handles.Lists = handles.Vault
-		handles.Misc = handles.Vault
-		handles.Player = handles.Core
-		handles.Settings = handles.Vault
-		handles.Target = handles.Mark
-		handles.Toys = handles.Props
-		handles.Travel = handles.Fold
-		handles.Visual = handles.Bloom
-		handles.World = handles.Scene
-
-
-
-
-		-- the session telemetry panel is gone, so the counter it fed has nothing to write
+		end		-- the session telemetry panel is gone, so the counter it fed has nothing to write
 		system.UpdateEnabledToggleCount = function() end
 
 
 		do
-			local Script = handles.Home:AddRightGroupbox("Session controls", "power-off")
+			local Script = handles.Home:AddRightGroupbox("Session controls", "power")
 
 			Script:AddButton({
 				Text = "Unload Script",
@@ -25202,7 +25182,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Values = handles.Player:AddLeftGroupbox("Movement values", "hourglass")
+			local Values = handles.Player:AddLeftGroupbox("Movement values", "gauge")
 
 			Values:AddSlider("WalkspeedS", {
 				Text = "Movement values",
@@ -25246,7 +25226,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Character = handles.Player:AddRightGroupbox("Character behavior", "layers")
+			local Character = handles.Player:AddRightGroupbox("Character behavior", "fingerprint-pattern")
 
 			Character:AddToggle("FlyT", {
 				Text = "Flight",
@@ -25409,7 +25389,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Teleporting = handles.Travel:AddLeftGroupbox("Locations & travel", "git-commit-horizontal")
+			local Teleporting = handles.Travel:AddLeftGroupbox("Locations & travel", "route")
 
 			Teleporting:AddDropdown("TeleportToDropdown", {
 				Values = bundle.TeleportLocations,
@@ -25469,7 +25449,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Players2 = handles.Travel:AddRightGroupbox("Player destinations", "compass")
+			local Players2 = handles.Travel:AddRightGroupbox("Player destinations", "map-pin")
 			system.CreatePlayerDropdown(Players2, "TeleportTargets", bundle.SelectedTeleportPlayers, false, false)
 
 			Players2:AddToggle("LoopSpectatePlayer", {
@@ -25515,7 +25495,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local payload = handles.Player:AddRightGroupbox("Character poses", "vector-square")
+			local payload = handles.Player:AddRightGroupbox("Character poses", "scan-face")
 
 			payload:AddDropdown("LookFigure", {
 				Text = "Figure",
@@ -25547,7 +25527,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Animations = handles.Player:AddLeftGroupbox("Animation controls", "rotate-cw")
+			local Animations = handles.Player:AddLeftGroupbox("Animation controls", "clapperboard")
 
 			local catalog = {
 				Struggle = "rbxassetid://7047322890",
@@ -25683,7 +25663,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Line = handles.Combat:AddRightGroupbox("Line tools", "grip-vertical")
+		local Line = handles.Combat:AddRightGroupbox("Line tools", "waypoints")
 
 		Line:AddSlider("ExtSpeedSlider", {
 			Text = "Extend speed",
@@ -25933,7 +25913,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Grabs = handles.Combat:AddLeftGroupbox("Grab controls", "hand-metal")
+		local Grabs = handles.Combat:AddLeftGroupbox("Grab controls", "magnet")
 
 		Grabs:AddDropdown("GrabsDropdown", {
 			Values = {
@@ -25987,7 +25967,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auras = handles.Combat:AddRightGroupbox("Player auras", "circle-dot")
+		local Auras = handles.Combat:AddRightGroupbox("Player auras", "orbit")
 
 		Auras:AddDropdown("AurasDropdown", {
 			Values = {
@@ -26081,7 +26061,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Object auras", "shell")
+		local cursor = handles.Toys:AddRightGroupbox("Object auras", "boxes")
 
 		cursor:AddDropdown("TAurasDropdown", {
 			Values = { "Destroy", "Fling", "Teleport to Spawn", "Bounce", "Anchor" },
@@ -26137,7 +26117,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Antis = handles.Invincibility:AddLeftGroupbox("Protection switches", "shield-check")
+		local Antis = handles.Invincibility:AddLeftGroupbox("Protection switches", "shield-half")
 
 		Antis:AddToggle("AntiGrab", {
 			Text = "Anti Grab",
@@ -26496,7 +26476,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Miscellaneous = handles.Invincibility:AddRightGroupbox("Recovery & safeguards", "life-buoy")
+		local Miscellaneous = handles.Invincibility:AddRightGroupbox("Recovery & safeguards", "heart-pulse")
 
 		Miscellaneous:AddToggle("DisblVoid", {
 			Text = "Disable Void",
@@ -26620,7 +26600,7 @@ Escape Timer: %*]]
 	system.UpdateLastGrabbedLabel()
 
 	do
-		local cursor = handles.Invincibility:AddRightGroupbox("Response actions", "siren")
+		local cursor = handles.Invincibility:AddRightGroupbox("Response actions", "swords")
 
 		cursor:AddDropdown("CADropdown", {
 			Values = { "Grab", "Kill", "Void", "Delete Limbs", "Fling", "Teleport to Spawn", "Anchor" },
@@ -26660,7 +26640,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = handles.Invincibility:AddLeftGroupbox("Protection tuning", "wrench")
+		local Config = handles.Invincibility:AddLeftGroupbox("Protection tuning", "sliders-horizontal")
 
 		Config:AddSlider("AntiLagSens", {
 			Text = "Auto Anti-Lag Sensitivity",
@@ -26851,11 +26831,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayers = bundle.SelectedPlayers
-		system.CreatePlayerDropdown(handles.Target:AddLeftGroupbox("Choose players", "badge-check"), "Target", selectedPlayers)
+		system.CreatePlayerDropdown(handles.Target:AddLeftGroupbox("Choose players", "scan-face"), "Target", selectedPlayers)
 	end
 
 	do
-		local Apply = handles.Target:AddRightGroupbox("Run target actions", "target")
+		local Apply = handles.Target:AddRightGroupbox("Run target actions", "play")
 		system.CreateLoopToggle(Apply, "LoopApplyMethodTSel", "LoopApplyMethodT", false, false, bundle.SelectedPlayers)
 		system.CreateLoopToggle(Apply, "LoopApplyMethodTServ", "LoopApplyMethodTServer", true, false, bundle.SelectedPlayers)
 		system.CreateApplyButton(Apply, false, false, bundle.SelectedPlayers)
@@ -26863,7 +26843,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Target:AddLeftGroupbox("Action behavior", "repeat-2")
+		local cursor = handles.Target:AddLeftGroupbox("Action behavior", "list-checks")
 
 		cursor:AddDropdown("MethodSettingsTargets", {
 			Values = {
@@ -27070,11 +27050,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayersBlob = bundle.SelectedPlayersBlob
-		system.CreatePlayerDropdown(handles.Blobman:AddLeftGroupbox("Choose Blobman targets", "dna-off"), "Blobman", selectedPlayersBlob)
+		system.CreatePlayerDropdown(handles.Blobman:AddLeftGroupbox("Choose Blobman targets", "user-round-search"), "Blobman", selectedPlayersBlob)
 	end
 
 	do
-		local Apply = handles.Blobman:AddRightGroupbox("Run Blobman actions", "flame-kindling")
+		local Apply = handles.Blobman:AddRightGroupbox("Run Blobman actions", "play")
 		system.CreateLoopToggle(Apply, "LoopApplyMethodSel", "LoopApplyMethod", false, true, bundle.SelectedPlayersBlob)
 		system.CreateLoopToggle(Apply, "LoopApplyMethodServ", "LoopApplyMethodServer", true, true, bundle.SelectedPlayersBlob)
 		system.CreateApplyButton(Apply, false, true, bundle.SelectedPlayersBlob)
@@ -27082,7 +27062,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Settings = handles.Blobman:AddRightGroupbox("Blobman options", "flask-conical")
+		local Settings = handles.Blobman:AddRightGroupbox("Blobman options", "sliders-horizontal")
 
 		Settings:AddToggle("AutoSeatBlobman", {
 			Text = "Auto Sit Blobman",
@@ -27108,7 +27088,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Blobman:AddLeftGroupbox("Blobman behavior", "radio")
+		local cursor = handles.Blobman:AddLeftGroupbox("Blobman behavior", "workflow")
 
 		cursor:AddDropdown("MethodSettingsBlobs", {
 			Values = { "Kick", "Kill", "Bring", "Lock", "Follow", "Remove Gucci" },
@@ -27164,7 +27144,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Barrier = handles.Toys:AddLeftGroupbox("Barriers", "construction")
+		local Barrier = handles.Toys:AddLeftGroupbox("Barriers", "shield")
 		local hidden = false
 		local forced = false
 
@@ -27345,7 +27325,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Effects = handles.Effects:AddLeftGroupbox("Object effects", "atom")
+		local Effects = handles.Effects:AddLeftGroupbox("Object effects", "wand-sparkles")
 		system.CreatePlayerDropdown(Effects, "Toy Effects", bundle.SelectedPlayersEffect)
 		Effects:AddDivider("Method")
 
@@ -27403,7 +27383,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Aura behavior", "wind")
+		local cursor = handles.Toys:AddRightGroupbox("Aura behavior", "orbit")
 		local toysAuraSettings = bundle.ToysAuraSettings
 
 		local function commit(arg, params, request)
@@ -27642,7 +27622,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Explosions = handles.Effects:AddRightGroupbox("Explosion effects", "fire-extinguisher")
+		local Explosions = handles.Effects:AddRightGroupbox("Explosion effects", "zap")
 		system.CreatePlayerDropdown(Explosions, "Explosions", bundle.SelectedPlayersExp)
 		Explosions:AddDivider()
 
@@ -27684,7 +27664,7 @@ Escape Timer: %*]]
 
 	do
 		local anchorSettings = bundle.AnchorSettings
-		local cursor = handles.Toys:AddLeftGroupbox("Anchoring", "milestone")
+		local cursor = handles.Toys:AddLeftGroupbox("Anchoring", "pin")
 
 		cursor:AddLabel("Fill Color"):AddColorPicker("AnchorFill", {
 			Default = anchorSettings.FillColor,
@@ -27713,7 +27693,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Object collections", "package")
+		local cursor = handles.Toys:AddRightGroupbox("Object collections", "layers-2")
 		local hidden = false
 
 		local function commit(arg, params)
@@ -27869,7 +27849,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Experimental = handles.Effects:AddRightGroupbox("Experimental effects", "microscope")
+		local Experimental = handles.Effects:AddRightGroupbox("Experimental effects", "test-tube-diagonal")
 		Experimental:AddDivider("Anchored Parts")
 		local frames = 1
 		local enabled = false
@@ -28103,7 +28083,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Misc = handles.Toys:AddLeftGroupbox("Object utilities", "hammer")
+		local Misc = handles.Toys:AddLeftGroupbox("Object utilities", "package-open")
 
 		Misc:AddDropdown("CoconutFormsDropdown", {
 			Values = bundle.CoconutForms.Names,
@@ -28903,7 +28883,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Camera = handles.World:AddLeftGroupbox("Camera controls", "eye")
+		local Camera = handles.World:AddLeftGroupbox("Camera controls", "focus")
 
 		Camera:AddToggle("DisableBlurT", {
 			Text = "Disable Ragdoll Blur",
@@ -29007,7 +28987,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Graphics = handles.World:AddRightGroupbox("Scene rendering", "contrast")
+		local Graphics = handles.World:AddRightGroupbox("Scene rendering", "sun")
 		local frames = 0
 		local spread = 0.004
 		local span = 128
@@ -29603,7 +29583,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Character = handles.Visual:AddRightGroupbox("Character visuals", "sprout")
+		local Character = handles.Visual:AddRightGroupbox("Character visuals", "scan")
 
 		Character:AddToggle("ForcefieldChar", {
 			Text = "Highlight Your Character",
@@ -30009,7 +29989,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Sky = handles.World:AddLeftGroupbox("Sky & atmosphere", "sun-medium")
+		local Sky = handles.World:AddLeftGroupbox("Sky & atmosphere", "cloud-sun")
 		local sky = Lighting:FindFirstChildOfClass("Sky")
 		local hidden = not sky
 		local catalog = { Created = hidden, ClockTime = Lighting.ClockTime }
@@ -30197,7 +30177,7 @@ Escape Timer: %*]]
 	do
 		local selectedPlayersAC = bundle.SelectedPlayersAC
 
-		system.CreatePlayerDropdown(handles.AutoClicker:AddRightGroupbox("Automation targets", "timer"), "AutoClicker", selectedPlayersAC, true, true, function()
+		system.CreatePlayerDropdown(handles.AutoClicker:AddRightGroupbox("Automation targets", "user-round-search"), "AutoClicker", selectedPlayersAC, true, true, function()
 			if system.SyncACPoseTargets then
 				system.SyncACPoseTargets()
 			end
@@ -30205,7 +30185,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = handles.AutoClicker:AddLeftGroupbox("Automation setup", "keyboard")
+		local Config = handles.AutoClicker:AddLeftGroupbox("Automation setup", "workflow")
 
 		Config:AddToggle("AutoClicker", {
 			Text = "Toggle",
@@ -30503,7 +30483,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Presets = handles.AutoClicker:AddLeftGroupbox("Saved figures", "bird")
+		local Presets = handles.AutoClicker:AddLeftGroupbox("Saved figures", "bookmark")
 		local catalog = {}
 
 		for k in bundle.AutoClickerPoses, nil, nil do
@@ -30897,7 +30877,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local LocalPlayer = handles.Keybinds:AddLeftGroupbox("Character shortcuts", "gamepad")
+		local LocalPlayer = handles.Keybinds:AddLeftGroupbox("Character shortcuts", "fingerprint-pattern")
 
 		LocalPlayer:AddToggle("SmoothClickTP", {
 			Text = "Smooth Click TP",
@@ -31039,7 +31019,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Players2 = handles.Keybinds:AddRightGroupbox("Player shortcuts", "touchpad")
+		local Players2 = handles.Keybinds:AddRightGroupbox("Player shortcuts", "scan-face")
 
 		system.AddKeybind(Players2, "rmgucciplr", "Remove Gucci Plr", nil, "Press", function()
 			local cursor = system.GetTarget()
@@ -31127,7 +31107,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Objects = handles.Keybinds:AddLeftGroupbox("Object shortcuts", "satellite")
+		local Objects = handles.Keybinds:AddLeftGroupbox("Object shortcuts", "blocks")
 
 		system.AddKeybind(Objects, "SpawnPallet", "Spawn Pallet", nil, "Press", function()
 			context.SpawnToy:InvokeServer("PalletLightBrown", currentCamera.CFrame, workspace.RotateOrientPart.Rotation)
@@ -31251,7 +31231,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Keybinds:AddRightGroupbox("Touch shortcuts", "between-horizontal-end")
+		local cursor = handles.Keybinds:AddRightGroupbox("Touch shortcuts", "hand")
 		local MobileKeybindsList = cursor:AddDropdown("MobileKeybindsList", { Values = bundle.KeybindNames, Default = 1, Multi = false, Text = "Select Keybind to Map" })
 
 		cursor:AddButton({
@@ -31560,7 +31540,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Effects:AddLeftGroupbox("Sound tools", "audio-lines")
+		local cursor = handles.Effects:AddLeftGroupbox("Sound tools", "audio-waveform")
 
 		cursor:AddDropdown("SoundsToSpam", {
 			Values = {
@@ -31752,7 +31732,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auto = handles.AutoClicker:AddLeftGroupbox("Automatic utilities", "concierge-bell")
+		local Auto = handles.AutoClicker:AddLeftGroupbox("Automatic utilities", "repeat")
 
 		Auto:AddToggle("autohouse", {
 			Text = "Auto-House Teleport",
@@ -31774,7 +31754,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Aim:AddRightGroupbox("Camera assistance", "picture-in-picture")
+		local cursor = handles.Aim:AddRightGroupbox("Camera assistance", "focus")
 
 		cursor:AddToggle("AimbotToggle", {
 			Text = "Toggle",
@@ -31877,7 +31857,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Triggerbot = handles.Aim:AddLeftGroupbox("Trigger controls", "lasso")
+		local Triggerbot = handles.Aim:AddLeftGroupbox("Trigger controls", "mouse-pointer")
 
 		Triggerbot:AddToggle("TriggerToggle", {
 			Text = "Toggle",
@@ -31982,7 +31962,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Aim:AddLeftGroupbox("Silent aim controls", "fishing-hook")
+		local cursor = handles.Aim:AddLeftGroupbox("Silent aim controls", "scan-line")
 
 		cursor:AddToggle("SilentAim", {
 			Text = "Silent Aim",
@@ -32065,7 +32045,7 @@ Escape Timer: %*]]
 	system.SetSilentAim(records.SilentAim)
 
 	do
-		local Plots = handles.Travel:AddRightGroupbox("Plot destinations", "house-plus")
+		local Plots = handles.Travel:AddRightGroupbox("Plot destinations", "map")
 
 		Plots:AddDropdown("SelectedPlotDropdown", {
 			Values = { "Green House", "Yellow House", "Purple House", "Blue House", "Chinese House" },
@@ -32129,7 +32109,7 @@ Escape Timer: %*]]
 		})
 	end
 
-	handles.Misc:AddLeftGroupbox("Player inspection", "gem"):AddButton({
+	handles.Misc:AddLeftGroupbox("Player inspection", "search-check"):AddButton({
 		Text = "Find Cheaters",
 		Func = function()
 			local catalog = {}
@@ -32230,7 +32210,7 @@ Escape Timer: %*]]
 	})
 
 	do
-		local Whitelist = handles.Lists:AddRightGroupbox("Allowed players", "door-open")
+		local Whitelist = handles.Lists:AddRightGroupbox("Allowed players", "user-check")
 		local cursor = system.CreatePlayerDropdown(Whitelist, "Whitelist", bundle.Whitelisted)
 
 		cursor:OnChanged(function()
@@ -32347,7 +32327,7 @@ Escape Timer: %*]]
 	toggles.AutoWhitelistFriends:SetValue(true)
 
 	do
-		local Immunity = handles.Lists:AddLeftGroupbox("Protected players", "paw-print")
+		local Immunity = handles.Lists:AddLeftGroupbox("Protected players", "user-lock")
 		system.CreatePlayerDropdown(Immunity, "Immunity", bundle.ImmunePlayers)
 		Immunity:AddDivider("Modes")
 
@@ -32382,7 +32362,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Menu = handles.Settings:AddRightGroupbox("Menu & input", "brush")
+		local Menu = handles.Settings:AddRightGroupbox("Menu & input", "command")
 		Menu:AddLabel("Menu Keybind"):AddKeyPicker("menukey", { Text = "Menu Keybind", Mode = "Toggle", Default = "RightShift", NoUI = false })
 		lib.ToggleKeybind = options.menukey
 
@@ -32482,7 +32462,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Network = handles.Invincibility:AddRightGroupbox("Network behavior", "antenna")
+		local Network = handles.Invincibility:AddRightGroupbox("Network behavior", "network")
 
 		Network:AddToggle("PositionPrediction", {
 			Text = "Position Prediction",
@@ -32504,7 +32484,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Typography = handles.Settings:AddLeftGroupbox("Font", "text-wrap")
+		local Typography = handles.Settings:AddLeftGroupbox("Font", "type")
 		Typography:AddDropdown("ValkyrieFont", {
 			Text = "Font", Values = {"Gotham", "SourceSans", "Roboto"}, Default = "Gotham",
 			Callback = function(value) lib:SetFont(VALKYRIEFontMember(value)) end,
@@ -32512,7 +32492,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Notifications = handles.Settings:AddLeftGroupbox("Alerts & sounds", "messages-square")
+		local Notifications = handles.Settings:AddLeftGroupbox("Alerts & sounds", "bell")
 
 		local catalog = {
 			Default = 97643101798871,
@@ -32856,7 +32836,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 	})
 
 	lib3:SetFolder("Valkyrie/valkyrie")
-	local appearance = marker:AddTab("Mood", "brush", "how the shell looks and moves")
+	local appearance = marker:AddTab("Appearance", "palette", "Themes, motion and interaction")
 	lib.ValkyrieNeon:BuildSettings(appearance)
 	lib3:BuildConfigSection(handles.Settings)
 	lib3:LoadAutoloadConfig()

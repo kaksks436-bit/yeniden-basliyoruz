@@ -26,11 +26,11 @@ v28      -> stream
 str5     -> phrase
 fn22     -> refresh
 tbl18    -> runtime
-tbl15    -> handles
 fn18     -> dispatch
 flag13   -> forced
 arg4     -> response
 v29      -> shadow
+tbl15    -> handles
 fn23     -> measure
 fn25     -> schedule
 n39      -> rounds
@@ -48,13 +48,13 @@ flag21   -> active3
 k2       -> mark
 fn24     -> broadcast
 tbl6     -> registry
+v19      -> marker
 flag18   -> armed
 n41      -> marks
 n42      -> peaks
 str7     -> notice
 tbl10    -> scope
 v31      -> pulse
-v19      -> marker
 flag15   -> ready
 flag19   -> sealed
 flag20   -> quiet
@@ -119,5 +119,5 @@ lucide-icons                             -> valkyrie-glyphs
 2026-09-01T03:49:17.713242330+00:00      -> 2026-11-02T09:15:04.221773010+00:00
 getgenv().LoadTime                       -> getgenv().ValkyrieBoot
 EmberUI                                  -> profiles
-mstudio45                                -> kept (real dependency)
 lucide-roblox-direct                     -> kept (real dependency)
+mstudio45                                -> kept (real dependency)

@@ -45,6 +45,7 @@ if HERE not in sys.path:
 import onerror  # noqa: E402
 import redesign  # noqa: E402
 import labels as describe  # noqa: E402
+import layout  # noqa: E402
 import rename  # noqa: E402
 import target_actions  # noqa: E402
 
@@ -77,6 +78,11 @@ def _font_guard(name):
 
 
 ENUM_FONT_INDEX = re.compile(r"Enum\.Font\[([^\]\n]+)\]")
+# every dynamic font lookup has to go through the non-throwing helper: four in the theme
+# manager that came with the script, three in its menu code.  The interface facade is not in
+# this count - it resolves names through its own cached enumMember helper instead.  The
+# number only moves when the script itself changes shape.
+FONT_SITES = 7
 MODULE_BLOCK = re.compile(r"^sources\.([A-Za-z]+) = \[====\[", re.M)
 
 
@@ -117,6 +123,9 @@ def guard_font_lookups(text):
     for name, start, stop in spans:
         body = text[start:stop]
         patched, count = ENUM_FONT_INDEX.subn(lambda m: "VALKYRIEFontMember(%s)" % m.group(1), body)
+        # a module that was already guarded in place still has to be counted, or the same
+        # script passes or fails depending on whether a previous build touched it
+        count += body.count("VALKYRIEFontMember(")
         if count == 0:
             continue
         pieces.append(text[last:start])
@@ -127,8 +136,9 @@ def guard_font_lookups(text):
         last = stop
     pieces.append(text[last:])
     print("font guard: %d dynamic Enum.Font lookups made non-throwing in %s" % (hits, ", ".join(seen)))
-    if hits != 6:
-        raise SystemExit("font guard expected 6 Enum.Font sites, found %d - the script changed shape" % hits)
+    if hits != FONT_SITES:
+        raise SystemExit("font guard expected %d Enum.Font sites, found %d - the script changed shape"
+                         % (FONT_SITES, hits))
     return "".join(pieces)
 
 
@@ -287,6 +297,10 @@ def main():
     # wording that describes the feature back, and keep the brand out of it
     merged = describe.restore(merged)
     describe.audit(merged, os.path.join(HERE, "labels-audit.txt"))
+
+    # the menu used to keep the arrangement of the script it came from: same pages, same
+    # sections in the same places.  Re-architect it around the fling workflow instead.
+    merged = layout.apply(merged)
 
     # last pass: the file must not read like machine-restored output, and it must not
     # carry the upstream project's name, version stamps or cache keys
