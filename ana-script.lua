@@ -1,4 +1,4 @@
--- bvc.dabest 5.1: optimized neon interface; original license notices retained.
+-- VALKYRIE 5.1: optimized neon interface; original license notices retained.
 local sources = {}
 sources.Valkyrie = [====[
 -- VALKYRIE interface module: the ana-menu UI plus an Obsidian-shaped facade.
@@ -4953,7 +4953,7 @@ local function ResetTab(Tab)
 end
 
 function Library:UpdateSearch(SearchText)
-    if Library.BVCSearchEmpty then Library.BVCSearchEmpty.Visible = false end
+    if Library.ValkyrieSearchEmpty then Library.ValkyrieSearchEmpty.Visible = false end
     Library.SearchText = SearchText
 
     local TabsToSearch = {}
@@ -5010,7 +5010,7 @@ function Library:UpdateSearch(SearchText)
         end
     end
 
-    if Library.BVCSearchEmpty then Library.BVCSearchEmpty.Visible = BestTab == nil end
+    if Library.ValkyrieSearchEmpty then Library.ValkyrieSearchEmpty.Visible = BestTab == nil end
     local StayOnActive = ActiveHasVisible and ActiveScore >= BestScore
     if StayOnActive and Library.ActiveTab then
         Library.ActiveTab:RefreshSides()
@@ -14024,7 +14024,7 @@ function Library:Notify(...)
     local Info = select(1, ...)
 
     if typeof(Info) == "table" then
-        Data.Title = Info.Title and tostring(Info.Title) or "bvc.dabest"
+        Data.Title = Info.Title and tostring(Info.Title) or "VALKYRIE"
         Data.TitleColor = Info.TitleColor
         Data.Kind = Info.Type or Info.Kind
 
@@ -14050,7 +14050,7 @@ function Library:Notify(...)
         Data.SoundId = select(3, ...)
         Data.Volume = select(4, ...) or 3
     end
-    Data.Title = Data.Title or "bvc.dabest"
+    Data.Title = Data.Title or "VALKYRIE"
     local kind = tostring(Data.Kind or "info"):lower()
     local styles = {
         success = {Color3.fromRGB(70, 224, 171), "circle-check"},
@@ -16063,7 +16063,7 @@ function Library:CreateWindow(WindowInfo)
 
             do
                 GroupboxHolder = New("Frame", {
-                    Name = "BVCFeatureCard",
+                    Name = "ValkyrieFeatureCard",
                     BackgroundColor3 = "MainColor",
                     Size = UDim2.fromScale(1, 0),
                     Parent = BoxHolder,
@@ -16240,7 +16240,7 @@ function Library:CreateWindow(WindowInfo)
                 GroupboxContainer.Size = UDim2.new(1, 0, 0, ContainerSize)
                 GroupboxLine.Visible = not Groupbox.Collapsed
 
-                if not Library.BVCBuildingUI and Library.Animations and Library.Animations.Groupbox then
+                if not Library.ValkyrieBuildingUI and Library.Animations and Library.Animations.Groupbox then
                     local TweenInfo = Library.GroupboxTweenInfo or TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
                     local Tween = TweenService:Create(GroupboxHolder, TweenInfo, { Size = TargetSize })
                     ResizeTween = Tween
@@ -16289,7 +16289,7 @@ function Library:CreateWindow(WindowInfo)
                 local TargetRotation = if Collapsed then 0 else 180
 
                 GroupboxContainer.Visible = not Collapsed
-                if not Library.BVCBuildingUI and Library.Animations and Library.Animations.Groupbox then
+                if not Library.ValkyrieBuildingUI and Library.Animations and Library.Animations.Groupbox then
                     local TweenInfo = Library.GroupboxTweenInfo or TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
                     local Tween = TweenService:Create(GroupboxCollapseArrow, TweenInfo, { Rotation = TargetRotation })
                     CollapseArrowTween = Tween
@@ -18621,11 +18621,11 @@ local ThemeManager = {
     ContrastWasPoor = false,
 
     BuiltInThemes = {
-        ["BVC Ember"] = {105, {FontColor="efe5e7", MainColor="201922", AccentColor="ef8b70", BackgroundColor="110f18", OutlineColor="402c33", BackgroundImage=""}},
-        ["BVC Crimson"] = {104, {FontColor="efedf0", MainColor="17181d", AccentColor="bf374c", BackgroundColor="0d0e11", OutlineColor="2b2b33", BackgroundImage=""}},
-        ["BVC Slate"] = {103, {FontColor="e7ebf0", MainColor="1d2228", AccentColor="8ea8bb", BackgroundColor="121519", OutlineColor="2f3740", BackgroundImage=""}},
-        ["BVC Violet"] = {101, {FontColor="ecf0f8", MainColor="191e28", AccentColor="879aff", BackgroundColor="10131a", OutlineColor="30394a", BackgroundImage=""}},
-        ["BVC Cyan"] = {102, {FontColor="e9f4f5", MainColor="18282e", AccentColor="68cbd0", BackgroundColor="101b20", OutlineColor="30454e", BackgroundImage=""}},
+        ["Valkyrie Ember"] = {105, {FontColor="efe5e7", MainColor="201922", AccentColor="ef8b70", BackgroundColor="110f18", OutlineColor="402c33", BackgroundImage=""}},
+        ["Valkyrie Crimson"] = {104, {FontColor="efedf0", MainColor="17181d", AccentColor="bf374c", BackgroundColor="0d0e11", OutlineColor="2b2b33", BackgroundImage=""}},
+        ["Valkyrie Slate"] = {103, {FontColor="e7ebf0", MainColor="1d2228", AccentColor="8ea8bb", BackgroundColor="121519", OutlineColor="2f3740", BackgroundImage=""}},
+        ["Valkyrie Violet"] = {101, {FontColor="ecf0f8", MainColor="191e28", AccentColor="879aff", BackgroundColor="10131a", OutlineColor="30394a", BackgroundImage=""}},
+        ["Valkyrie Cyan"] = {102, {FontColor="e9f4f5", MainColor="18282e", AccentColor="68cbd0", BackgroundColor="101b20", OutlineColor="30454e", BackgroundImage=""}},
         ["Default"] = {
             1,
             { FontColor = "efe5e7", MainColor = "201922", AccentColor = "ef8b70", BackgroundColor = "110f18", OutlineColor = "402c33", BackgroundImage = "" },
@@ -20863,15 +20863,15 @@ sources.Presentation = [====[
 local Presentation = {}
 function Presentation.Attach(library, window)
     local frame = window.MainFrame
-    if frame:FindFirstChild("BVCAmbientAccent") then return end
+    if frame:FindFirstChild("ValkyrieAmbientAccent") then return end
     local TweenService = game:GetService("TweenService")
     local surface = Instance.new("UIGradient")
-    surface.Name = "BVCSurfaceTone"
+    surface.Name = "ValkyrieSurfaceTone"
     surface.Rotation = 90
     surface.Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(0.92, 0.94, 0.97))
     surface.Parent = frame
     local accent = Instance.new("Frame")
-    accent.Name = "BVCAmbientAccent"
+    accent.Name = "ValkyrieAmbientAccent"
     accent.BorderSizePixel = 0
     accent.BackgroundColor3 = library.Scheme.AccentColor
     accent.BackgroundTransparency = 0.88
@@ -20904,7 +20904,7 @@ function Presentation.Attach(library, window)
     end
 
     local empty = Instance.new("TextLabel")
-    empty.Name = "BVCSearchEmpty"
+    empty.Name = "ValkyrieSearchEmpty"
     empty.BackgroundTransparency = 1
     empty.Position = UDim2.fromOffset(20, 24)
     empty.Size = UDim2.new(1, -40, 0, 70)
@@ -20918,7 +20918,7 @@ function Presentation.Attach(library, window)
     empty.ZIndex = 25
     empty.Parent = library.WindowContainer
     library:AddToRegistry(empty, {TextColor3 = "FontColor", FontFace = "Font"})
-    library.BVCSearchEmpty = empty
+    library.ValkyrieSearchEmpty = empty
 
     -- Resize only when the viewport changes; no render-loop work is added.
     local cameraConnection
@@ -20951,7 +20951,7 @@ function Presentation.Attach(library, window)
         if cameraConnection then cameraConnection:Disconnect() end
         library:RemoveFromRegistry(accent)
         library:RemoveFromRegistry(empty)
-        library.BVCSearchEmpty = nil
+        library.ValkyrieSearchEmpty = nil
         surface:Destroy()
         accent:Destroy()
         empty:Destroy()
@@ -20968,7 +20968,7 @@ local Startup = {}
 function Startup.Start(library, window)
     local TweenService = game:GetService("TweenService")
     local card = Instance.new("CanvasGroup")
-    card.Name = "BVCStartup"
+    card.Name = "ValkyrieStartup"
     card.AnchorPoint = Vector2.new(0.5, 0.5)
     card.Position = UDim2.fromScale(0.5, 0.48)
     card.Size = UDim2.fromOffset(280, 100)
@@ -20998,7 +20998,7 @@ function Startup.Start(library, window)
         item.Parent = card
         return item
     end
-    label("bvc.dabest", 16, 21, 0)
+    label("VALKYRIE", 16, 21, 0)
     local status = label("Preparing interface", 44, 12, 0.35)
     local line = Instance.new("Frame")
     line.BackgroundColor3 = library.Scheme.AccentColor
@@ -21019,12 +21019,12 @@ function Startup.Start(library, window)
         closed = true
         for _, tween in ipairs(tweens) do tween:Cancel() end
         card:Destroy()
-        library.BVCFinishStartup = nil
+        library.ValkyrieFinishStartup = nil
     end
     library:OnUnload(cleanup)
     animate(card, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {GroupTransparency = 0, Position = UDim2.fromScale(0.5, 0.5)})
     animate(line, TweenInfo.new(0.65, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {Position = UDim2.new(0.6, 0, 1, -14)})
-    library.BVCFinishStartup = function()
+    library.ValkyrieFinishStartup = function()
         if closed or finished or library.Unloaded then return end
         finished = true
         status.Text = "Ready"
@@ -21058,14 +21058,14 @@ local palettes = {
     ["Full RGB"] = {rgb(166, 96, 255), rgb(46, 224, 246), rgb(11, 13, 25)},
 }
 function Neon.Attach(library, window)
-    if library.BVCNeon then return library.BVCNeon end
+    if library.ValkyrieNeon then return library.ValkyrieNeon end
     local TweenService = game:GetService("TweenService")
     local frame = window.MainFrame
     local state = {theme="Valkyrie", intensity=22, density=8, speed=1, glow=18,
         background=false, particles=false, grid=false, clicks="Minimal", reduced=false,
         sounds=false, volume=0.15, soundId="", accent=palettes.Valkyrie[1], base=palettes.Valkyrie[3]}
     local controller = {State=state}
-    library.BVCNeon = controller
+    library.ValkyrieNeon = controller
     local alive, activeBursts, lastSound = true, 0, 0
     local connections, ambient, temporary, colors = {}, {}, {}, {}
     local bound = setmetatable({}, {__mode="k"})
@@ -21095,10 +21095,10 @@ function Neon.Attach(library, window)
         end
         item:Destroy()
     end
-    local decoration = create("Frame", {Name="BVCNeonBackground",Size=UDim2.fromScale(1,1),
+    local decoration = create("Frame", {Name="ValkyrieNeonBackground",Size=UDim2.fromScale(1,1),
         BackgroundTransparency=1,ClipsDescendants=true,BorderSizePixel=0,ZIndex=0,Active=false},frame)
     create("UICorner",{CornerRadius=UDim.new(0,8)},decoration)
-    local overlay = create("Frame", {Name="BVCInteractionEffects",Size=UDim2.fromScale(1,1),
+    local overlay = create("Frame", {Name="ValkyrieInteractionEffects",Size=UDim2.fromScale(1,1),
         BackgroundTransparency=1,ClipsDescendants=true,BorderSizePixel=0,ZIndex=90,Active=false},frame)
     local edge = create("UIStroke",{Thickness=1.2,Transparency=.55,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},frame)
     local edgeGradient=create("UIGradient",{Rotation=25},edge)
@@ -21216,13 +21216,13 @@ function Neon.Attach(library, window)
     end
     local function bind(button)
         local isButton=button:IsA("GuiButton")
-        if (not isButton and button.Name~="BVCFeatureCard") or bound[button] then return end
+        if (not isButton and button.Name~="ValkyrieFeatureCard") or bound[button] then return end
         local c={};bound[button]=c
         local focus, scale
         local function hover(entered)
             if not alive or not frame.Visible or (entered and isButton and not button.Interactable) then return end
             if not focus then
-                focus=create("UIStroke",{Name="BVCHover",ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Thickness=1,Transparency=1},button)
+                focus=create("UIStroke",{Name="ValkyrieHover",ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Thickness=1,Transparency=1},button)
                 if isButton and not button:FindFirstChildOfClass("UIScale") then scale=create("UIScale",{Scale=1},button) end
             end
             focus.Color=colors.first
@@ -21268,35 +21268,35 @@ function Neon.Attach(library, window)
     function controller:BuildSettings(tab)
         self.buildingSettings=true
         local themes=tab:AddLeftGroupbox("Color studio","palette")
-        themes:AddDropdown("BVCNeonTheme",{Text="Theme",Values={"Cyberpunk","Electric Blue","Purple Haze","Sunset","Toxic Neon","Ocean","Full RGB","Custom"},Default="Cyberpunk",Callback=function(v)state.theme=v;self:ApplyTheme()end})
-        themes:AddLabel("Custom accent"):AddColorPicker("BVCNeonAccent",{Default=state.accent,Title="Custom accent",Callback=function(v)state.accent=v;if state.theme=="Custom" then self:ApplyTheme()end end})
-        themes:AddLabel("Custom background"):AddColorPicker("BVCNeonBase",{Default=state.base,Title="Custom background",Callback=function(v)state.base=v;if state.theme=="Custom" then self:ApplyTheme()end end})
-        themes:AddSlider("BVCNeonGlow",{Text="Border glow",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.glow=v;self:RefreshMotion()end})
+        themes:AddDropdown("ValkyrieNeonTheme",{Text="Theme",Values={"Cyberpunk","Electric Blue","Purple Haze","Sunset","Toxic Neon","Ocean","Full RGB","Custom"},Default="Cyberpunk",Callback=function(v)state.theme=v;self:ApplyTheme()end})
+        themes:AddLabel("Custom accent"):AddColorPicker("ValkyrieNeonAccent",{Default=state.accent,Title="Custom accent",Callback=function(v)state.accent=v;if state.theme=="Custom" then self:ApplyTheme()end end})
+        themes:AddLabel("Custom background"):AddColorPicker("ValkyrieNeonBase",{Default=state.base,Title="Custom background",Callback=function(v)state.base=v;if state.theme=="Custom" then self:ApplyTheme()end end})
+        themes:AddSlider("ValkyrieNeonGlow",{Text="Border glow",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.glow=v;self:RefreshMotion()end})
         local background=tab:AddRightGroupbox("Ambient background","sparkles")
         local function toggle(group,id,text,key,default)
             group:AddToggle(id,{Text=text,Default=default,Callback=function(v)state[key]=v;self:RefreshMotion()end})
         end
-        toggle(background,"BVCNeonBackground","Animated background","background",true)
-        toggle(background,"BVCNeonParticles","Particles","particles",true)
-        toggle(background,"BVCNeonGrid","Faint grid","grid",true)
-        background:AddSlider("BVCNeonIntensity",{Text="Background intensity",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.intensity=v;self:RefreshMotion()end})
-        background:AddSlider("BVCNeonDensity",{Text="Particle count",Default=8,Min=0,Max=24,Rounding=0,Callback=function(v)state.density=v;self:RefreshMotion()end})
-        background:AddSlider("BVCNeonSpeed",{Text="Animation speed",Default=1,Min=.25,Max=2,Rounding=2,Callback=function(v)state.speed=v;self:RefreshMotion()end})
+        toggle(background,"ValkyrieNeonBackground","Animated background","background",true)
+        toggle(background,"ValkyrieNeonParticles","Particles","particles",true)
+        toggle(background,"ValkyrieNeonGrid","Faint grid","grid",true)
+        background:AddSlider("ValkyrieNeonIntensity",{Text="Background intensity",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.intensity=v;self:RefreshMotion()end})
+        background:AddSlider("ValkyrieNeonDensity",{Text="Particle count",Default=8,Min=0,Max=24,Rounding=0,Callback=function(v)state.density=v;self:RefreshMotion()end})
+        background:AddSlider("ValkyrieNeonSpeed",{Text="Animation speed",Default=1,Min=.25,Max=2,Rounding=2,Callback=function(v)state.speed=v;self:RefreshMotion()end})
         local interaction=tab:AddLeftGroupbox("Motion & interaction","mouse-pointer")
-        toggle(interaction,"BVCNeonReduced","Reduced motion","reduced",false)
-        interaction:AddDropdown("BVCNeonClicks",{Text="Click effects",Values={"Minimal","Balanced","Intense"},Default="Balanced",Callback=function(v)state.clicks=v end})
-        interaction:AddDropdown("BVCNeonScale",{Text="Interface scale",Values={"75%","100%","125%"},Default="100%",Callback=function(v)library:SetDPIScale(tonumber(v:match("%d+")))end})
+        toggle(interaction,"ValkyrieNeonReduced","Reduced motion","reduced",false)
+        interaction:AddDropdown("ValkyrieNeonClicks",{Text="Click effects",Values={"Minimal","Balanced","Intense"},Default="Balanced",Callback=function(v)state.clicks=v end})
+        interaction:AddDropdown("ValkyrieNeonScale",{Text="Interface scale",Values={"75%","100%","125%"},Default="100%",Callback=function(v)library:SetDPIScale(tonumber(v:match("%d+")))end})
         local audio=tab:AddRightGroupbox("UI audio","volume-1")
-        toggle(audio,"BVCNeonSounds","Click sounds","sounds",false)
-        audio:AddInput("BVCNeonSoundId",{Text="Permitted Roblox sound ID",Default="",Placeholder="Optional numeric asset ID",Callback=function(v)state.soundId=v end})
-        audio:AddSlider("BVCNeonVolume",{Text="Click volume",Default=.15,Min=0,Max=1,Rounding=2,Callback=function(v)state.volume=v end})
+        toggle(audio,"ValkyrieNeonSounds","Click sounds","sounds",false)
+        audio:AddInput("ValkyrieNeonSoundId",{Text="Permitted Roblox sound ID",Default="",Placeholder="Optional numeric asset ID",Callback=function(v)state.soundId=v end})
+        audio:AddSlider("ValkyrieNeonVolume",{Text="Click volume",Default=.15,Min=0,Max=1,Rounding=2,Callback=function(v)state.volume=v end})
         audio:AddLabel("Notification sound controls remain in Preferences.",true)
         interaction:AddButton({Text="Reset visual settings",Func=function()
             self.buildingSettings=true
-            local defaults={BVCNeonTheme="Cyberpunk",BVCNeonGlow=35,BVCNeonIntensity=35,BVCNeonDensity=8,BVCNeonSpeed=1,BVCNeonClicks="Balanced",BVCNeonScale="100%",BVCNeonVolume=.15,BVCNeonSoundId=""}
+            local defaults={ValkyrieNeonTheme="Cyberpunk",ValkyrieNeonGlow=35,ValkyrieNeonIntensity=35,ValkyrieNeonDensity=8,ValkyrieNeonSpeed=1,ValkyrieNeonClicks="Balanced",ValkyrieNeonScale="100%",ValkyrieNeonVolume=.15,ValkyrieNeonSoundId=""}
             for id,value in pairs(defaults) do library.Options[id]:SetValue(value) end
-            library.Options.BVCNeonAccent:SetValue(palettes.Cyberpunk[1]);library.Options.BVCNeonBase:SetValue(palettes.Cyberpunk[3])
-            for id,value in pairs({BVCNeonBackground=true,BVCNeonParticles=true,BVCNeonGrid=true,BVCNeonReduced=false,BVCNeonSounds=false}) do library.Toggles[id]:SetValue(value) end
+            library.Options.ValkyrieNeonAccent:SetValue(palettes.Cyberpunk[1]);library.Options.ValkyrieNeonBase:SetValue(palettes.Cyberpunk[3])
+            for id,value in pairs({ValkyrieNeonBackground=true,ValkyrieNeonParticles=true,ValkyrieNeonGrid=true,ValkyrieNeonReduced=false,ValkyrieNeonSounds=false}) do library.Toggles[id]:SetValue(value) end
             self.buildingSettings=false;self:ApplyTheme();self:RefreshMotion()
         end})
         self.buildingSettings=false;self:ApplyTheme();self:RefreshMotion()
@@ -21308,7 +21308,7 @@ function Neon.Attach(library, window)
         for _,t in pairs(effects) do t:Cancel() end
         for item in pairs(temporary) do item:Destroy() end
         decoration:Destroy();overlay:Destroy();edge:Destroy();headerLine:Destroy()
-        library.BVCNeon=nil
+        library.ValkyrieNeon=nil
     end)
     return controller
 end
@@ -21352,7 +21352,7 @@ do
 
 								fn17 = function(arg, arg2, arg3)
 									StarterGui:SetCore("SendNotification", {
-										Title = arg or "bvc.dabest",
+										Title = arg or "VALKYRIE",
 										Text = arg2 or "Notification",
 										Duration = arg3 or 5,
 										Icon = "",
@@ -21361,7 +21361,7 @@ do
 
 								placeId = game.PlaceId
 								if placeId ~= 6961824067 then
-									fn17("bvc.dabest", "This game is not supported; couldn't start the script", 3)
+									fn17("VALKYRIE", "This game is not supported; couldn't start the script", 3)
 									return
 								end
 
@@ -21378,7 +21378,7 @@ do
 								fallenPartsDestroyHeight = (0/0)
 
 								do
-									local v24 = "bvc.dabest | UI 5.1 | Created by bvc"
+									local v24 = "VALKYRIE | UI 5.1 | Created by VALKYRIE"
 
 									warn(v24)
 								end
@@ -21400,7 +21400,7 @@ do
 						end
 
 						if not lib3 then
-							fn17("bvc.dabest", "Failed to load the UI Library! GitHub might be down/blocked by your ISP. Try using a VPN!", 5)
+							fn17("VALKYRIE", "Failed to load the UI Library! GitHub might be down/blocked by your ISP. Try using a VPN!", 5)
 							getgenv().ResonanceRunning = false
 							return
 						end
@@ -21551,7 +21551,7 @@ do
 							end
 
 							lib:Notify({
-								Title = arg2 or "bvc.dabest",
+								Title = arg2 or "VALKYRIE",
 								Description = arg,
 								Time = arg4 or 5,
 								SoundId = arg3 or n34,
@@ -35129,7 +35129,7 @@ end
 			tbl12.UpdateServerHopButton()
 
 			local v22 = lib:Notify({
-				Title = "bvc.dabest",
+				Title = "VALKYRIE",
 				Description = "Attempting to serverhop..",
 				Persist = true,
 				SoundId = n34,
@@ -39112,10 +39112,10 @@ Escape Timer: %*]]
 
 		lib.ForceCheckbox = false
 
-		lib.BVCBuildingUI = true
+		lib.ValkyrieBuildingUI = true
         v19 = lib:CreateWindow({
-			Title = "<b>bvc.dabest</b>",
-			Footer = "bvc.dabest  /  UI 5.1  ·  FTAP  ·  Right Shift",
+			Title = "<b>VALKYRIE</b>",
+			Footer = "VALKYRIE  /  UI 5.1  ·  FTAP  ·  Right Shift",
 			ToggleKeybind = Enum.KeyCode.RightShift,
 			Center = true,
 			AutoShow = false,
@@ -39207,7 +39207,7 @@ Escape Timer: %*]]
 			label.Position = UDim2.fromOffset(viewportSize.X * 0.5, viewportSize.Y * 0.8)
 		end
 
-		Watermark = lib:AddDraggableLabel("bvc.dabest")
+		Watermark = lib:AddDraggableLabel("VALKYRIE")
 		Watermark:SetVisible(true)
 
 		task.spawn(function()
@@ -39221,7 +39221,7 @@ Escape Timer: %*]]
 				local floor = math.floor
 				local dataPing = Stats2.Network.ServerStatsItem["Data Ping"]
 				local getValue = dataPing.GetValue
-				setText(v23, ("bvc.dabest %s | %s fps | %s ms"):format("v2.9", math.floor(Stats2.Workspace.Heartbeat:GetValue()), floor(getValue(dataPing))))
+				setText(v23, ("VALKYRIE %s | %s fps | %s ms"):format("v2.9", math.floor(Stats2.Workspace.Heartbeat:GetValue()), floor(getValue(dataPing))))
 				task.wait(1)
 			end
 		end)
@@ -39245,14 +39245,14 @@ Escape Timer: %*]]
 		tbl15.Misc = v19:AddTab("Utilities", "toolbox", "Utilities")
 		tbl15.Settings = v19:AddTab("Preferences", "sliders-horizontal", "Preferences")
 
-		local bvcBuiltSections = 0
+		local valkyrieBuiltSections = 0
 		for _, page in pairs(tbl15) do
 			for _, method in ipairs({"AddLeftGroupbox", "AddRightGroupbox", "AddLeftTabbox", "AddRightTabbox"}) do
 				local create = page[method]
 				local count = 0
 				page[method] = function(self, ...)
-					bvcBuiltSections += 1
-                    if bvcBuiltSections % 4 == 0 then task.wait() end
+					valkyrieBuiltSections += 1
+                    if valkyrieBuiltSections % 4 == 0 then task.wait() end
                     local box = create(self, ...)
 					count += 1
 					if box.BoxHolder then box.BoxHolder.LayoutOrder = count * 10 end
@@ -39263,7 +39263,7 @@ Escape Timer: %*]]
 
 
 	do
-		local Greetings = tbl15.Home:AddRightGroupbox("About bvc.dabest", "info")
+		local Greetings = tbl15.Home:AddRightGroupbox("About VALKYRIE", "info")
 		local hour = tonumber(os.date("%H")) or 12
 		local greeting = "Night"
 		if hour >= 5 and hour < 12 then
@@ -39275,8 +39275,8 @@ Escape Timer: %*]]
 		end
 		Greetings:AddLabel({ Text = ("%s, <b>%s</b> "):format(greeting, localPlayer.DisplayName), DoesWrap = true })
 		Greetings:AddDivider()
-		Greetings:AddLabel({ Text = "Welcome to <b>bvc.dabest</b>", DoesWrap = true })
-		Greetings:AddLabel({ Text = "Created by bvc", DoesWrap = true })
+		Greetings:AddLabel({ Text = "Welcome to <b>VALKYRIE</b>", DoesWrap = true })
+		Greetings:AddLabel({ Text = "Created by VALKYRIE", DoesWrap = true })
 		Greetings:AddLabel({ Text = "Search finds existing controls across every category.", DoesWrap = true })
 	end
 
@@ -42505,7 +42505,7 @@ Escape Timer: %*]]
 				end
 
 				local v24 = lib:Notify({
-					Title = "bvc.dabest",
+					Title = "VALKYRIE",
 					Description = "Destroyed 0/" .. #tbl16 .. " toys",
 					Persist = true,
 					SoundId = n34,
@@ -46742,7 +46742,7 @@ Escape Timer: %*]]
 
 	do
 		local Typography = tbl15.Settings:AddLeftGroupbox("Font", "type")
-		Typography:AddDropdown("BVCFont", {
+		Typography:AddDropdown("ValkyrieFont", {
 			Text = "Font", Values = {"Gotham", "SourceSans", "Roboto"}, Default = "Gotham",
 			Callback = function(value) lib:SetFont(Enum.Font[value]) end,
 		})
@@ -46978,7 +46978,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			local sidebarWidth = v19:GetSidebarWidth()
 
 			local tbl16 = {
-				BVCLayoutVersion = 4,
+				ValkyrieLayoutVersion = 4,
 				Position = mainFrame and fn21(mainFrame.Position),
 				ScreenPosition = mainFrame and fn23(mainFrame),
 				Size = mainFrame and fn21(mainFrame.Size),
@@ -46999,7 +46999,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		end
 
 		local function fn27(arg)
-			if typeof(arg) ~= "table" or arg.BVCLayoutVersion ~= 4 then
+			if typeof(arg) ~= "table" or arg.ValkyrieLayoutVersion ~= 4 then
 				return
 			end
 			local mainFrame = v19.MainFrame
@@ -47047,7 +47047,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		end
 
 		lib2:SetLibrary(lib)
-		lib2:SetFolder("BVC/EmberUI")
+		lib2:SetFolder("Valkyrie/EmberUI")
 		lib3:SetLibrary(lib)
 		local saveJSON = lib3.SaveJSON
 		local loadJSON = lib3.LoadJSON
@@ -47094,7 +47094,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 
 	lib3:SetFolder("Resonance/FTAP")
 	local appearance = v19:AddTab("Appearance", "palette", "Themes, motion and interaction")
-	lib.BVCNeon:BuildSettings(appearance)
+	lib.ValkyrieNeon:BuildSettings(appearance)
 	lib3:BuildConfigSection(tbl15.Settings)
 	lib3:LoadAutoloadConfig()
 
@@ -47113,9 +47113,9 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 	})
 
 	-- Restore the saved font after the fixed palette initializes.
-	lib:SetFont(Enum.Font[options.BVCFont.Value or "Gotham"])
-	lib.BVCNeon:ApplyTheme()
-	lib.BVCNeon:RefreshMotion()
+	lib:SetFont(Enum.Font[options.ValkyrieFont.Value or "Gotham"])
+	lib.ValkyrieNeon:ApplyTheme()
+	lib.ValkyrieNeon:RefreshMotion()
 
 	task.defer(function()
 		local function fn21(arg)
@@ -47424,9 +47424,9 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		end)
 	end
 
-	fn18("Script loaded in " .. math.round((tick() - getgenv().LoadTime) * 100) / 100 .. " seconds", "bvc.dabest", 71450094482101)
-	lib.BVCBuildingUI = false
-	if lib.BVCFinishStartup then lib.BVCFinishStartup() end
+	fn18("Script loaded in " .. math.round((tick() - getgenv().LoadTime) * 100) / 100 .. " seconds", "VALKYRIE", 71450094482101)
+	lib.ValkyrieBuildingUI = false
+	if lib.ValkyrieFinishStartup then lib.ValkyrieFinishStartup() end
 	getgenv().LoadTime = nil
 
 	return {
@@ -47438,7 +47438,7 @@ sources.Bootstrap = [====[
 local sources = ...
 local env = getgenv and getgenv() or _G
 if env.ResonanceRunning or env.ResonanceStarting then
-    warn("bvc.dabest: a compatible hub is already running. Unload it first.")
+    warn("VALKYRIE: a compatible hub is already running. Unload it first.")
     return nil, "already running"
 end
 assert(type(loadstring) == "function", "This executor does not support loadstring")
@@ -47483,6 +47483,6 @@ end
 return result
 ]====]
 sources.Notices = sa
-local run, message = loadstring(sources.Bootstrap, "@bvc.dabest/Bootstrap")
+local run, message = loadstring(sources.Bootstrap, "@VALKYRIE/Bootstrap")
 assert(run, message)
 return run(sources)

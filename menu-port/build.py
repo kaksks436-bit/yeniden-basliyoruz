@@ -6,7 +6,8 @@ Steps
   2. wrap the ui module + the facade into menu-port/valkyrie.lua
   3. splice that module into `script` as sources.Valkyrie, point Main's `lib` at it,
      move the default theme to the ana-menu palette and quiet the neon layer down
-  4. write the result to ../ana-script.lua
+  4. strip the original "bvc" branding so the whole thing reads VALKYRIE
+  5. write the result to ../ana-script.lua
 """
 import io
 import os
@@ -49,6 +50,19 @@ DEFAULT_THEME_NEW = """lib2:SetDefaultTheme({
 \t\tFontColor = Color3.fromRGB(235, 235, 235),
 \t\tFontFace = "Gotham",
 \t})"""
+
+# ---------------------------------------------------------------------- rebrand
+# Every "bvc" handle in the original script is dropped in favour of VALKYRIE.
+# The order matters: the display name first, then the author handle, then the
+# BVC-prefixed identifiers / theme names / save folder, then the lone camelCase
+# local.  Each rule reports how much it caught and the final assertion proves
+# nothing survived.
+BRANDING = [
+    ("bvc.dabest", "VALKYRIE", "menu/notify titles, footer, watermark, chunk name, banner"),
+    ("Created by bvc", "Created by VALKYRIE", "credit lines"),
+    ("BVC", "Valkyrie", "identifiers, theme names, save folder"),
+    ("bvc", "valkyrie", "bvcBuiltSections"),
+]
 
 EDITS = [
     (
@@ -110,6 +124,17 @@ def main():
     for old, new in EDITS:
         check(old, merged, "edit anchor " + old[:40].replace("\n", " "))
         merged = merged.replace(old, new, 1)
+
+    import re as _re
+    for old, new, note in BRANDING:
+        found = merged.count(old)
+        if found == 0:
+            raise SystemExit("branding rule found nothing: " + old + " (" + note + ")")
+        merged = merged.replace(old, new)
+        print("rebrand: %-16s -> %-9s x%-3d %s" % (old, new, found, note))
+    leftovers = _re.findall(r"[Bb][Vv][Cc]", merged)
+    if leftovers:
+        raise SystemExit("branding incomplete, %d token(s) still contain bvc" % len(leftovers))
 
     io.open(OUTPUT, "w", encoding="utf-8").write(merged)
 
