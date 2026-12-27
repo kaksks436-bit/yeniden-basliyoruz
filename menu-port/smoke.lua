@@ -460,8 +460,8 @@ end
 
 step("CreateWindow", function()
 	return lib:CreateWindow({
-		Title = "<b>bvc.dabest</b>",
-		Footer = "bvc.dabest  /  UI 5.1",
+		Title = "<b>VALKYRIE</b>",
+		Footer = "VALKYRIE  /  UI 5.1",
 		ToggleKeybind = Enum.KeyCode.RightShift,
 		Center = true,
 		AutoShow = false,
@@ -624,7 +624,7 @@ step("consumer call sites", function()
 	assert(resized > 0, "the Resize loop has to have something to resize")
 	-- Main: local note = lib:Notify{ Persist = true } ... note:ChangeDescription(...) ... note:Destroy()
 	local note = lib:Notify({
-		Title = "bvc.dabest",
+		Title = "VALKYRIE",
 		Description = "Destroyed 0/3 toys",
 		Persist = true,
 		SoundId = n34,
@@ -635,7 +635,7 @@ step("consumer call sites", function()
 	assert(type(note.ChangeDescription) == "function", "notify ChangeDescription")
 	assert(type(note.Destroy) == "function", "notify Destroy")
 	note:ChangeDescription("Destroyed 1/3 toys")
-	note:SetTitle("bvc.dabest")
+	note:SetTitle("VALKYRIE")
 	note:Destroy()
 end)
 
@@ -689,8 +689,8 @@ step("neon-shaped consumer", function()
 	assert(lib.Options ~= nil and lib.Toggles ~= nil, "registries")
 	lib:OnUnload(function() end)
 	lib:GiveSignal(Instance.new("Frame").GetPropertyChangedSignal(Instance.new("Frame"), "Size"))
-	lib.BVCNeon = { ApplyTheme = function() end }
-	lib.BVCNeon:ApplyTheme()
+	lib.ValkyrieNeon = { ApplyTheme = function() end }
+	lib.ValkyrieNeon:ApplyTheme()
 	lib.ToggleKeybind = lib.Options.menukey
 	assert(lib.ToggleKeybind ~= nil, "toggle keybind assignment")
 end)

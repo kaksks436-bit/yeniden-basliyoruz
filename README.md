@@ -21,6 +21,24 @@ Sadece `Main` modülünün `lib` değişkeni yeni menüye bağlandı.
 | `menu-port/smoke.lua` | Mock Roblox ortamında Lua 5.5 smoke harness'ı. |
 | `menu-port/mock.luau` + `menu-port/luau-drive.lua` | Gerçek Luau VM (luau-web) içinde çalışan harness. |
 
+### Marka (bvc → VALKYRIE)
+
+`build.py` son aşamada üretilen metnin tamamında eski markayı kaldırır (assertion'lı,
+hiçbir `bvc` token'ı kalmaz):
+
+| Eski | Yeni | Nerede |
+| --- | --- | ------ |
+| `bvc.dabest` | `VALKYRIE` | menü başlığı `<b>VALKYRIE</b>`, footer, watermark, notify/dialog başlıkları, startup kartı, chunk adı, uyarılar |
+| `Created by bvc` | `Created by VALKYRIE` | About kutusu + banner |
+| `BVC*` tanımlayıcıları | `Valkyrie*` | `ValkyrieNeon*` option indexleri, `ValkyrieBuildingUI`, `ValkyrieSearchEmpty`, `ValkyrieFinishStartup`, instance adları (`ValkyrieFeatureCard`, `ValkyrieHover`, ...), tema adları (`Valkyrie Ember`, `Valkyrie Crimson`, ...), kayıt klasörü `Valkyrie/EmberUI`, `ValkyrieLayoutVersion` |
+| `bvcBuiltSections` | `valkyrieBuiltSections` | Main içindeki yerel sayaç |
+
+> ⚠️ Tema adları, option indexleri ve `SetFolder` değiştiği için **eski config dosyaları
+> yeni script ile okunmaz** (SaveManager `Valkyrie/EmberUI` altına yazar ve layout
+> sürümü anahtarı `ValkyrieLayoutVersion` oldu). Temiz başlangıç isteniyorsa bu doğru
+> davranış; eski ayarları taşımak istersen `build.py`'deki `BRANDING` tablosundan
+> `BVCLayoutVersion` ve `SetFolder` satırlarını çıkarmak yeterli.
+
 ### Üretme
 
 ```sh

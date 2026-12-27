@@ -50,7 +50,7 @@ end)
 step("CreateWindow", function()
 	window = lib:CreateWindow({
 		Title = "VALKYRIE",
-		Footer = "bvc.dabest",
+		Footer = "VALKYRIE",
 		Size = UDim2.fromOffset(820, 560),
 		Position = UDim2.fromOffset(120, 120),
 		SideBarWidth = 190,
@@ -232,7 +232,7 @@ end)
 
 step("notify + consumer call sites", function()
 	local note = lib:Notify({
-		Title = "bvc.dabest",
+		Title = "VALKYRIE",
 		Description = "Destroyed 0/3 toys",
 		Persist = true,
 		BigIcon = "bell",
@@ -240,7 +240,7 @@ step("notify + consumer call sites", function()
 	})
 	assert(note ~= nil, "notify handle")
 	note:ChangeDescription("Destroyed 1/3 toys")
-	if note.SetTitle then note:SetTitle("bvc.dabest") end
+	if note.SetTitle then note:SetTitle("VALKYRIE") end
 	note:Destroy()
 	lib:Notify("positional string")
 	-- Main unloads by walking Tabs -> Groupboxes -> Resize()
