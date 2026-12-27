@@ -186,13 +186,13 @@ if methods then
 		end
 	end
 
-	-- several tabs build an "Apply Method ..." button, so take the Target actions one
+	-- several sections build a "Run ..." button, so take the Mark tab's pair
 	local applyButton, serverButton = nil, nil
 	for _, option in pairs(lib.Options) do
-		if option.Type == "Button" and option.Tab and tostring(option.Tab.Name) == "Target actions"
-			and tostring(option.Name):sub(1, 12) == "Apply Method" then
-			if option.Name == "Apply Method Selected" then applyButton = option end
-			if option.Name == "Apply Method Server" then serverButton = option end
+		if option.Type == "Button" and option.Tab and tostring(option.Tab.Name) == "Mark"
+			and tostring(option.Name):sub(1, 3) == "Run" then
+			if option.Name == "Run Selected" then applyButton = option end
+			if option.Name == "Run Server" then serverButton = option end
 		end
 	end
 	expect("Target actions apply buttons found", applyButton ~= nil and serverButton ~= nil)
@@ -245,6 +245,73 @@ if methods then
 		methods:SetValue(selection)
 	end
 end
+
+--------------------------------------------------------------------------- surface
+-- The menu must not read like the script it came from.  Tab titles, section titles and
+-- control captions are all rewritten, and the copycat panels are deleted outright.
+local tabs, sections, captions = {}, 0, 0
+local wantedTabs = { "Mark", "Grip", "Ward", "Core", "Fold", "Focus", "Props", "Bloom",
+	"Scene", "Puppet", "Loop", "Keys", "Vault", "Mood" }
+for name in pairs(lib.Tabs or {}) do tabs[tostring(name)] = true end
+local tabCount = 0
+for _ in pairs(tabs) do tabCount += 1 end
+expect("the shell has " .. #wantedTabs .. " tabs after the regrouping", tabCount == #wantedTabs, tabCount)
+for _, title in ipairs(wantedTabs) do
+	expect("tab " .. title .. " exists", tabs[title] == true)
+end
+for _, title in ipairs({ "Overview", "Character", "Travel", "Target actions", "Grab & auras",
+	"Defense", "Aim controls", "Object tools", "Automation", "Visual overlays", "World & camera",
+	"Bindings", "Access lists", "Utilities", "Preferences" }) do
+	expect("original tab " .. title .. " is gone", tabs[title] == nil)
+end
+
+local bannedSections = { "Session activity", "About VALKYRIE", "Session controls",
+	"Protection switches", "Movement values", "Locations & travel", "Silent aim controls",
+	"Recovery & safeguards", "Player destinations", "Animation controls", "Network behavior" }
+local wantedSections = { "Exit", "Pace", "Frame", "Folds", "Anchors", "Poses", "Clips", "Threads",
+	"Hold", "Halo", "Wards", "Mend", "Riposte", "Tuning", "Net layer", "Roster", "Execute",
+	"Cadence", "Bulkheads", "Casts", "Bursts", "Pinning", "Sets", "Unproven", "View", "Render",
+	"Silhouette", "Sky", "Figures", "Noise", "Watches", "Assist", "Pull", "Quiet", "Plots",
+	"Inspect", "Guests", "Kin", "Shell", "Letterforms", "Signals", "Tint", "Backdrop", "Feel",
+	"Clicks", "Echos", "Setup" }
+local found, survived = {}, {}
+for _, tab in pairs(lib.Tabs or {}) do
+	for _, box in pairs(tab.Groupboxes or {}) do
+		sections += 1
+		local title = tostring(box.Name or box.Title or "")
+		found[title] = true
+		for _, bad in ipairs(bannedSections) do
+			if title == bad then survived[bad] = true end
+		end
+	end
+end
+local survivedList = {}
+for name in pairs(survived) do table.insert(survivedList, name) end
+expect("no copied section survived", #survivedList == 0, table.concat(survivedList, ", "))
+local hits = 0
+for _, title in ipairs(wantedSections) do if found[title] then hits += 1 end end
+expect("renamed sections are in place", hits >= #wantedSections - 3, hits .. "/" .. #wantedSections)
+expect("the regrouped menu kept its sections", sections >= 40, sections)
+
+local staleWords = { "Noclip", "Silent Aim", "Triggerbot", "Server-hop", "Unload Script",
+	"Auto Rejoin", "ESP", "Fling Method", "Kick Method", "Anti Grab", "Anti Kick", "Water Walk",
+	"Player Left Message", "Kicked players", "Current time", "Toggles currently enabled",
+	"Elapsed time", "Server Hopper", "Deadlock", "Bypass" }
+local stale, sample = 0, {}
+for key, option in pairs(lib.Options or {}) do
+	local caption = tostring(option.Text or option.Name or key)
+	for _, word in ipairs(staleWords) do
+		if caption:find(word, 1, true) then
+			stale += 1
+			if #sample < 6 then table.insert(sample, caption) end
+		end
+	end
+	captions += 1
+end
+expect("captions carry no original wording", stale == 0, table.concat(sample, " | "))
+expect("the option registry is populated", captions >= 200, captions)
+print("[boot] surface: " .. tabCount .. " tabs, " .. sections .. " sections, "
+	.. captions .. " options, " .. hits .. "/" .. #wantedSections .. " renamed sections")
 
 local warnings = MockWarnings or {}
 print("[boot] warnings captured: " .. #warnings)

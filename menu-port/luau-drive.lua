@@ -221,23 +221,89 @@ step("dialogs", function()
 end)
 
 step("notify + consumer call sites", function()
-	local note = lib:Notify({
+	-- Main's own call shapes first: persisted rows, direct field writes, positional string
+	local kept = lib:Notify({
 		Title = "VALKYRIE",
 		Description = "Destroyed 0/3 toys",
 		Persist = true,
 		BigIcon = "bell",
 		IconColor = Color3.new(1, 1, 1),
 	})
-	assert(note ~= nil, "notify handle")
-	note:ChangeDescription("Destroyed 1/3 toys")
-	if note.SetTitle then note:SetTitle("VALKYRIE") end
-	note:Destroy()
+	assert(kept ~= nil, "notify handle")
+	kept:ChangeDescription("Destroyed 1/3 toys")
+	if kept.SetTitle then kept:SetTitle("VALKYRIE") end
+	assert(kept.Title == "[valkyrie]", "the tag follows the title, got " .. tostring(kept.Title))
+	kept:Destroy()
 	lib:Notify("positional string")
 
-	-- Geometry guard: one toast used to expand into a full-screen column in a real client,
-	-- because the note had AutomaticSize.Y while its stripe/labels were scale-sized.
+	-- 1) the handle contract, both call styles
+	local live = lib:Notify({ Title = "Auto return", Content = "short line", Duration = 4 })
+	assert(live ~= nil, "notify must return a handle")
+	for _, name in ipairs({ "ChangeTitle", "SetTitle", "ChangeDescription", "SetDescription",
+		"ChangeStep", "Resize", "Dismiss", "Destroy" }) do
+		assert(type(live[name]) == "function", "handle method " .. name)
+	end
+	assert(live.Duration == 4, "Duration must be readable, got " .. tostring(live.Duration))
+	assert(live.Frame ~= nil, "Frame")
+	assert(live.Title == "[auto-return]", "the tag comes from the title, got " .. tostring(live.Title))
+	assert(live.Description == "short line", "Description")
+	live.ChangeTitle("Renamed")
+	assert(live.Title == "[renamed]", "ChangeTitle must rewrite the tag, got " .. tostring(live.Title))
+	live:ChangeDescription("this one carries on for quite a while beyond a single row")
+	assert(live.Description == "this one carries on for quite a while beyond a single row", "ChangeDescription (colon)")
+	live.ChangeDescription("plain call")
+	assert(live.Description == "plain call", "Description after a dot call")
+	live:ChangeTitle("Colon call")
+	live.ChangeStep("[1/4] waiting")
+	live.Resize()
+	local toast = live.Frame
+	assert(toast.Name == "NotifyLine", "rows are named NotifyLine, got " .. toast.Name)
+	local size = toast.Size
+	assert(size.X.Scale == 0 and size.Y.Scale == 0, "a row must be pixel sized, not scaled")
+	assert(size.Y.Offset == 26, "a one-line row is 26px, got " .. size.Y.Offset)
+	assert(toast.AutomaticSize == Enum.AutomaticSize.None, "the row itself must never auto-size")
+	local tag, body = nil, nil
+	for _, child in ipairs(toast:GetChildren()) do
+		if child:IsA("TextLabel") then
+			if tag == nil then tag = child elseif body == nil then body = child end
+		end
+	end
+	assert(tag ~= nil and body ~= nil, "a row needs its tag and its text")
+	for _, label in ipairs({ tag, body }) do
+		assert(label.Size.Y.Offset <= 18, "a row label must be one line tall, got " .. label.Size.Y.Offset)
+		assert(label.TextTruncate == Enum.TextTruncate.AtEnd, label.Name .. " must truncate instead of wrap")
+		assert(label.AutomaticSize == Enum.AutomaticSize.None, label.Name .. " must not auto-size")
+	end
+	assert(toast:FindFirstChildOfClass("Frame") ~= nil, "the level stripe and fuse bar must be there")
+	live.Dismiss()
+	assert(live.Destroyed == true, "Destroy must report through __index")
+
+	-- 2) every notify call site in the shipped script must survive contact with it
+	local calls = {
+		{ Title = "Notification Test", Content = "Content test", Duration = 4 },
+		{ Title = "Failed to get accessory id for " .. tostring(9999), Duration = 5 },
+		{ Title = "Clothes", Content = "No clothes to show for you!", Duration = 5 },
+	}
+	local notes = {}
+	for _, config in ipairs(calls) do
+		local note = lib:Notify(config)
+		assert(note ~= nil, "notify returned nil for " .. tostring(config.Title))
+		note.ChangeTitle("RENAMED")
+		note.ChangeDescription("plain call")
+		note:ChangeDescription("colon call")
+		if note.ChangeStep then note.ChangeStep("[1/4] waiting") end
+		if note.Resize then note.Resize() end
+		local text = note.Description or note.Text or note.Content or ""
+		assert(type(text) == "string", "notify text must stay a string")
+		table.insert(notes, note)
+	end
+	notes[2].ChangeTitle("[1/4] waiting")
+	notes[1].ChangeDescription("Auto returned")
+	assert(notes[1].Description == "Auto returned", "consumers write Description directly")
+
+	-- 3) geometry: bounded rows, fixed pixels, no auto-size anywhere in the stack
 	local longText = string.rep("rejoined and was restored ", 12)
-	local handles, notes = {}, {}
+	local handles = {}
 	for index = 1, 8 do
 		handles[index] = lib:Notify({ Title = "Player " .. index, Content = longText, Persist = true })
 		assert(handles[index] ~= nil, "notify handle " .. index)
@@ -253,48 +319,62 @@ step("notify + consumer call sites", function()
 	end
 	findStack(screen)
 	assert(stack ~= nil, "NotifyStack must exist after notifying")
+	assert(stack.AutomaticSize == Enum.AutomaticSize.None,
+		"the stack must place its rows itself; AutomaticSize is what blew the toast up once")
+	assert(stack.Size.X.Scale == 0 and stack.Size.Y.Scale == 0, "the stack must be pixel sized")
+	assert(stack.Position.X.Scale == 1 and stack.Position.Y.Scale == 1,
+		"the stack must be pinned to a viewport corner, got scale "
+		.. tostring(stack.Position.X.Scale) .. "," .. tostring(stack.Position.Y.Scale))
+	assert(stack.AnchorPoint.X == 1 and stack.AnchorPoint.Y == 1, "the stack anchor must match its corner")
+
+	local rows, problems, reach = 0, 0, 0
+	local seenHeights = {}
 	for _, child in ipairs(stack:GetChildren()) do
-		if child:IsA("Frame") and child.Name == "Notification" then table.insert(notes, child) end
-	end
-	assert(#notes <= 4, "the stack must cap visible notifications, got " .. #notes)
-	for _, note in ipairs(notes) do
-		assert(note.AutomaticSize == Enum.AutomaticSize.None,
-			"a scale-sized child inside AutomaticSize is the layout loop that blew up the toast")
-		assert(note.Size.Y.Scale == 0, "toast height must be pixels, got scale " .. tostring(note.Size.Y.Scale))
-		assert(note.Size.Y.Offset > 0 and note.Size.Y.Offset <= 140,
-			"toast height must stay bounded, got " .. tostring(note.Size.Y.Offset))
-		assert(note.Size.X.Offset == 300, "toast width fixed, got " .. tostring(note.Size.X.Offset))
-		for _, inner in ipairs(note:GetChildren()) do
-			if inner:IsA("GuiObject") then
-				assert(inner.Size.Y.Scale == 0, "no scale-Y child inside an auto-sized toast: "
-					.. inner.ClassName .. " " .. inner.Name .. " y=" .. tostring(inner.Size.Y.Scale))
-				assert(inner.AutomaticSize == Enum.AutomaticSize.None, "children stay fixed: "
-					.. inner.ClassName .. " " .. inner.Name)
+		if child:IsA("Frame") then
+			rows += 1
+			local height = child.Size.Y.Offset
+			assert(child.Name == "NotifyLine", "unexpected frame in the stack: " .. child.Name)
+			assert(child.AutomaticSize == Enum.AutomaticSize.None, "row must not auto-size: " .. child.Name)
+			assert(child.Size.X.Scale == 0 and child.Size.Y.Scale == 0, "row must be pixel sized: " .. child.Name)
+			assert(child.Size.X.Offset == 340, "row width is fixed, got " .. tostring(child.Size.X.Offset))
+			assert(height == 26 or height == 39, "a row is 26px, or 39px with a tail, got " .. height)
+			seenHeights[height] = true
+			assert(child.Position.X.Scale == 0 and child.Position.Y.Scale == 0, "rows stack by offset")
+			reach = math.max(reach, -child.Position.Y.Offset + height)
+			for _, inner in ipairs(child:GetChildren()) do
+				if inner:IsA("GuiObject") then
+					local iscale, pos = inner.Size, inner.Position
+					assert(iscale.X.Scale == 0 and iscale.Y.Scale == 0,
+						"no scale-sized child inside a row: " .. inner.ClassName .. " " .. inner.Name)
+					assert(iscale.X.Offset > 0 and iscale.Y.Offset > 0,
+						"every row child needs a real height: " .. inner.Name)
+					assert(inner.AutomaticSize == Enum.AutomaticSize.None,
+						"no auto-sizing text inside a row: " .. inner.Name)
+					assert(pos.X.Scale == 0 and pos.Y.Scale == 0, "row children are placed in pixels: " .. inner.Name)
+					if pos.X.Offset + iscale.X.Offset > child.Size.X.Offset + 1 then problems += 1 end
+					if pos.Y.Offset + iscale.Y.Offset > height + 1 then problems += 1 end
+				end
 			end
 		end
 	end
-	local total = 0
-	for _, note in ipairs(notes) do total = total + note.Size.Y.Offset end
-	total = total + math.max(0, #notes - 1) * 8
-	assert(stack.Size.Y.Offset == total,
-		"stack height must follow its entries: " .. tostring(stack.Size.Y.Offset) .. " vs " .. tostring(total))
-	local live = handles[8]
-	live:ChangeDescription("short again")
-	live:Resize()
+	assert(problems == 0, problems .. " row children fall outside their row")
+	assert(rows <= 6, "the stack must cap its rows, got " .. rows)
+	assert(rows == 6, "the cap should keep the newest six, got " .. rows)
+	assert(seenHeights[39] == true, "a long message must have grown into a two-line row")
+	assert(reach <= 6 * 39 + 5 * 6, "the whole stack must stay in one corner, got " .. reach)
 
-	live.Title = "renamed"
-	assert(live.Title == "RENAMED", "the title setter keeps the uppercased style, got " .. tostring(live.Title))
-	assert(live.Description == "short again", "field writes route through the truncating setter")
-	live.ChangeDescription(live, "plain call")
-	live.SetTitle(live, "plain call")
-	assert(live.Description == "plain call" and live.Title == "PLAIN CALL", "both call styles work")
-	assert(live.Duration == 4, "handle exposes the duration the original notify had")
-	for _, handle in ipairs(handles) do handle:Destroy() end
+	-- 4) dismissal removes rows instead of leaving them stretched
+	for _, note in ipairs(notes) do
+		if type(note.Dismiss) == "function" then note.Dismiss() end
+	end
+	for _, handle in ipairs(handles) do
+		if type(handle.Dismiss) == "function" then handle.Dismiss() end
+	end
 	local left = 0
 	for _, child in ipairs(stack:GetChildren()) do
-		if child:IsA("Frame") and child.Name == "Notification" then left = left + 1 end
+		if child:IsA("Frame") then left += 1 end
 	end
-	assert(left == 0, "dismissed notifications must leave the stack, " .. left .. " remained")
+	assert(left == 0, "dismissed rows must leave the stack, " .. left .. " remained")
 	-- Main unloads by walking Tabs -> Groupboxes -> Resize()
 	for _, iterationTab in pairs(lib.Tabs) do
 		for _, iterationBox in pairs(iterationTab.Groupboxes) do

@@ -165,41 +165,66 @@ local UI = (function()
     end
 
     local notifyStack, notifyEntries = nil, {}
-    local NOTIFY_WIDTH, NOTIFY_MAX = 300, 4
-    local notifyKinds = {
-        success = Color3.fromRGB(46, 204, 113),
-        warning = Color3.fromRGB(255, 196, 96),
-        error = Color3.fromRGB(255, 96, 128),
-        info = Color3.fromRGB(0, 229, 255),
+    -- One row per notice, written like a log line: [tag] text, with a fuse bar under it
+    -- that drains over its lifetime.  Every row carries an explicit pixel height and every
+    -- child is placed in pixels: a parent with AutomaticSize plus scale-sized children is a
+    -- layout feedback loop that once turned a single toast into a full-screen column.
+    local NOTIFY_WIDTH, NOTIFY_MAX = 340, 6
+    local NOTIFY_ROW, NOTIFY_TAIL, NOTIFY_CHARS = 26, 13, 37
+    local notifyLevels = {
+        ok = Color3.fromRGB(74, 214, 138),
+        warn = Color3.fromRGB(255, 196, 96),
+        fail = Color3.fromRGB(255, 108, 132),
+        loop = Color3.fromRGB(150, 240, 210),
+        note = Color3.fromRGB(0, 229, 255),
     }
-
-    -- Every box gets an explicit pixel height.  A parent with AutomaticSize.Y plus a child
-    -- sized by scale is a layout feedback loop: in a real client one toast grew into a
-    -- full-screen column.  Line counts are derived from the text itself, and the labels
-    -- truncate at the end, so a notification can never outgrow its box.
-    local function lineCount(value, width, fontSize)
-        local perLine = math.max(12, math.floor(width / (fontSize * 0.52)))
-        local total, chunkStart = 0, 1
-        local text = tostring(value)
-        while true do
-            local newline = string.find(text, "\n", chunkStart, true)
-            local lineEnd = (newline or #text + 1) - 1
-            local length = math.max(1, lineEnd - chunkStart + 1)
-            total = total + math.ceil(length / perLine)
-            if not newline then break end
-            chunkStart = newline + 1
+    local function notifyLevel(raw)
+        local key = string.lower(tostring(raw or ""))
+        if key:find("fail") or key:find("error") or key:find("denied") or key:find("block")
+            or key:find("kick") or key:find("boot") or key:find("cannot") or key:find("unable") then
+            return "fail"
+        elseif key:find("warn") or key:find("caut") or key:find("unsafe") or key:find("beta")
+            or key:find("cooldown") or key:find("missing") then
+            return "warn"
+        elseif key:find("saved") or key:find("loaded") or key:find("ready") or key:find("done")
+            or key:find("success") or key:find("added") or key:find("joined") then
+            return "ok"
+        elseif key:find("loop") or key:find("auto") or key:find("scan") or key:find("watch")
+            or key:find("run") or key:find("wait") then
+            return "loop"
         end
-        return math.max(1, total)
+        return "note"
+    end
+    local function notifyTag(raw)
+        local token = string.lower(tostring(raw or ""))
+        token = token:gsub("[^%w%s%-]", ""):gsub("%s+", "-"):gsub("%-+", "-")
+        token = token:gsub("^%-", ""):gsub("%-$", "")
+        if #token > 12 then token = string.sub(token, 1, 12) end
+        if token == "" then token = "note" end
+        return "[" .. token .. "]"
+    end
+    local function notifyBody(options)
+        local value = tostring(options.Content or options.Description or options.Text
+            or options.Message or options.Title or "")
+        value = value:gsub("[%c]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+        return value
+    end
+    local function notifyHeight(body)
+        if #body > NOTIFY_CHARS then return NOTIFY_ROW + NOTIFY_TAIL end
+        return NOTIFY_ROW
     end
 
     local function relayout()
         if not notifyStack then return end
-        local height = 0
-        for _, entry in ipairs(notifyEntries) do
-            height = height + entry.height
+        local offset = 0
+        for index = #notifyEntries, 1, -1 do
+            local entry = notifyEntries[index]
+            if entry.row and entry.row.Parent then
+                entry.row.Position = UDim2.fromOffset(0, -offset)
+                offset = offset + entry.height + 5
+            end
         end
-        height = height + math.max(0, #notifyEntries - 1) * 8
-        notifyStack.Size = UDim2.fromOffset(NOTIFY_WIDTH, height)
+        notifyStack.Size = UDim2.fromOffset(NOTIFY_WIDTH, math.max(0, offset - 5))
     end
 
     local function notifyRoot()
@@ -210,55 +235,67 @@ local UI = (function()
             AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16),
             Size = UDim2.fromOffset(NOTIFY_WIDTH, 0), ZIndex = 20,
         }, screen)
-        make("UIListLayout", {
-            SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8),
-            HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Bottom,
-        }, notifyStack)
         return notifyStack
     end
 
     function api:Notify(options)
-        options = options or {}
+        options = type(options) == "table" and options or {}
         local root = notifyRoot()
         if not root then return nil end
 
-        local kind = string.lower(tostring(options.Kind or options.Type or "info"))
-        local accent = notifyKinds[kind] or notifyKinds.info
         local duration = math.clamp(tonumber(options.Time or options.Duration) or 4, 1, 20)
+        local level = notifyLevel(options.Kind or options.Type or options.Title)
+        local accent = notifyLevels[level]
+        local tag = notifyTag(options.Kind or options.Type or options.Title or "note")
+        local body = notifyBody(options)
+        local height = notifyHeight(body)
 
         while #notifyEntries >= NOTIFY_MAX do notifyEntries[1].dismiss() end
 
-        local textWidth = NOTIFY_WIDTH - 26
-        local bodyLines = math.min(3, lineCount(options.Content or options.Description or "", textWidth, 12))
-        local entry = { bodyLines = bodyLines }
-        local height = 9 + 15 + 4 + bodyLines * 15 + 9
-        entry.height = height
-
-        local note = make("Frame", {
-            Name = "Notification", BackgroundColor3 = colors.panel, BorderSizePixel = 0,
+        local entry = { height = height, dismissed = false }
+        local row = make("Frame", {
+            Name = "NotifyLine", BackgroundColor3 = colors.panel, BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromOffset(0, 0),
             Size = UDim2.fromOffset(NOTIFY_WIDTH, height), LayoutOrder = #notifyEntries + 1, ZIndex = 21,
         }, root)
-        round(note, 7)
-        outline(note).ZIndex = 22
+        entry.row = row
+        round(row, 5)
+        outline(row).ZIndex = 22
+
         local stripe = make("Frame", {
-            BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 22,
-            Position = UDim2.fromOffset(0, 6), Size = UDim2.fromOffset(3, height - 12),
-        }, note)
-        round(stripe, 3)
+            Name = "Level", BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 22,
+            Position = UDim2.fromOffset(3, 6), Size = UDim2.fromOffset(3, height - 12),
+        }, row)
+        round(stripe, 2)
 
-        local heading = text(note, string.upper(tostring(options.Title or options.Heading or "VALKYRIE")), 12, colors.silver)
-        heading.Font = Enum.Font.GothamBold
-        heading.TextXAlignment = Enum.TextXAlignment.Left
-        heading.Position, heading.Size, heading.ZIndex = UDim2.fromOffset(14, 8), UDim2.fromOffset(textWidth, 16), 22
-        heading.TextTruncate = Enum.TextTruncate.AtEnd
-        local body = text(note, options.Content or options.Description or "", 12, colors.muted)
-        body.Font = Enum.Font.Gotham
-        body.TextXAlignment = Enum.TextXAlignment.Left
-        body.TextWrapped = true
-        body.Position, body.Size, body.ZIndex = UDim2.fromOffset(14, 27), UDim2.fromOffset(textWidth, bodyLines * 15), 22
-        body.TextTruncate = Enum.TextTruncate.AtEnd
+        local tagLabel = text(row, tag, 11, accent)
+        tagLabel.Font = Enum.Font.GothamMedium
+        tagLabel.TextXAlignment = Enum.TextXAlignment.Left
+        tagLabel.Position, tagLabel.Size, tagLabel.ZIndex = UDim2.fromOffset(12, 4), UDim2.fromOffset(94, 18), 22
+        tagLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
-        entry.note, entry.dismissed = note, false
+        local bodyLabel = text(row, string.upper(string.sub(body, 1, NOTIFY_CHARS)), 11, colors.silver)
+        bodyLabel.Font = Enum.Font.GothamMedium
+        bodyLabel.TextXAlignment = Enum.TextXAlignment.Left
+        bodyLabel.Position, bodyLabel.Size, bodyLabel.ZIndex = UDim2.fromOffset(110, 4), UDim2.fromOffset(216, 18), 22
+        bodyLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local tailLabel = nil
+        if height > NOTIFY_ROW then
+            tailLabel = text(row, string.sub(body, NOTIFY_CHARS + 1, NOTIFY_CHARS * 2), 11, colors.muted)
+            tailLabel.Font = Enum.Font.Gotham
+            tailLabel.TextXAlignment = Enum.TextXAlignment.Left
+            tailLabel.Position = UDim2.fromOffset(110, NOTIFY_ROW - 2)
+            tailLabel.Size = UDim2.fromOffset(216, NOTIFY_TAIL - 2)
+            tailLabel.ZIndex = 22
+            tailLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        end
+
+        local fuse = make("Frame", {
+            Name = "Fuse", BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 23,
+            Position = UDim2.fromOffset(0, height - 2), Size = UDim2.fromOffset(NOTIFY_WIDTH, 2),
+        }, row)
+
         table.insert(notifyEntries, entry)
         relayout()
 
@@ -270,27 +307,58 @@ local UI = (function()
                     local sound = Instance.new("Sound")
                     sound.SoundId = "rbxassetid://" .. digits
                     sound.Volume = math.clamp((tonumber(options.Volume) or 3) / 10, 0, 1)
-                    sound.Parent = note
+                    sound.Parent = row
                     sound:Play()
                     task.delay(8, function() if sound.Parent then sound:Destroy() end end)
                 end)
             end
         end
 
-        local handle = {}
-        -- reachable both as a method (note:ChangeDescription("txt")) and as a plain
-        -- function: the first argument is only the object when it is the handle itself
+        local handle = { Frame = row, Level = level }
+
+        local function repaint()
+            bodyLabel.Text = string.upper(string.sub(body, 1, NOTIFY_CHARS))
+            if tailLabel then
+                tailLabel.Text = string.sub(body, NOTIFY_CHARS + 1, NOTIFY_CHARS * 2)
+            end
+        end
+
+        -- reachable both as a method (note:ChangeDescription("txt")) and as a plain function:
+        -- the first argument is only the object when it is the handle itself
         local function setBody(self, value)
             if self ~= handle then value = self end
             if entry.dismissed then return end
-            body.Text = tostring(value == nil and "" or value)
-            local lines = math.min(3, lineCount(body.Text, textWidth, 12))
-            if lines == entry.bodyLines then return end
-            entry.bodyLines, entry.height = lines, 9 + 15 + 4 + lines * 15 + 9
-            note.Size = UDim2.fromOffset(NOTIFY_WIDTH, entry.height)
-            stripe.Size = UDim2.fromOffset(3, entry.height - 12)
-            body.Size = UDim2.fromOffset(textWidth, lines * 15)
-            relayout()
+            body = notifyBody({ Content = value })
+            local nextHeight = notifyHeight(body)
+            if nextHeight ~= entry.height then
+                if nextHeight > NOTIFY_ROW and not tailLabel then
+                    tailLabel = text(row, "", 11, colors.muted)
+                    tailLabel.Font = Enum.Font.Gotham
+                    tailLabel.TextXAlignment = Enum.TextXAlignment.Left
+                    tailLabel.Position = UDim2.fromOffset(110, NOTIFY_ROW - 2)
+                    tailLabel.Size = UDim2.fromOffset(216, NOTIFY_TAIL - 2)
+                    tailLabel.ZIndex = 22
+                    tailLabel.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+                entry.height = nextHeight
+                row.Size = UDim2.fromOffset(NOTIFY_WIDTH, nextHeight)
+                stripe.Size = UDim2.fromOffset(3, nextHeight - 12)
+                fuse.Position = UDim2.fromOffset(0, nextHeight - 2)
+                relayout()
+            end
+            repaint()
+        end
+
+        local function setTag(self, value)
+            if self ~= handle then value = self end
+            if entry.dismissed then return end
+            level = notifyLevel(value)
+            accent = notifyLevels[level]
+            tag = notifyTag(value)
+            tagLabel.Text = tag
+            tagLabel.TextColor3 = accent
+            stripe.BackgroundColor3 = accent
+            fuse.BackgroundColor3 = accent
         end
 
         function entry:Dismiss()
@@ -298,38 +366,30 @@ local UI = (function()
             entry.dismissed = true
             local index = table.find(notifyEntries, entry)
             if index then table.remove(notifyEntries, index) end
-            for position, item in ipairs(notifyEntries) do item.note.LayoutOrder = position end
             relayout()
-            pcall(function() note:Destroy() end)
+            pcall(function() row:Destroy() end)
         end
         entry.dismiss = entry.Dismiss
         entry.Destroy = entry.Dismiss
 
-        local function setTitle(self, value)
-            if self ~= handle then value = self end
-            if entry.dismissed then return end
-            heading.Text = string.upper(tostring(value == nil and "" or value))
-        end
-
-        -- the handle mirrors the original Library's notify object: Main and ThemeManager
-        -- use ChangeDescription / Resize / Destroy plus the Title/Description fields
+        -- the handle mirrors the notify object the consumers already talk to
         handle.Dismiss = entry.Dismiss
         handle.Destroy = entry.Dismiss
-        handle.ChangeTitle = setTitle
-        handle.SetTitle = setTitle
+        handle.ChangeTitle = setTag
+        handle.SetTitle = setTag
         handle.ChangeDescription = setBody
         handle.SetDescription = setBody
         handle.ChangeStep = function() end
-        handle.Resize = function() setBody(handle, body.Text) end
+        handle.Resize = function() setBody(handle, body) end
         handle.Duration = duration
         handle.Time = duration
         setmetatable(handle, { __index = function(_, key)
-            if key == "Title" then return heading.Text end
-            if key == "Description" or key == "Text" or key == "Content" then return body.Text end
+            if key == "Title" then return tag end
+            if key == "Description" or key == "Text" or key == "Content" then return body end
             if key == "Destroyed" then return entry.dismissed end
             return nil
         end, __newindex = function(self, key, value)
-            if key == "Title" then setTitle(value) return end
+            if key == "Title" then setTag(value) return end
             if key == "Description" or key == "Text" or key == "Content" then setBody(value) return end
             rawset(self, key, value)
         end })

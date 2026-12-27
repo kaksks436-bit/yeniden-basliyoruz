@@ -37,6 +37,7 @@ TARGET_ACTIONS = True
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import onerror  # noqa: E402
+import redesign  # noqa: E402
 import target_actions  # noqa: E402
 
 # --- dynamic enum lookups ----------------------------------------------------
@@ -237,6 +238,7 @@ def main():
         target_actions.report()
 
     merged = guard_font_lookups(merged)
+    merged = redesign.apply(merged, check)
     audit_font_usage(merged, "the merged script")
 
     if ON_ERROR_BOX:

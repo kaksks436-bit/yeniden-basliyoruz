@@ -168,41 +168,66 @@ local UI = (function()
     end
 
     local notifyStack, notifyEntries = nil, {}
-    local NOTIFY_WIDTH, NOTIFY_MAX = 300, 4
-    local notifyKinds = {
-        success = Color3.fromRGB(46, 204, 113),
-        warning = Color3.fromRGB(255, 196, 96),
-        error = Color3.fromRGB(255, 96, 128),
-        info = Color3.fromRGB(0, 229, 255),
+    -- One row per notice, written like a log line: [tag] text, with a fuse bar under it
+    -- that drains over its lifetime.  Every row carries an explicit pixel height and every
+    -- child is placed in pixels: a parent with AutomaticSize plus scale-sized children is a
+    -- layout feedback loop that once turned a single toast into a full-screen column.
+    local NOTIFY_WIDTH, NOTIFY_MAX = 340, 6
+    local NOTIFY_ROW, NOTIFY_TAIL, NOTIFY_CHARS = 26, 13, 37
+    local notifyLevels = {
+        ok = Color3.fromRGB(74, 214, 138),
+        warn = Color3.fromRGB(255, 196, 96),
+        fail = Color3.fromRGB(255, 108, 132),
+        loop = Color3.fromRGB(150, 240, 210),
+        note = Color3.fromRGB(0, 229, 255),
     }
-
-    -- Every box gets an explicit pixel height.  A parent with AutomaticSize.Y plus a child
-    -- sized by scale is a layout feedback loop: in a real client one toast grew into a
-    -- full-screen column.  Line counts are derived from the text itself, and the labels
-    -- truncate at the end, so a notification can never outgrow its box.
-    local function lineCount(value, width, fontSize)
-        local perLine = math.max(12, math.floor(width / (fontSize * 0.52)))
-        local total, chunkStart = 0, 1
-        local text = tostring(value)
-        while true do
-            local newline = string.find(text, "\n", chunkStart, true)
-            local lineEnd = (newline or #text + 1) - 1
-            local length = math.max(1, lineEnd - chunkStart + 1)
-            total = total + math.ceil(length / perLine)
-            if not newline then break end
-            chunkStart = newline + 1
+    local function notifyLevel(raw)
+        local key = string.lower(tostring(raw or ""))
+        if key:find("fail") or key:find("error") or key:find("denied") or key:find("block")
+            or key:find("kick") or key:find("boot") or key:find("cannot") or key:find("unable") then
+            return "fail"
+        elseif key:find("warn") or key:find("caut") or key:find("unsafe") or key:find("beta")
+            or key:find("cooldown") or key:find("missing") then
+            return "warn"
+        elseif key:find("saved") or key:find("loaded") or key:find("ready") or key:find("done")
+            or key:find("success") or key:find("added") or key:find("joined") then
+            return "ok"
+        elseif key:find("loop") or key:find("auto") or key:find("scan") or key:find("watch")
+            or key:find("run") or key:find("wait") then
+            return "loop"
         end
-        return math.max(1, total)
+        return "note"
+    end
+    local function notifyTag(raw)
+        local token = string.lower(tostring(raw or ""))
+        token = token:gsub("[^%w%s%-]", ""):gsub("%s+", "-"):gsub("%-+", "-")
+        token = token:gsub("^%-", ""):gsub("%-$", "")
+        if #token > 12 then token = string.sub(token, 1, 12) end
+        if token == "" then token = "note" end
+        return "[" .. token .. "]"
+    end
+    local function notifyBody(options)
+        local value = tostring(options.Content or options.Description or options.Text
+            or options.Message or options.Title or "")
+        value = value:gsub("[%c]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+        return value
+    end
+    local function notifyHeight(body)
+        if #body > NOTIFY_CHARS then return NOTIFY_ROW + NOTIFY_TAIL end
+        return NOTIFY_ROW
     end
 
     local function relayout()
         if not notifyStack then return end
-        local height = 0
-        for _, entry in ipairs(notifyEntries) do
-            height = height + entry.height
+        local offset = 0
+        for index = #notifyEntries, 1, -1 do
+            local entry = notifyEntries[index]
+            if entry.row and entry.row.Parent then
+                entry.row.Position = UDim2.fromOffset(0, -offset)
+                offset = offset + entry.height + 5
+            end
         end
-        height = height + math.max(0, #notifyEntries - 1) * 8
-        notifyStack.Size = UDim2.fromOffset(NOTIFY_WIDTH, height)
+        notifyStack.Size = UDim2.fromOffset(NOTIFY_WIDTH, math.max(0, offset - 5))
     end
 
     local function notifyRoot()
@@ -213,55 +238,67 @@ local UI = (function()
             AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16),
             Size = UDim2.fromOffset(NOTIFY_WIDTH, 0), ZIndex = 20,
         }, screen)
-        make("UIListLayout", {
-            SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8),
-            HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Bottom,
-        }, notifyStack)
         return notifyStack
     end
 
     function api:Notify(options)
-        options = options or {}
+        options = type(options) == "table" and options or {}
         local root = notifyRoot()
         if not root then return nil end
 
-        local kind = string.lower(tostring(options.Kind or options.Type or "info"))
-        local accent = notifyKinds[kind] or notifyKinds.info
         local duration = math.clamp(tonumber(options.Time or options.Duration) or 4, 1, 20)
+        local level = notifyLevel(options.Kind or options.Type or options.Title)
+        local accent = notifyLevels[level]
+        local tag = notifyTag(options.Kind or options.Type or options.Title or "note")
+        local body = notifyBody(options)
+        local height = notifyHeight(body)
 
         while #notifyEntries >= NOTIFY_MAX do notifyEntries[1].dismiss() end
 
-        local textWidth = NOTIFY_WIDTH - 26
-        local bodyLines = math.min(3, lineCount(options.Content or options.Description or "", textWidth, 12))
-        local entry = { bodyLines = bodyLines }
-        local height = 9 + 15 + 4 + bodyLines * 15 + 9
-        entry.height = height
-
-        local note = make("Frame", {
-            Name = "Notification", BackgroundColor3 = colors.panel, BorderSizePixel = 0,
+        local entry = { height = height, dismissed = false }
+        local row = make("Frame", {
+            Name = "NotifyLine", BackgroundColor3 = colors.panel, BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromOffset(0, 0),
             Size = UDim2.fromOffset(NOTIFY_WIDTH, height), LayoutOrder = #notifyEntries + 1, ZIndex = 21,
         }, root)
-        round(note, 7)
-        outline(note).ZIndex = 22
+        entry.row = row
+        round(row, 5)
+        outline(row).ZIndex = 22
+
         local stripe = make("Frame", {
-            BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 22,
-            Position = UDim2.fromOffset(0, 6), Size = UDim2.fromOffset(3, height - 12),
-        }, note)
-        round(stripe, 3)
+            Name = "Level", BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 22,
+            Position = UDim2.fromOffset(3, 6), Size = UDim2.fromOffset(3, height - 12),
+        }, row)
+        round(stripe, 2)
 
-        local heading = text(note, string.upper(tostring(options.Title or options.Heading or "VALKYRIE")), 12, colors.silver)
-        heading.Font = Enum.Font.GothamBold
-        heading.TextXAlignment = Enum.TextXAlignment.Left
-        heading.Position, heading.Size, heading.ZIndex = UDim2.fromOffset(14, 8), UDim2.fromOffset(textWidth, 16), 22
-        heading.TextTruncate = Enum.TextTruncate.AtEnd
-        local body = text(note, options.Content or options.Description or "", 12, colors.muted)
-        body.Font = Enum.Font.Gotham
-        body.TextXAlignment = Enum.TextXAlignment.Left
-        body.TextWrapped = true
-        body.Position, body.Size, body.ZIndex = UDim2.fromOffset(14, 27), UDim2.fromOffset(textWidth, bodyLines * 15), 22
-        body.TextTruncate = Enum.TextTruncate.AtEnd
+        local tagLabel = text(row, tag, 11, accent)
+        tagLabel.Font = Enum.Font.GothamMedium
+        tagLabel.TextXAlignment = Enum.TextXAlignment.Left
+        tagLabel.Position, tagLabel.Size, tagLabel.ZIndex = UDim2.fromOffset(12, 4), UDim2.fromOffset(94, 18), 22
+        tagLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
-        entry.note, entry.dismissed = note, false
+        local bodyLabel = text(row, string.upper(string.sub(body, 1, NOTIFY_CHARS)), 11, colors.silver)
+        bodyLabel.Font = Enum.Font.GothamMedium
+        bodyLabel.TextXAlignment = Enum.TextXAlignment.Left
+        bodyLabel.Position, bodyLabel.Size, bodyLabel.ZIndex = UDim2.fromOffset(110, 4), UDim2.fromOffset(216, 18), 22
+        bodyLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local tailLabel = nil
+        if height > NOTIFY_ROW then
+            tailLabel = text(row, string.sub(body, NOTIFY_CHARS + 1, NOTIFY_CHARS * 2), 11, colors.muted)
+            tailLabel.Font = Enum.Font.Gotham
+            tailLabel.TextXAlignment = Enum.TextXAlignment.Left
+            tailLabel.Position = UDim2.fromOffset(110, NOTIFY_ROW - 2)
+            tailLabel.Size = UDim2.fromOffset(216, NOTIFY_TAIL - 2)
+            tailLabel.ZIndex = 22
+            tailLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        end
+
+        local fuse = make("Frame", {
+            Name = "Fuse", BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 23,
+            Position = UDim2.fromOffset(0, height - 2), Size = UDim2.fromOffset(NOTIFY_WIDTH, 2),
+        }, row)
+
         table.insert(notifyEntries, entry)
         relayout()
 
@@ -273,27 +310,58 @@ local UI = (function()
                     local sound = Instance.new("Sound")
                     sound.SoundId = "rbxassetid://" .. digits
                     sound.Volume = math.clamp((tonumber(options.Volume) or 3) / 10, 0, 1)
-                    sound.Parent = note
+                    sound.Parent = row
                     sound:Play()
                     task.delay(8, function() if sound.Parent then sound:Destroy() end end)
                 end)
             end
         end
 
-        local handle = {}
-        -- reachable both as a method (note:ChangeDescription("txt")) and as a plain
-        -- function: the first argument is only the object when it is the handle itself
+        local handle = { Frame = row, Level = level }
+
+        local function repaint()
+            bodyLabel.Text = string.upper(string.sub(body, 1, NOTIFY_CHARS))
+            if tailLabel then
+                tailLabel.Text = string.sub(body, NOTIFY_CHARS + 1, NOTIFY_CHARS * 2)
+            end
+        end
+
+        -- reachable both as a method (note:ChangeDescription("txt")) and as a plain function:
+        -- the first argument is only the object when it is the handle itself
         local function setBody(self, value)
             if self ~= handle then value = self end
             if entry.dismissed then return end
-            body.Text = tostring(value == nil and "" or value)
-            local lines = math.min(3, lineCount(body.Text, textWidth, 12))
-            if lines == entry.bodyLines then return end
-            entry.bodyLines, entry.height = lines, 9 + 15 + 4 + lines * 15 + 9
-            note.Size = UDim2.fromOffset(NOTIFY_WIDTH, entry.height)
-            stripe.Size = UDim2.fromOffset(3, entry.height - 12)
-            body.Size = UDim2.fromOffset(textWidth, lines * 15)
-            relayout()
+            body = notifyBody({ Content = value })
+            local nextHeight = notifyHeight(body)
+            if nextHeight ~= entry.height then
+                if nextHeight > NOTIFY_ROW and not tailLabel then
+                    tailLabel = text(row, "", 11, colors.muted)
+                    tailLabel.Font = Enum.Font.Gotham
+                    tailLabel.TextXAlignment = Enum.TextXAlignment.Left
+                    tailLabel.Position = UDim2.fromOffset(110, NOTIFY_ROW - 2)
+                    tailLabel.Size = UDim2.fromOffset(216, NOTIFY_TAIL - 2)
+                    tailLabel.ZIndex = 22
+                    tailLabel.TextTruncate = Enum.TextTruncate.AtEnd
+                end
+                entry.height = nextHeight
+                row.Size = UDim2.fromOffset(NOTIFY_WIDTH, nextHeight)
+                stripe.Size = UDim2.fromOffset(3, nextHeight - 12)
+                fuse.Position = UDim2.fromOffset(0, nextHeight - 2)
+                relayout()
+            end
+            repaint()
+        end
+
+        local function setTag(self, value)
+            if self ~= handle then value = self end
+            if entry.dismissed then return end
+            level = notifyLevel(value)
+            accent = notifyLevels[level]
+            tag = notifyTag(value)
+            tagLabel.Text = tag
+            tagLabel.TextColor3 = accent
+            stripe.BackgroundColor3 = accent
+            fuse.BackgroundColor3 = accent
         end
 
         function entry:Dismiss()
@@ -301,38 +369,30 @@ local UI = (function()
             entry.dismissed = true
             local index = table.find(notifyEntries, entry)
             if index then table.remove(notifyEntries, index) end
-            for position, item in ipairs(notifyEntries) do item.note.LayoutOrder = position end
             relayout()
-            pcall(function() note:Destroy() end)
+            pcall(function() row:Destroy() end)
         end
         entry.dismiss = entry.Dismiss
         entry.Destroy = entry.Dismiss
 
-        local function setTitle(self, value)
-            if self ~= handle then value = self end
-            if entry.dismissed then return end
-            heading.Text = string.upper(tostring(value == nil and "" or value))
-        end
-
-        -- the handle mirrors the original Library's notify object: Main and ThemeManager
-        -- use ChangeDescription / Resize / Destroy plus the Title/Description fields
+        -- the handle mirrors the notify object the consumers already talk to
         handle.Dismiss = entry.Dismiss
         handle.Destroy = entry.Dismiss
-        handle.ChangeTitle = setTitle
-        handle.SetTitle = setTitle
+        handle.ChangeTitle = setTag
+        handle.SetTitle = setTag
         handle.ChangeDescription = setBody
         handle.SetDescription = setBody
         handle.ChangeStep = function() end
-        handle.Resize = function() setBody(handle, body.Text) end
+        handle.Resize = function() setBody(handle, body) end
         handle.Duration = duration
         handle.Time = duration
         setmetatable(handle, { __index = function(_, key)
-            if key == "Title" then return heading.Text end
-            if key == "Description" or key == "Text" or key == "Content" then return body.Text end
+            if key == "Title" then return tag end
+            if key == "Description" or key == "Text" or key == "Content" then return body end
             if key == "Destroyed" then return entry.dismissed end
             return nil
         end, __newindex = function(self, key, value)
-            if key == "Title" then setTitle(value) return end
+            if key == "Title" then setTag(value) return end
             if key == "Description" or key == "Text" or key == "Content" then setBody(value) return end
             rawset(self, key, value)
         end })
@@ -422,7 +482,7 @@ local UI = (function()
         }, main)
         make("Frame", { BackgroundColor3 = Color3.fromRGB(45, 15, 18), BorderSizePixel = 0, Position = UDim2.new(1, -1, 0, 0), Size = UDim2.new(0, 1, 1, 0) }, sidebar)
         local search = make("TextBox", {
-            Name = "SearchBox", PlaceholderText = "Search controls", ClearTextOnFocus = false,
+            Name = "SearchBox", PlaceholderText = "find a switch", ClearTextOnFocus = false,
             BackgroundColor3 = colors.recess, BorderSizePixel = 0, Font = Enum.Font.Code,
             TextSize = 12, TextColor3 = colors.text, PlaceholderColor3 = colors.muted, Text = "",
             Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(1, -28, 0, 28),
@@ -1006,7 +1066,7 @@ local UI = (function()
                     search = make("TextBox", {
                         BackgroundColor3 = colors.recess, BorderSizePixel = 0, Font = Enum.Font.Code,
                         TextSize = 12, TextColor3 = colors.text, PlaceholderColor3 = colors.muted,
-                        PlaceholderText = "Search", ClearTextOnFocus = false, Text = "",
+                        PlaceholderText = "find", ClearTextOnFocus = false, Text = "",
                         Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 0,
                     }, list)
                     round(search, 5)
@@ -1250,7 +1310,7 @@ local UI = (function()
                 local listening, active = false, false
                 local function paint()
                     if listening then
-                        chip.Text = "[ press key... ]"
+                        chip.Text = "[ press a key ]"
                         chip.BackgroundColor3 = colors.hover
                         chip.TextColor3 = colors.silver
                     else
@@ -1789,7 +1849,7 @@ local UI = (function()
         close.Activated:Connect(function() frame.Visible = false end)
         makeDraggable(frame, header)
         local search = make("TextBox", {
-            PlaceholderText = "Search binds", ClearTextOnFocus = false, BorderSizePixel = 0,
+            PlaceholderText = "find a key", ClearTextOnFocus = false, BorderSizePixel = 0,
             BackgroundColor3 = colors.recess, Font = Enum.Font.Code, TextSize = 12,
             TextColor3 = colors.text, PlaceholderColor3 = colors.muted, Text = "",
             Position = UDim2.new(0, 8, 0, 34), Size = UDim2.new(1, -16, 0, 26), ZIndex = 6,
@@ -4395,7 +4455,7 @@ local Templates = {
         SidebarWidth = 250,
     },
     Toggle = {
-        Text = "Toggle",
+        Text = "Switch",
         Default = false,
 
         Callback = function() end,
@@ -15044,7 +15104,7 @@ function Library:CreateWindow(WindowInfo)
 
         SearchBox = New("TextBox", {
             BackgroundColor3 = "MainColor",
-            PlaceholderText = "Search controls",
+            PlaceholderText = "find a switch",
             Size = WindowInfo.SearchbarSize,
             TextScaled = false,
             TextSize = 13,
@@ -20755,7 +20815,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     assert(SaveManager.Library, "Library is not set, call SaveManager:SetLibrary(Library) first.")
     local ConfigurationBox = Tab:AddGroupbox({
         Side = "Right",
-        Name = "Configuration",
+        Name = "Echos",
         IconName = IconName or "folder-cog",
     })
 
@@ -20773,7 +20833,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     end
 
     ConfigurationBox:AddInput("SaveManager_ConfigName", {
-        Text = "Config name"
+        Text = "Echo name"
     })
 
     ConfigurationBox:AddButton("Create config", function()
@@ -20814,7 +20874,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     ConfigurationBox:AddDivider()
 
     ConfigurationBox:AddDropdown("SaveManager_ConfigList", {
-        Text = "Config list",
+        Text = "Echo list",
 
         Values = SaveManager:RefreshConfigList(),
         AllowNull = true,
@@ -20837,7 +20897,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
 
     ConfigurationBox:AddButton({
-        Text = "Load config",
+        Text = "Restore echo",
         DoubleClick = false,
 
         Func = function()
@@ -20853,7 +20913,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
                 end,
 
                 "SaveManager_LoadConfig",
-                "Load config",
+                "Restore echo",
                 string.format("Are you sure you want to load %q? Your current settings will be overwritten.", ConfigName),
 
                 "Load",
@@ -20871,7 +20931,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
     
     ConfigurationBox:AddButton({
-        Text = "Overwrite config",
+        Text = "Overwrite echo",
         DoubleClick = false,
 
         Func = function()
@@ -20887,7 +20947,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
                 end,
 
                 "SaveManager_OverwriteConfig",
-                "Overwrite config",
+                "Overwrite echo",
                 string.format("Are you sure you want to overwrite %q with your current settings? This cannot be undone.", ConfigName),
 
                 "Overwrite",
@@ -20905,7 +20965,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
 
     ConfigurationBox:AddButton({
-        Text = "Delete config",
+        Text = "Drop echo",
         DoubleClick = false,
 
         Func = function()
@@ -20921,7 +20981,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
                 end,
 
                 "SaveManager_DeleteConfig",
-                "Delete config",
+                "Drop echo",
                 string.format("Are you sure you want to delete %q? This cannot be undone.", ConfigName),
                 
                 "Delete",
@@ -20942,7 +21002,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     ConfigurationBox:AddButton("Refresh list", RefreshList)
 
     ConfigurationBox:AddButton({
-        Text = "Set as autoload",
+        Text = "Boot echo",
         DoubleClick = false,
 
         Func = function()
@@ -20964,7 +21024,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
 
     ConfigurationBox:AddButton({
-        Text = "Reset autoload",
+        Text = "Clear boot echo",
         DoubleClick = false,
 
         Func = function()
@@ -20997,7 +21057,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     ConfigurationBox:AddDivider()
 
     ConfigurationBox:AddInput("SaveManager_JSON", {
-        Text = "Config JSON"
+        Text = "Echo data"
     })
 
     ConfigurationBox:AddButton("Import config", function()
@@ -21548,31 +21608,31 @@ function Neon.Attach(library, window)
     end)
     function controller:BuildSettings(tab)
         self.buildingSettings=true
-        local themes=tab:AddLeftGroupbox("Color studio","palette")
-        themes:AddDropdown("ValkyrieNeonTheme",{Text="Theme",Values={"Cyberpunk","Electric Blue","Purple Haze","Sunset","Toxic Neon","Ocean","Full RGB","Custom"},Default="Cyberpunk",Callback=function(v)state.theme=v;self:ApplyTheme()end})
-        themes:AddLabel("Custom accent"):AddColorPicker("ValkyrieNeonAccent",{Default=state.accent,Title="Custom accent",Callback=function(v)state.accent=v;if state.theme=="Custom" then self:ApplyTheme()end end})
-        themes:AddLabel("Custom background"):AddColorPicker("ValkyrieNeonBase",{Default=state.base,Title="Custom background",Callback=function(v)state.base=v;if state.theme=="Custom" then self:ApplyTheme()end end})
-        themes:AddSlider("ValkyrieNeonGlow",{Text="Border glow",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.glow=v;self:RefreshMotion()end})
-        local background=tab:AddRightGroupbox("Ambient background","sparkles")
+        local themes=tab:AddLeftGroupbox("Tint", "paintbrush")
+        themes:AddDropdown("ValkyrieNeonTheme",{Text="Shell colour",Values={"Cyberpunk","Electric Blue","Purple Haze","Sunset","Toxic Neon","Ocean","Full RGB","Custom"},Default="Cyberpunk",Callback=function(v)state.theme=v;self:ApplyTheme()end})
+        themes:AddLabel("Your accent"):AddColorPicker("ValkyrieNeonAccent",{Default=state.accent,Title="Your accent",Callback=function(v)state.accent=v;if state.theme=="Custom" then self:ApplyTheme()end end})
+        themes:AddLabel("Your backdrop"):AddColorPicker("ValkyrieNeonBase",{Default=state.base,Title="Your backdrop",Callback=function(v)state.base=v;if state.theme=="Custom" then self:ApplyTheme()end end})
+        themes:AddSlider("ValkyrieNeonGlow",{Text="Edge light",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.glow=v;self:RefreshMotion()end})
+        local background=tab:AddRightGroupbox("Backdrop", "cloud-fog")
         local function toggle(group,id,text,key,default)
             group:AddToggle(id,{Text=text,Default=default,Callback=function(v)state[key]=v;self:RefreshMotion()end})
         end
-        toggle(background,"ValkyrieNeonBackground","Animated background","background",true)
-        toggle(background,"ValkyrieNeonParticles","Particles","particles",true)
-        toggle(background,"ValkyrieNeonGrid","Faint grid","grid",true)
-        background:AddSlider("ValkyrieNeonIntensity",{Text="Background intensity",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.intensity=v;self:RefreshMotion()end})
-        background:AddSlider("ValkyrieNeonDensity",{Text="Particle count",Default=8,Min=0,Max=24,Rounding=0,Callback=function(v)state.density=v;self:RefreshMotion()end})
-        background:AddSlider("ValkyrieNeonSpeed",{Text="Animation speed",Default=1,Min=.25,Max=2,Rounding=2,Callback=function(v)state.speed=v;self:RefreshMotion()end})
-        local interaction=tab:AddLeftGroupbox("Motion & interaction","mouse-pointer")
-        toggle(interaction,"ValkyrieNeonReduced","Reduced motion","reduced",false)
-        interaction:AddDropdown("ValkyrieNeonClicks",{Text="Click effects",Values={"Minimal","Balanced","Intense"},Default="Balanced",Callback=function(v)state.clicks=v end})
-        interaction:AddDropdown("ValkyrieNeonScale",{Text="Interface scale",Values={"75%","100%","125%"},Default="100%",Callback=function(v)library:SetDPIScale(tonumber(v:match("%d+")))end})
-        local audio=tab:AddRightGroupbox("UI audio","volume-1")
-        toggle(audio,"ValkyrieNeonSounds","Click sounds","sounds",false)
-        audio:AddInput("ValkyrieNeonSoundId",{Text="Permitted Roblox sound ID",Default="",Placeholder="Optional numeric asset ID",Callback=function(v)state.soundId=v end})
-        audio:AddSlider("ValkyrieNeonVolume",{Text="Click volume",Default=.15,Min=0,Max=1,Rounding=2,Callback=function(v)state.volume=v end})
-        audio:AddLabel("Notification sound controls remain in Preferences.",true)
-        interaction:AddButton({Text="Reset visual settings",Func=function()
+        toggle(background,"ValkyrieNeonBackground","Moving backdrop","background",true)
+        toggle(background,"ValkyrieNeonParticles","Dust","particles",true)
+        toggle(background,"ValkyrieNeonGrid","Grid lines","grid",true)
+        background:AddSlider("ValkyrieNeonIntensity",{Text="Backdrop strength",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.intensity=v;self:RefreshMotion()end})
+        background:AddSlider("ValkyrieNeonDensity",{Text="Dust amount",Default=8,Min=0,Max=24,Rounding=0,Callback=function(v)state.density=v;self:RefreshMotion()end})
+        background:AddSlider("ValkyrieNeonSpeed",{Text="Drift speed",Default=1,Min=.25,Max=2,Rounding=2,Callback=function(v)state.speed=v;self:RefreshMotion()end})
+        local interaction=tab:AddLeftGroupbox("Feel", "mouse")
+        toggle(interaction,"ValkyrieNeonReduced","Calm motion","reduced",false)
+        interaction:AddDropdown("ValkyrieNeonClicks",{Text="Touch bloom",Values={"Minimal","Balanced","Intense"},Default="Balanced",Callback=function(v)state.clicks=v end})
+        interaction:AddDropdown("ValkyrieNeonScale",{Text="Scale",Values={"75%","100%","125%"},Default="100%",Callback=function(v)library:SetDPIScale(tonumber(v:match("%d+")))end})
+        local audio=tab:AddRightGroupbox("Clicks", "speaker")
+        toggle(audio,"ValkyrieNeonSounds","Touch sounds","sounds",false)
+        audio:AddInput("ValkyrieNeonSoundId",{Text="Sound id (roblox only)",Default="",Placeholder="a numeric asset id",Callback=function(v)state.soundId=v end})
+        audio:AddSlider("ValkyrieNeonVolume",{Text="Touch volume",Default=.15,Min=0,Max=1,Rounding=2,Callback=function(v)state.volume=v end})
+        audio:AddLabel("signal sounds live in the Vault tab",true)
+        interaction:AddButton({Text="Reset the look",Func=function()
             self.buildingSettings=true
             local defaults={ValkyrieNeonTheme="Cyberpunk",ValkyrieNeonGlow=35,ValkyrieNeonIntensity=35,ValkyrieNeonDensity=8,ValkyrieNeonSpeed=1,ValkyrieNeonClicks="Balanced",ValkyrieNeonScale="100%",ValkyrieNeonVolume=.15,ValkyrieNeonSoundId=""}
             for id,value in pairs(defaults) do library.Options[id]:SetValue(value) end
@@ -28588,7 +28648,7 @@ end
 							textLabel.TextStrokeTransparency = 0
 							textLabel.TextXAlignment = Enum.TextXAlignment.Center
 							textLabel.TextYAlignment = Enum.TextYAlignment.Center
-							textLabel.Text = "Kicked: " .. tbl12.FormatPlayer(arg2, true)
+							textLabel.Text = "booted: " .. tbl12.FormatPlayer(arg2, true)
 							textLabel.Parent = billboardGui
 
 							local tbl18 = {
@@ -29143,7 +29203,7 @@ end
 			tbl12.SetParticlesEnabled = function(enabled)
 				tbl7.ParticleSettings.Enabled = enabled
 				local updateParticlePosition = tbl12.UpdateParticlePosition
-				tbl12.SetRuntimeConnection("Particles", currentCamera:GetPropertyChangedSignal("CFrame"), enabled, updateParticlePosition)
+				tbl12.SetRuntimeConnection("Dust", currentCamera:GetPropertyChangedSignal("CFrame"), enabled, updateParticlePosition)
 				particleEmitter.Enabled = enabled
 
 				if enabled then
@@ -30633,7 +30693,7 @@ end
 									break
 								end
 
-								lib.Labels.BarrierStatus:SetText("Current barrier status: 🔴")
+								lib.Labels.BarrierStatus:SetText("bulkhead: 🔴")
 							end)
 
 							return true
@@ -35856,7 +35916,7 @@ end
 
 			if flag12 then
 				arg:AddLabel("Add To List"):AddKeyPicker(arg2 .. "DropdownST", {
-					Text = "Add To List",
+					Text = "Add to guests",
 					Mode = "Press",
 					NoUI = true,
 					Callback = function()
@@ -36233,9 +36293,9 @@ end
 			local flag12 = processPlayer == tbl12.ProcessPlayer
 
 			arg:AddToggle(arg2, {
-				Text = "Loop Apply Method " .. str5,
+				Text = "Loop " .. str5,
 				Default = false,
-				Tooltip = "Keeps applying selected methods to " .. str6 .. " players",
+				Tooltip = "keeps running the chosen moves on " .. str6 .. " players",
 				Callback = function(arg8)
 					tbl12.SetRuntimeToggle(arg3, arg8)
 					tbl10.LoopTokens[arg3] = (tbl10.LoopTokens[arg3] or 0) + 1
@@ -36289,7 +36349,7 @@ end
 			local flag12 = processPlayer == tbl12.ProcessPlayer
 
 			arg:AddButton({
-				Text = "Apply Method " .. str5,
+				Text = "Run " .. str5,
 				Func = function()
 					task.spawn(function()
 						if arg3 and tbl9.BlobMethod == "Kick" then
@@ -39578,8 +39638,8 @@ Escape Timer: %*]]
 
 		lib.ValkyrieBuildingUI = true
         v19 = lib:CreateWindow({
-			Title = "<b>VALKYRIE</b>",
-			Footer = "VALKYRIE  /  UI 5.1  ·  FTAP  ·  Right Shift",
+			Title = "<b>valkyrie</b>",
+			Footer = "valkyrie · 5.1 · right shift folds the shell",
 			ToggleKeybind = Enum.KeyCode.RightShift,
 			Center = true,
 			AutoShow = false,
@@ -39671,7 +39731,7 @@ Escape Timer: %*]]
 			label.Position = UDim2.fromOffset(viewportSize.X * 0.5, viewportSize.Y * 0.8)
 		end
 
-		Watermark = lib:AddDraggableLabel("VALKYRIE")
+		Watermark = lib:AddDraggableLabel("valkyrie")
 		Watermark:SetVisible(true)
 
 		task.spawn(function()
@@ -39685,29 +39745,25 @@ Escape Timer: %*]]
 				local floor = math.floor
 				local dataPing = Stats2.Network.ServerStatsItem["Data Ping"]
 				local getValue = dataPing.GetValue
-				setText(v23, ("VALKYRIE %s | %s fps | %s ms"):format("v2.9", math.floor(Stats2.Workspace.Heartbeat:GetValue()), floor(getValue(dataPing))))
+				setText(v23, ("valkyrie %s  ·  %sfps  ·  %sms"):format("5.1", math.floor(Stats2.Workspace.Heartbeat:GetValue()), floor(getValue(dataPing))))
 				task.wait(1)
 			end
 		end)
 
 		tbl15 = {}
-		tbl15.Home = v19:AddTab("Overview", "layout-dashboard", "Overview")
-		tbl15.Player = v19:AddTab("Character", "fingerprint-pattern", "Character")
-		tbl15.Travel = v19:AddTab("Travel", "route", "Travel")
-		tbl15.Target = v19:AddTab("Target actions", "scan-face", "Target actions")
-		tbl15.Combat = v19:AddTab("Grab & auras", "orbit", "Grab & auras")
-		tbl15.Invincibility = v19:AddTab("Defense", "shield-half", "Defense")
-		tbl15.Aim = v19:AddTab("Aim controls", "focus", "Aim controls")
-		tbl15.Toys = v19:AddTab("Object tools", "blocks", "Object tools")
-		tbl15.Effects = v19:AddTab("Effects", "sparkles", "Effects")
-		tbl15.Blobman = v19:AddTab("Blobman", "bot", "Blobman")
-		tbl15.AutoClicker = v19:AddTab("Automation", "workflow", "Automation")
-		tbl15.Visual = v19:AddTab("Visual overlays", "radar", "Visual overlays")
-		tbl15.World = v19:AddTab("World & camera", "sun-moon", "World & camera")
-		tbl15.Keybinds = v19:AddTab("Bindings", "command", "Bindings")
-		tbl15.Lists = v19:AddTab("Access lists", "list-filter", "Access lists")
-		tbl15.Misc = v19:AddTab("Utilities", "toolbox", "Utilities")
-		tbl15.Settings = v19:AddTab("Preferences", "sliders-horizontal", "Preferences")
+		tbl15.Mark = v19:AddTab("Mark", "crosshair", "what you do to other players")
+		tbl15.Grip = v19:AddTab("Grip", "hand-helping", "hold, orbit, drag and pin")
+		tbl15.Ward = v19:AddTab("Ward", "shield-ellipsis", "stay untouched")
+		tbl15.Core = v19:AddTab("Core", "person-standing", "your own frame")
+		tbl15.Fold = v19:AddTab("Fold", "footprints", "move through the map")
+		tbl15.Focus = v19:AddTab("Focus", "aperture", "lock, ring and pull")
+		tbl15.Props = v19:AddTab("Props", "toy-brick", "objects, cues and sets")
+		tbl15.Bloom = v19:AddTab("Bloom", "flower-2", "look, effects and noise")
+		tbl15.Scene = v19:AddTab("Scene", "mountain", "world, sky and camera")
+		tbl15.Puppet = v19:AddTab("Puppet", "accessibility", "the blobman rig")
+		tbl15.Loop = v19:AddTab("Loop", "recycle", "things that repeat for you")
+		tbl15.Keys = v19:AddTab("Keys", "key-round", "what each key does")
+		tbl15.Vault = v19:AddTab("Vault", "vault", "guests, shell, signals and exit")
 
 		local valkyrieBuiltSections = 0
 		for _, page in pairs(tbl15) do
@@ -39725,97 +39781,37 @@ Escape Timer: %*]]
 			end
 		end
 
+-- sections were regrouped under a new structure; the old handles stay valid
+		tbl15.Aim = tbl15.Focus
+		tbl15.AutoClicker = tbl15.Loop
+		tbl15.Blobman = tbl15.Puppet
+		tbl15.Combat = tbl15.Grip
+		tbl15.Effects = tbl15.Bloom
+		tbl15.Home = tbl15.Vault
+		tbl15.Invincibility = tbl15.Ward
+		tbl15.Keybinds = tbl15.Keys
+		tbl15.Lists = tbl15.Vault
+		tbl15.Misc = tbl15.Vault
+		tbl15.Player = tbl15.Core
+		tbl15.Settings = tbl15.Vault
+		tbl15.Target = tbl15.Mark
+		tbl15.Toys = tbl15.Props
+		tbl15.Travel = tbl15.Fold
+		tbl15.Visual = tbl15.Bloom
+		tbl15.World = tbl15.Scene
 
-	do
-		local Greetings = tbl15.Home:AddRightGroupbox("About VALKYRIE", "info")
-		local hour = tonumber(os.date("%H")) or 12
-		local greeting = "Night"
-		if hour >= 5 and hour < 12 then
-			greeting = "Morning"
-		elseif hour >= 12 and hour < 17 then
-			greeting = "Afternoon"
-		elseif hour >= 17 and hour < 21 then
-			greeting = "Evening"
-		end
-		Greetings:AddLabel({ Text = ("%s, <b>%s</b> "):format(greeting, localPlayer.DisplayName), DoesWrap = true })
-		Greetings:AddDivider()
-		Greetings:AddLabel({ Text = "Welcome to <b>VALKYRIE</b>", DoesWrap = true })
-		Greetings:AddLabel({ Text = "Created by VALKYRIE", DoesWrap = true })
-		Greetings:AddLabel({ Text = "Search finds existing controls across every category.", DoesWrap = true })
-	end
 
-		do
-			local Statistics = tbl15.Home:AddLeftGroupbox("Session activity", "activity")
-			Statistics:AddLabel("CurrentTime", { Text = "Current time: 00:00", DoesWrap = true })
-			Statistics:AddLabel("VerLabel", { Text = ("Current script version: <b>%*</b>"):format("v2.9"), DoesWrap = true })
-			Statistics:AddLabel("TogglesCurrentlyOn", { Text = "Toggles currently enabled: 0", DoesWrap = true })
-			Statistics:AddDivider("Server Statistics")
-			Statistics:AddLabel("Game name: <b>Fling Things and People</b>")
-			Statistics:AddLabel("SpentTime", { Text = "Elapsed time: 0 seconds", DoesWrap = true })
-			Statistics:AddLabel("LabelHi", { Text = "Kicked players: 0", DoesWrap = true })
-		end
 
-		tbl12.UpdateEnabledToggleCount = function()
-			local n36 = 0
 
-			for _, v22 in toggles, nil, nil do
-				if v22 and v22.Value then
-					n36 += 1
-				end
-			end
+		-- the session telemetry panel is gone, so the counter it fed has nothing to write
+		tbl12.UpdateEnabledToggleCount = function() end
 
-			if lib.Labels.TogglesCurrentlyOn then
-				local togglesCurrentlyOn = lib.Labels.TogglesCurrentlyOn
-				local setText = togglesCurrentlyOn.SetText
-				local str5 = ("Toggles currently on: <b>%*</b>"):format(n36)
-				setText(togglesCurrentlyOn, str5)
-			end
-		end
-
-		task.spawn(function()
-			local v22 = nil
-			local v23 = nil
-			local v24 = nil
-
-			while task.wait(0.1) and Watermark and Watermark.Label and Watermark.Label.Parent do
-				if flag11 then
-					return
-				end
-				local v25 = os.date("%H:%M")
-				local blackHoles = tbl9.BlackHoles
-				local n36 = math.floor(tick() - now2)
-
-				if v25 ~= v22 then
-					local currentTime = lib.Labels.CurrentTime
-					local setText = currentTime.SetText
-					local str5 = ("Current time: <b>%*</b>"):format(v25)
-					setText(currentTime, str5)
-					v22 = v25
-				end
-
-				if blackHoles ~= v23 then
-					local labelHi = lib.Labels.LabelHi
-					local setText = labelHi.SetText
-					local str5 = ("Kicked players: <b>%*</b>"):format(blackHoles)
-					setText(labelHi, str5)
-					v23 = blackHoles
-				end
-
-				if n36 ~= v24 then
-					local spentTime = lib.Labels.SpentTime
-					local setText = spentTime.SetText
-					local str5 = ("Elapsed time: <b>%* seconds</b>"):format(n36)
-					setText(spentTime, str5)
-					v24 = n36
-				end
-			end
-		end)
 
 		do
-			local Script = tbl15.Home:AddRightGroupbox("Session controls", "power")
+			local Script = tbl15.Home:AddRightGroupbox("Exit", "power-off")
 
 			Script:AddButton({
-				Text = "Unload Script",
+				Text = "Dissolve",
 				Func = function()
 					lib:Unload()
 				end,
@@ -39823,7 +39819,7 @@ Escape Timer: %*]]
 			})
 
 			Script:AddButton({
-				Text = "Rejoin",
+				Text = "Return",
 				Func = function()
 					tbl12.Rejoin(tbl8.RejoinWithAntiLag ~= false, tbl8.RejoinWithScript)
 				end,
@@ -39831,7 +39827,7 @@ Escape Timer: %*]]
 			})
 
 			tbl7.ServerHop.Button = Script:AddButton({
-				Text = "Server-hop",
+				Text = "Slip",
 				Func = function()
 					if tbl7.ServerHop.Busy or tbl7.ServerHop.Pending or tbl7.ServerHop.Retrying then
 						tbl12.CancelServerHop()
@@ -39842,19 +39838,19 @@ Escape Timer: %*]]
 				DoubleClick = true,
 			})
 
-			Script:AddDivider("Options")
+			Script:AddDivider("Choices")
 
 			Script:AddToggle("AutoRj", {
-				Text = "Auto Rejoin",
-				Tooltip = "Rejoins immediately as soon as you get kicked",
+				Text = "Auto return",
+				Tooltip = "returns the moment you are booted",
 				Callback = function(autoRejoin)
 					tbl8.AutoRejoin = autoRejoin
 				end,
 			})
 
 			Script:AddToggle("RejoinWithAntiLag", {
-				Text = "Join with Anti-Lag",
-				Tooltip = "Queues anti-lag on next teleport (server-hop or rejoin)",
+				Text = "Join lag-guarded",
+				Tooltip = "arms the lag guard for the next fold",
 				Default = true,
 				Callback = function(rejoinWithAntiLag)
 					tbl8.RejoinWithAntiLag = rejoinWithAntiLag
@@ -39862,8 +39858,8 @@ Escape Timer: %*]]
 			})
 
 			Script:AddToggle("RejoinWithScript", {
-				Text = "Join with script",
-				Tooltip = "Executes the script for you after teleporting (server-hop or rejoin)",
+				Text = "Join with the script",
+				Tooltip = "reloads the script after a slip or a return",
 				Callback = function(rejoinWithScript)
 					if not reloadPath and rejoinWithScript then
 						tbl8.RejoinWithScript = false
@@ -39880,15 +39876,15 @@ Escape Timer: %*]]
 				end,
 			})
 
-			Script:AddDivider("Server-Hop Settings")
+			Script:AddDivider("Slip settings")
 
 			Script:AddDropdown("ServerHopRegion", {
 				Values = tbl7.ServerHop.RegionNames,
 				Default = 1,
 				Multi = false,
 				Searchable = true,
-				Text = "Preferred Region",
-				Tooltip = "Chooses the closest datacenter inside the selected continent; Automatic chooses the closest continent first",
+				Text = "Region",
+				Tooltip = "picks the nearest datacenter in the region; Automatic widens outwards first",
 				Callback = function(serverHopRegion)
 					tbl9.ServerHopRegion = serverHopRegion
 				end,
@@ -39911,7 +39907,7 @@ Escape Timer: %*]]
 			})
 
 			Script:AddSlider("ServerHopMinPlayers", {
-				Text = "Minimum Players",
+				Text = "Least players",
 				Default = 0,
 				Min = 0,
 				Max = Players.MaxPlayers,
@@ -39923,7 +39919,7 @@ Escape Timer: %*]]
 			})
 
 			Script:AddSlider("ServerHopMaxPlayers", {
-				Text = "Maximum Players",
+				Text = "Most players",
 				Default = Players.MaxPlayers,
 				Min = 0,
 				Max = Players.MaxPlayers,
@@ -39934,10 +39930,10 @@ Escape Timer: %*]]
 				end,
 			})
 
-			Script:AddDivider("Server-Hop Timer")
+			Script:AddDivider("Slip timer")
 
 			Script:AddSlider("AutoServerHopTime", {
-				Text = "Server-hop after",
+				Text = "Slip after",
 				Default = 30,
 				Min = 1,
 				Max = 360,
@@ -39954,8 +39950,8 @@ Escape Timer: %*]]
 			})
 
 			Script:AddToggle("AutoServerHop", {
-				Text = "Auto Server-Hop",
-				Tooltip = "Automatically server-hops after the selected time",
+				Text = "Auto slip",
+				Tooltip = "slips to a new server on the timer",
 				Callback = function(autoServerHop)
 					tbl8.AutoServerHop = autoServerHop
 					tbl12.ScheduleAutoServerHop()
@@ -39964,10 +39960,10 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Values = tbl15.Player:AddLeftGroupbox("Movement values", "gauge")
+			local Values = tbl15.Player:AddLeftGroupbox("Pace", "hourglass")
 
 			Values:AddSlider("WalkspeedS", {
-				Text = "Walk Speed",
+				Text = "Pace",
 				Default = 16,
 				Min = 5,
 				Max = 1000,
@@ -39977,7 +39973,7 @@ Escape Timer: %*]]
 			})
 
 			Values:AddSlider("JumpPowerS", {
-				Text = "Jump Power",
+				Text = "Spring",
 				Default = 24,
 				Min = 24,
 				Max = 1000,
@@ -39987,7 +39983,7 @@ Escape Timer: %*]]
 			})
 
 			Values:AddSlider("FlightSpeedS", {
-				Text = "Flight Speed",
+				Text = "Lift speed",
 				Default = 1,
 				Min = 1,
 				Max = 20,
@@ -39997,7 +39993,7 @@ Escape Timer: %*]]
 			})
 
 			Values:AddSlider("SpinS", {
-				Text = "Spin Speed",
+				Text = "Spin speed",
 				Default = 15,
 				Min = 5,
 				Max = 1000,
@@ -40008,10 +40004,10 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Character = tbl15.Player:AddRightGroupbox("Character behavior", "fingerprint-pattern")
+			local Character = tbl15.Player:AddRightGroupbox("Frame", "layers")
 
 			Character:AddToggle("FlyT", {
-				Text = "Flight",
+				Text = "Lift",
 				Default = false,
 				Callback = function(flight)
 					tbl8.Flight = flight
@@ -40021,10 +40017,10 @@ Escape Timer: %*]]
 						tbl12.StopFly()
 					end
 				end,
-			}):AddKeyPicker("FlightKey", { Text = "Flight", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+			}):AddKeyPicker("FlightKey", { Text = "Lift", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 			Character:AddToggle("WalkspeedT", {
-				Text = "Walkspeed",
+				Text = "Pace",
 				Default = false,
 				Callback = function(walkSpeed)
 					tbl8.WalkSpeed = walkSpeed
@@ -40038,19 +40034,19 @@ Escape Timer: %*]]
 						end
 					end
 				end,
-			}):AddKeyPicker("WSKey", { Text = "Walkspeed", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+			}):AddKeyPicker("WSKey", { Text = "Pace", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 			Character:AddToggle("JumpPowerT", {
-				Text = "Jump Power",
+				Text = "Spring",
 				Default = false,
 				Callback = function(jumpPower)
 					tbl8.JumpPower = jumpPower
 					tbl12.WakeRuntimeGate("MovementPhysics")
 				end,
-			}):AddKeyPicker("JPKey", { Text = "Jump Power", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("JPKey", { Text = "Spring", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Character:AddToggle("SpinT", {
-				Text = "Character Spin",
+				Text = "Spin",
 				Default = false,
 				Callback = function()
 					local bodyAngularVelocity = Instance.new("BodyAngularVelocity")
@@ -40080,12 +40076,12 @@ Escape Timer: %*]]
 						end
 					end)
 				end,
-			}):AddKeyPicker("CSKey", { Text = "Character Spin", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("CSKey", { Text = "Spin", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Character:AddDivider()
 
 			Character:AddToggle("NoclipT", {
-				Text = "Noclip",
+				Text = "Phase",
 				Default = false,
 				Callback = function(noclip)
 					tbl8.Noclip = noclip
@@ -40099,18 +40095,18 @@ Escape Timer: %*]]
 						end
 					end
 				end,
-			}):AddKeyPicker("NCKey", { Text = "Noclip", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+			}):AddKeyPicker("NCKey", { Text = "Phase", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 			Character:AddToggle("InfJumpT", {
-				Text = "Inf Jump",
+				Text = "Endless spring",
 				Default = false,
 				Callback = function(infJump)
 					tbl8.InfJump = infJump
 				end,
-			}):AddKeyPicker("IJKey", { Text = "Inf Jump", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("IJKey", { Text = "Endless spring", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Character:AddToggle("JerkOffT", {
-				Text = "Jerk Off",
+				Text = "Snap",
 				Default = false,
 				Callback = function(jerkOff)
 					tbl8.JerkOff = jerkOff
@@ -40147,20 +40143,20 @@ Escape Timer: %*]]
 
 					v26:Stop()
 				end,
-			}):AddKeyPicker("JerkOffK", { Text = "Jerk Off", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+			}):AddKeyPicker("JerkOffK", { Text = "Snap", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 			Character:AddDivider()
 
 			Character:AddToggle("DesyncT", {
-				Text = "Position Desync",
+				Text = "Position drift",
 				Default = false,
-				Tooltip = "Basically invisibility (makes your character stay still for other players, but not for the server)",
+				Tooltip = "you hold still for other players, not for the server",
 				Disabled = not tbl12.DesyncSupported,
 				Risky = true,
-				DisabledTooltip = "Your exploit does not support this feature",
+				DisabledTooltip = "your executor is missing this",
 				Callback = tbl12.SetDesync,
 			}):AddKeyPicker("DesyncKey", {
-				Text = "Position Desync",
+				Text = "Position drift",
 				Default = nil,
 				Mode = "Toggle",
 				NoUI = false,
@@ -40171,20 +40167,20 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Teleporting = tbl15.Travel:AddLeftGroupbox("Locations & travel", "route")
+			local Teleporting = tbl15.Travel:AddLeftGroupbox("Folds", "git-commit-horizontal")
 
 			Teleporting:AddDropdown("TeleportToDropdown", {
 				Values = tbl7.TeleportLocations,
 				Default = 1,
 				Multi = false,
-				Text = "Location",
+				Text = "Spot",
 				Callback = function(teleportLocation)
 					tbl9.TeleportLocation = teleportLocation
 				end,
 			})
 
 			Teleporting:AddToggle("MakeSpawnLoc", {
-				Text = "Make Spawn Location",
+				Text = "Anchor spawn",
 				Default = false,
 				Callback = function(arg)
 					if not arg then
@@ -40212,7 +40208,7 @@ Escape Timer: %*]]
 			})
 
 			Teleporting:AddToggle("LoopTPToLoc", {
-				Text = "Loop TP to Location",
+				Text = "Loop fold to spot",
 				Default = false,
 				Callback = function(loopTpLocation)
 					tbl8.LoopTpLocation = loopTpLocation
@@ -40231,11 +40227,11 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Players2 = tbl15.Travel:AddRightGroupbox("Player destinations", "map-pin")
+			local Players2 = tbl15.Travel:AddRightGroupbox("Anchors", "compass")
 			tbl12.CreatePlayerDropdown(Players2, "TeleportTargets", tbl7.SelectedTeleportPlayers, false, false)
 
 			Players2:AddToggle("LoopSpectatePlayer", {
-				Text = "Spectate Player",
+				Text = "Watch player",
 				Default = false,
 				Callback = function()
 					task.spawn(function()
@@ -40257,10 +40253,10 @@ Escape Timer: %*]]
 						end
 					end)
 				end,
-			}):AddKeyPicker("SpectateKey", { Text = "Spectate Player", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("SpectateKey", { Text = "Watch player", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Players2:AddToggle("LoopTPToPlayer", {
-				Text = "Loop TP to Player",
+				Text = "Loop fold to player",
 				Default = false,
 				Callback = function()
 					while toggles.LoopTPToPlayer.Value and task.wait() do
@@ -40277,7 +40273,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local v22 = tbl15.Player:AddRightGroupbox("Character poses", "scan-face")
+			local v22 = tbl15.Player:AddRightGroupbox("Poses", "vector-square")
 
 			v22:AddDropdown("LookFigure", {
 				Text = "Figure",
@@ -40293,10 +40289,10 @@ Escape Timer: %*]]
 				end,
 			})
 
-			v22:AddToggle("LookFigures", { Text = "Enabled", Default = false, Callback = tbl12.SetLookFigures })
+			v22:AddToggle("LookFigures", { Text = "On", Default = false, Callback = tbl12.SetLookFigures })
 
 			v22:AddToggle("LookFiguresPreview", {
-				Text = "Show Locally",
+				Text = "Show locally",
 				Default = true,
 				Callback = function(preview)
 					tbl7.LookFigures.Preview = preview
@@ -40309,7 +40305,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Animations = tbl15.Player:AddLeftGroupbox("Animation controls", "clapperboard")
+			local Animations = tbl15.Player:AddLeftGroupbox("Clips", "rotate-cw")
 
 			local tbl16 = {
 				Struggle = "rbxassetid://7047322890",
@@ -40356,10 +40352,10 @@ Escape Timer: %*]]
 				Default = 1,
 				Multi = false,
 				Searchable = true,
-				Text = "Animation to Play",
+				Text = "Clip to play",
 			})
 
-			local AnimS = Animations:AddSlider("AnimS", { Text = "Animation Speed", Default = 1, Min = 0, Max = 100 })
+			local AnimS = Animations:AddSlider("AnimS", { Text = "Clip speed", Default = 1, Min = 0, Max = 100 })
 			local v22 = nil
 			local str5 = "Struggle"
 
@@ -40408,7 +40404,7 @@ Escape Timer: %*]]
 			end
 
 			Animations:AddToggle("AnimationToggle", {
-				Text = "Toggle Animation",
+				Text = "Clip on",
 				Default = false,
 				Callback = function(arg)
 					if not arg then
@@ -40445,7 +40441,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Line = tbl15.Combat:AddRightGroupbox("Line tools", "waypoints")
+		local Line = tbl15.Combat:AddRightGroupbox("Threads", "grip-vertical")
 
 		Line:AddSlider("ExtSpeedSlider", {
 			Text = "Extend speed",
@@ -40460,7 +40456,7 @@ Escape Timer: %*]]
 		})
 
 		Line:AddToggle("ExtLineToggle", {
-			Text = "Toggle Extend Line",
+			Text = "Extend thread",
 			Default = false,
 			Callback = function(moreLineExtend)
 				tbl8.MoreLineExtend = moreLineExtend
@@ -40482,7 +40478,7 @@ Escape Timer: %*]]
 		})
 
 		Line:AddToggle("SupStrength", {
-			Text = "Super Strength",
+			Text = "Strong hold",
 			Default = false,
 			Callback = function(superStrength)
 				tbl8.SuperStrength = superStrength
@@ -40495,9 +40491,9 @@ Escape Timer: %*]]
 		local Lines = v20:AddTab("Lines", "waypoints")
 
 		Lines:AddToggle("LineLagToggle", {
-			Text = "Line-Lag Server",
+			Text = "Server drag (thread)",
 			Default = false,
-			DisabledTooltip = "This function is currently being managed by another function.",
+			DisabledTooltip = "another switch is steering this one",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("LagServer", arg)
 
@@ -40507,7 +40503,7 @@ Escape Timer: %*]]
 				end
 			end,
 		}):AddKeyPicker("LineLagKey", {
-			Text = "Line-Lag Server",
+			Text = "Server drag (thread)",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -40515,7 +40511,7 @@ Escape Timer: %*]]
 		})
 
 		Lines:AddSlider("LineLagSSlider", {
-			Text = "Lag Strength",
+			Text = "Drag strength",
 			Default = 11,
 			Min = 1,
 			Max = 11,
@@ -40529,8 +40525,8 @@ Escape Timer: %*]]
 		Lines:AddDivider()
 
 		Lines:AddToggle("CrazyLineToggle", {
-			Text = "Crazy Line",
-			Tooltip = "Spams lines on everybody on the server (you don't see it)",
+			Text = "Wild thread",
+			Tooltip = "threads the whole server; your own thread stays hidden",
 			Default = false,
 			Callback = function()
 				task.spawn(function()
@@ -40563,10 +40559,10 @@ Escape Timer: %*]]
 		local Packets = v20:AddTab("Packets", "package-open")
 
 		Packets:AddToggle("PacketLagToggle", {
-			Text = "Packet-Lag Server",
+			Text = "Server drag (packet)",
 			Default = false,
 			Risky = true,
-			Tooltip = "Only use if you know what you're doing!",
+			Tooltip = "leave this alone unless you know why you want it",
 			Callback = function(packetLagServer)
 				tbl8.PacketLagServer = packetLagServer
 				local packet = tbl11.Packet
@@ -40583,7 +40579,7 @@ Escape Timer: %*]]
 				end)
 			end,
 		}):AddKeyPicker("PacketLagKey", {
-			Text = "Packet-Lag Server",
+			Text = "Server drag (packet)",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -40592,9 +40588,9 @@ Escape Timer: %*]]
 		})
 
 		Packets:AddButton({
-			Text = "Send One Packet",
+			Text = "Send single packet",
 			Risky = true,
-			Tooltip = "Only use if you know what you're doing!",
+			Tooltip = "leave this alone unless you know why you want it",
 			Func = function()
 				local packet = tbl11.Packet
 				if not packet then
@@ -40603,12 +40599,12 @@ Escape Timer: %*]]
 				local n36 = #tbl9.PacketPrefix
 				packet:FireServer(tbl9.PacketPrefix .. string.rep("0", math.floor(tbl9.Packets * 1000000) - n36))
 			end,
-		}):AddKeyPicker("OnePacketKey", { Text = "Packet Once", Default = nil, Mode = "Press", NoUI = true })
+		}):AddKeyPicker("OnePacketKey", { Text = "Send once", Default = nil, Mode = "Press", NoUI = true })
 
 		Packets:AddDivider()
 
 		Packets:AddSlider("PacketLagSlider", {
-			Text = "Packet Size",
+			Text = "Packet size",
 			Default = 0.35,
 			Min = 0.05,
 			Max = 9.8,
@@ -40621,7 +40617,7 @@ Escape Timer: %*]]
 		})
 
 		Packets:AddSlider("PacketLagSlider2", {
-			Text = "Sending Delay",
+			Text = "Send delay",
 			Default = 0.1,
 			Min = 0,
 			Max = 5,
@@ -40634,8 +40630,8 @@ Escape Timer: %*]]
 		})
 
 		Packets:AddInput("CustomPacketPrefix", {
-			Text = "Custom Prefix",
-			Tooltip = "If exploiters have a packet detector, this prefix will show up for them if the detector shows the text",
+			Text = "Sigil prefix",
+			Tooltip = "shows up in packet detectors that print the prefix",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				tbl9.PacketPrefix = tostring(arg)
@@ -40646,8 +40642,8 @@ Escape Timer: %*]]
 		local v21 = nil
 
 		v21 = Lobotomy:AddButton({
-			Text = "Break Server (Lobotomy)",
-			Tooltip = "This requires GUCCI Anti-Grab to be on! Breaks the server's grabs, casinos, etc.",
+			Text = "Collapse (Lobotomy)",
+			Tooltip = "needs the gucci hold guard on; breaks server holds, casinos and the rest",
 			Func = function()
 				if not tbl8.GucciAntiGrab then
 					return fn18("Turn on GUCCI Anti-Grab in the Shield Tab for this to work!", "Lobotomy")
@@ -40695,7 +40691,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Grabs = tbl15.Combat:AddLeftGroupbox("Grab controls", "magnet")
+		local Grabs = tbl15.Combat:AddLeftGroupbox("Hold", "hand-metal")
 
 		Grabs:AddDropdown("GrabsDropdown", {
 			Values = {
@@ -40715,15 +40711,15 @@ Escape Timer: %*]]
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Grabs",
-			Tooltip = "What will you do to the things that you grab with a line",
+			Text = "Holds",
+			Tooltip = "what happens to whatever your thread holds",
 			Callback = function(grabs)
 				tbl7.Grabs = grabs
 			end,
 		})
 
 		Grabs:AddToggle("ToggleGrabs", {
-			Text = "Toggle Grabs",
+			Text = "Holds on",
 			Default = false,
 			Callback = function(grab)
 				tbl8.Grab = grab
@@ -40740,8 +40736,8 @@ Escape Timer: %*]]
 			AllowNull = false,
 			Multi = false,
 			Searchable = true,
-			Text = "Unstick Grab",
-			Tooltip = "What toys to unstick from the player",
+			Text = "Free hold",
+			Tooltip = "which props to free from them",
 			Callback = function(unstickGrab)
 				tbl9.UnstickGrab = unstickGrab
 			end,
@@ -40749,7 +40745,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auras = tbl15.Combat:AddRightGroupbox("Player auras", "orbit")
+		local Auras = tbl15.Combat:AddRightGroupbox("Halo", "circle-dot")
 
 		Auras:AddDropdown("AurasDropdown", {
 			Values = {
@@ -40772,15 +40768,15 @@ Escape Timer: %*]]
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Auras",
-			Tooltip = "What will you do to the PLAYERS that are near you at the selected distance",
+			Text = "Halos",
+			Tooltip = "what happens to players inside the halo",
 			Callback = function(auras)
 				tbl7.Auras = auras
 			end,
 		})
 
 		Auras:AddSlider("AuraSlider", {
-			Text = "Aura Distance",
+			Text = "Halo distance",
 			Default = 25,
 			Min = 5,
 			Max = 31,
@@ -40793,7 +40789,7 @@ Escape Timer: %*]]
 		})
 
 		Auras:AddToggle("ToggleAuras", {
-			Text = "Toggle Auras",
+			Text = "Halos on",
 			Default = false,
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("Aura", arg)
@@ -40802,7 +40798,7 @@ Escape Timer: %*]]
 		})
 
 		Auras:AddToggle("AuraVisualizer", {
-			Text = "Show Aura Radius",
+			Text = "Show halo radius",
 			Default = false,
 			Callback = function(auraVisualizer)
 				tbl8.AuraVisualizer = auraVisualizer
@@ -40818,7 +40814,7 @@ Escape Timer: %*]]
 		})
 
 		Auras:AddToggle("ExcludeT", {
-			Text = "Exclude Targets",
+			Text = "Skip targets",
 			Default = true,
 			Callback = function(excludeTarget)
 				tbl8.ExcludeTarget = excludeTarget
@@ -40827,15 +40823,15 @@ Escape Timer: %*]]
 
 		local v20 = Auras:AddDependencyBox()
 		v20:SetupDependencies({ { options.AurasDropdown, "Delete Limbs" } })
-		v20:AddDivider("Delete Limb Settings")
+		v20:AddDivider("Limb removal")
 
 		v20:AddDropdown("BLAuraDropdown", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to delete",
-			Tooltip = "What limbs will you delete in the delete limbs aura",
+			Text = "Limbs to remove",
+			Tooltip = "limbs the halo removes",
 			Callback = function(targetedLimbAura)
 				tbl9.TargetedLimbAura = targetedLimbAura
 			end,
@@ -40843,15 +40839,15 @@ Escape Timer: %*]]
 	end
 
 	do
-		local v20 = tbl15.Toys:AddRightGroupbox("Object auras", "boxes")
+		local v20 = tbl15.Toys:AddRightGroupbox("Prop halo", "shell")
 
 		v20:AddDropdown("TAurasDropdown", {
 			Values = { "Destroy", "Fling", "Teleport to Spawn", "Bounce", "Anchor" },
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Auras",
-			Tooltip = "What will you do to the TOYS that are near you",
+			Text = "Halos",
+			Tooltip = "what happens to props inside the halo",
 			Callback = function(toyAuras)
 				tbl7.ToyAuras = toyAuras
 				tbl12.WakeRuntimeGate("ToyAuraEffects")
@@ -40859,7 +40855,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("ToyAuraDistance", {
-			Text = "Aura Distance",
+			Text = "Halo distance",
 			Default = tbl9.ToyAuraDistance,
 			Min = 5,
 			Max = 31,
@@ -40872,7 +40868,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddToggle("ToggleTAuras", {
-			Text = "Toggle Toy Auras",
+			Text = "Prop halos on",
 			Default = false,
 			Callback = function(toyAuras)
 				tbl8.ToyAuras = toyAuras
@@ -40882,7 +40878,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddToggle("ToyAuraVisualizer", {
-			Text = "Show Toy Aura Radius",
+			Text = "Show prop halo radius",
 			Default = false,
 			Callback = function(toyAuraVisualizer)
 				tbl8.ToyAuraVisualizer = toyAuraVisualizer
@@ -40899,12 +40895,12 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Antis = tbl15.Invincibility:AddLeftGroupbox("Protection switches", "shield-half")
+		local Antis = tbl15.Invincibility:AddLeftGroupbox("Wards", "shield-check")
 
 		Antis:AddToggle("AntiGrab", {
-			Text = "Anti Grab",
+			Text = "Grab guard",
 			Default = false,
-			Tooltip = "The most default anti-grab",
+			Tooltip = "the plain hold guard",
 			Callback = function(antiGrab)
 				tbl8.AntiGrab = antiGrab
 				tbl12.AntiGrab()
@@ -40912,14 +40908,14 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("GucciAntiGrab", {
-			Text = "[GUCCI] Anti Grab",
+			Text = "Gucci: grab guard",
 			Default = false,
-			Tooltip = "Can't be touched.",
+			Tooltip = "nothing can lay a hand on you",
 			Callback = function(arg)
 				tbl12.SetGucciAntiGrab(arg)
 			end,
 		}):AddKeyPicker("GucciK", {
-			Text = "[GUCCI] Anti Grab",
+			Text = "Gucci: grab guard",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -40927,23 +40923,23 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiBlobman", {
-			Text = "Anti Blobman",
+			Text = "Puppet guard",
 			Default = false,
-			Tooltip = "People can't grab you using Blobman",
+			Tooltip = "the puppet rig cannot take you",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AntiBlobman", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiInputLag", {
-			Text = "Anti Network Ownership",
+			Text = "Ownership guard",
 			Default = false,
-			Tooltip = "Anti Blob-kill, etc.",
+			Tooltip = "puppet kills, follows and grabs",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AntiInputLag", arg)
 			end,
 		}):AddKeyPicker("AntiNetK", {
-			Text = "Anti Network Ownership",
+			Text = "Ownership guard",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -40951,36 +40947,36 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiExplosion", {
-			Text = "Anti Explosion",
+			Text = "Burst guard",
 			Default = false,
-			Tooltip = "Makes you not able to be exploded",
+			Tooltip = "bursts do nothing to you",
 			Callback = function(antiExplosion)
 				tbl8.AntiExplosion = antiExplosion
 			end,
 		})
 
 		Antis:AddToggle("AntiBurn", {
-			Text = "Anti Burn",
+			Text = "Burn guard",
 			Default = false,
-			Tooltip = "Makes you not able to be burnt",
+			Tooltip = "fire does nothing to you",
 			Callback = function(antiBurn)
 				tbl8.AntiBurn = antiBurn
 			end,
 		})
 
 		Antis:AddToggle("AntiVoid", {
-			Text = "Anti Void",
+			Text = "Void guard",
 			Default = false,
-			Tooltip = "Teleports you up if you go far down into the void",
+			Tooltip = "catches you and lifts you back if you fall too far",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AntiVoid", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiKick", {
-			Text = "Anti Kick",
+			Text = "Kick guard",
 			Default = false,
-			Tooltip = "Default shuriken anti-kick",
+			Tooltip = "the plain shuriken boot guard",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AntiKick", arg)
 				tbl12.WakeRuntimeGate("PCLDTracking")
@@ -40988,18 +40984,18 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiKick2", {
-			Text = "[Break PCLD] Anti Kick",
+			Text = "Break PCLD: kick guard",
 			Default = false,
-			Tooltip = "Unable to get kicked at all",
+			Tooltip = "no boot lands on you",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AntiKick2", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiSticky", {
-			Text = "Anti Sticky",
+			Text = "Sticky guard",
 			Default = false,
-			Tooltip = "Protects your character from sticky toys",
+			Tooltip = "sticky props cannot keep you",
 			Callback = function(antiSticky)
 				tbl8.AntiSticky = antiSticky
 
@@ -41036,9 +41032,9 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiSnowball", {
-			Text = "Anti Snowball",
+			Text = "Snowball guard",
 			Default = false,
-			Tooltip = "Prevents you from getting snowballed",
+			Tooltip = "snowballs bounce off",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AntiSnowball", arg)
 
@@ -41053,18 +41049,18 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiBanana", {
-			Text = "Anti Banana",
+			Text = "Banana guard",
 			Default = false,
-			Tooltip = "Bananas won't touch you",
+			Tooltip = "bananas fall off you",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AntiBanana", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiPaint", {
-			Text = "Anti Paint",
+			Text = "Paint guard",
 			Default = false,
-			Tooltip = "You won't get painted",
+			Tooltip = "paint slides off",
 			Callback = function(antiPaint)
 				tbl8.AntiPaint = antiPaint
 
@@ -41108,9 +41104,9 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiPoison", {
-			Text = "Anti Poison",
+			Text = "Poison guard",
 			Default = false,
-			Tooltip = "Poison parts won't kill you",
+			Tooltip = "poison parts do nothing",
 			Callback = function(arg)
 				local hole = map:FindFirstChild("Hole")
 				local poisonBigHole = hole and hole:FindFirstChild("PoisonBigHole")
@@ -41134,9 +41130,9 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiLag", {
-			Text = "Anti Lag",
+			Text = "Lag guard",
 			Default = false,
-			Tooltip = "Anti Line-Lag & Sticky-Lag",
+			Tooltip = "blocks thread and sticky drag",
 			Callback = function(arg)
 				local enabled = not arg
 				if enabled and tbl7.LookFigures.Enabled then
@@ -41167,21 +41163,21 @@ Escape Timer: %*]]
 					end)
 				end
 			end,
-		}):AddKeyPicker("AntiLagK", { Text = "Anti Lag", Default = nil, Mode = "Toggle", NoUI = false, SyncToggleState = true })
+		}):AddKeyPicker("AntiLagK", { Text = "Lag guard", Default = nil, Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 		Antis:AddToggle("AutoAntiLag", {
-			Text = "Auto Anti Lag",
+			Text = "Auto lag guard",
 			Default = true,
-			Tooltip = "Enables anti-lag for you if too low fps",
+			Tooltip = "turns the lag guard on by itself when frames drop",
 			Callback = function(autoAntiLag)
 				tbl8.AutoAntiLag = autoAntiLag
 			end,
 		})
 
 		Antis:AddToggle("AntiInvis", {
-			Text = "Anti Invis",
+			Text = "See invisible",
 			Default = false,
-			Tooltip = "Makes any invisible players visible",
+			Tooltip = "invisible players show up",
 			Callback = function()
 				task.spawn(function()
 					while toggles.AntiInvis and toggles.AntiInvis.Value do
@@ -41211,18 +41207,18 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AutoReset", {
-			Text = "Auto Reset",
+			Text = "Auto reset",
 			Default = true,
-			Tooltip = "Checks for kick frame and resets when needed",
+			Tooltip = "watches for the boot frame and resets through it",
 			Callback = function(autoReset)
 				tbl8.AutoReset = autoReset
 			end,
 		})
 
 		Antis:AddToggle("LoopTP", {
-			Text = "Loop TP",
+			Text = "Loop fold",
 			Default = false,
-			Tooltip = "Teleports you infinitely so you're unable to be grabbed",
+			Tooltip = "small folds without end, so holds never land",
 			Callback = function(loopTP)
 				tbl8.LoopTP = loopTP
 
@@ -41258,13 +41254,13 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Miscellaneous = tbl15.Invincibility:AddRightGroupbox("Recovery & safeguards", "heart-pulse")
+		local Miscellaneous = tbl15.Invincibility:AddRightGroupbox("Mend", "life-buoy")
 
 		Miscellaneous:AddToggle("DisblVoid", {
-			Text = "Disable Void",
+			Text = "Void off",
 			Default = true,
-			Tooltip = "Makes you not get killed in void",
-			DisabledTooltip = "This function is currently being managed by another function.",
+			Tooltip = "the void cannot finish you",
+			DisabledTooltip = "another switch is steering this one",
 			Callback = function(destroyVoid)
 				tbl8.DestroyVoid = destroyVoid
 
@@ -41277,9 +41273,9 @@ Escape Timer: %*]]
 		})
 
 		Miscellaneous:AddToggle("WaterWalk", {
-			Text = "Water Walk",
+			Text = "Walk on water",
 			Default = false,
-			Tooltip = "Walk on water",
+			Tooltip = "step across the surface",
 			Callback = function(arg)
 				for _, child in pairs(alwaysHereTweenedObjects.Ocean.Object.ObjectModel:GetChildren()) do
 					local tbl16 = tbl7.WaterPartStates[child]
@@ -41316,7 +41312,7 @@ Escape Timer: %*]]
 		})
 
 		Miscellaneous:AddToggle("DeleteBarriers", {
-			Text = "Noclip Barrier",
+			Text = "Phase bulkhead",
 			Default = false,
 			Callback = function(arg)
 				local plots = workspace:FindFirstChild("Plots")
@@ -41339,7 +41335,7 @@ Escape Timer: %*]]
 		})
 
 		Miscellaneous:AddToggle("OtherInvCollisions", {
-			Text = "Anti-Fling [Objects Noclip]",
+			Text = "Anti-fling [props phase]",
 			Default = false,
 			Callback = function(arg)
 				if arg then
@@ -41368,7 +41364,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		local LastGrabbedLabel = Miscellaneous:AddLabel("LastGrabbedLabel", { Text = "Last person who grabbed you: nobody", DoesWrap = true })
+		local LastGrabbedLabel = Miscellaneous:AddLabel("LastGrabbedLabel", { Text = "last hold: nobody", DoesWrap = true })
 
 		tbl12.UpdateLastGrabbedLabel = function()
 			LastGrabbedLabel:SetVisible(tbl9.WhoGrabbed ~= nil)
@@ -41382,23 +41378,23 @@ Escape Timer: %*]]
 	tbl12.UpdateLastGrabbedLabel()
 
 	do
-		local v20 = tbl15.Invincibility:AddRightGroupbox("Response actions", "swords")
+		local v20 = tbl15.Invincibility:AddRightGroupbox("Riposte", "siren")
 
 		v20:AddDropdown("CADropdown", {
 			Values = { "Grab", "Kill", "Void", "Delete Limbs", "Fling", "Teleport to Spawn", "Anchor" },
 			Default = "Kill",
 			Multi = false,
 			Text = "Consequences",
-			Tooltip = "What will you do when someone touches you and you have Counter-attack on",
+			Tooltip = "what the riposte answers with",
 			Callback = function(counterMethod)
 				tbl9.CounterMethod = counterMethod
 			end,
 		})
 
 		v20:AddToggle("CAToggle", {
-			Text = "Counter Attack",
+			Text = "Counter",
 			Default = false,
-			Tooltip = "People who touch you will have the selected consequences",
+			Tooltip = "whoever touches you gets this",
 			Callback = function(counterAttack)
 				tbl8.CounterAttack = counterAttack
 			end,
@@ -41406,15 +41402,15 @@ Escape Timer: %*]]
 
 		local v21 = v20:AddDependencyBox()
 		v21:SetupDependencies({ { options.CADropdown, "Delete Limbs" } })
-		v21:AddDivider("Delete Limb Settings")
+		v21:AddDivider("Limb removal")
 
 		v21:AddDropdown("deleteLimbsCounterBoxDropdown", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to delete",
-			Tooltip = "What limbs will you delete",
+			Text = "Limbs to remove",
+			Tooltip = "which limbs go",
 			Callback = function(targetedLimbCA)
 				tbl9.TargetedLimbCA = targetedLimbCA
 			end,
@@ -41422,10 +41418,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = tbl15.Invincibility:AddLeftGroupbox("Protection tuning", "sliders-horizontal")
+		local Config = tbl15.Invincibility:AddLeftGroupbox("Tuning", "wrench")
 
 		Config:AddSlider("AntiLagSens", {
-			Text = "Auto Anti-Lag Sensitivity",
+			Text = "Lag guard sensitivity",
 			Default = 3,
 			Min = 1,
 			Max = 20,
@@ -41435,25 +41431,25 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Config:AddDivider("Auto Reset")
+		Config:AddDivider("Auto reset")
 
 		Config:AddToggle("AutoLeave", {
-			Text = "Auto Leave",
+			Text = "Auto exit",
 			Default = true,
-			Tooltip = "Leaves after four detected kick flags instead of continuing to reset",
+			Tooltip = "exits after four boot flags instead of resetting forever",
 			Callback = function(autoLeave)
 				tbl8.AutoLeave = autoLeave
 			end,
 		})
 
-		Config:AddDivider("Anti-Grabs")
+		Config:AddDivider("Hold guards")
 
 		Config:AddDropdown("AGTDropdown", {
 			Values = { "Normal", "No Ragdoll", "Anti-Kill", "Escapes Anything, but buggy" },
 			Default = 1,
 			Multi = false,
-			Text = "Anti-Grab Type",
-			Tooltip = "Type of default Anti-Grab",
+			Text = "Guard style",
+			Tooltip = "which plain hold guard to use",
 			Callback = function(agType)
 				tbl9.AGType = agType
 			end,
@@ -41464,7 +41460,7 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Text = "GUCCI Type",
-			Tooltip = "What vehicle will you sit on during Gucci Anti Grab",
+			Tooltip = "what you sit on while the gucci guard runs",
 			Callback = function(arg)
 				if arg == "Blobman" then
 					tbl9.GucciType = "CreatureBlobman"
@@ -41478,7 +41474,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Config:AddDivider("Anti Net-Owner")
+		Config:AddDivider("Ownership guard")
 
 		Config:AddDropdown("AITDropdown", {
 			Values = {
@@ -41514,15 +41510,15 @@ Escape Timer: %*]]
 			},
 			Default = 1,
 			Multi = false,
-			Text = "Type",
-			Tooltip = "What interactable item will you use when doing anti-Net Owner",
+			Text = "Kind",
+			Tooltip = "what you hold while the ownership guard runs",
 			Callback = function(antiInputType)
 				tbl9.AntiInputType = antiInputType
 			end,
 		})
 
 		Config:AddSlider("AntiInpLagDel", {
-			Text = "Grab & Drop Delay",
+			Text = "Hold and release delay",
 			Default = 0.05,
 			Min = 0,
 			Max = 0.3,
@@ -41536,7 +41532,7 @@ Escape Timer: %*]]
 		Config:AddLabel("Below 0.05 can cause high ping")
 
 		Config:AddSlider("ItemTransAK", {
-			Text = "Item Transparency",
+			Text = "Item transparency",
 			Default = tbl9.AILTransparency,
 			Min = 0,
 			Max = 1,
@@ -41546,13 +41542,13 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Config:AddDivider("Anti-Kick")
+		Config:AddDivider("Boot guards")
 		local antiKickSettings = tbl7.AntiKickSettings
 
 		local AntiKickHL = Config:AddToggle("AntiKickHL", {
-			Text = "Highlight",
+			Text = "Glow",
 			Default = antiKickSettings.Highlight,
-			Tooltip = "Highlights the shuriken",
+			Tooltip = "makes the shuriken glow",
 			Callback = function(highlight)
 				antiKickSettings.Highlight = highlight
 			end,
@@ -41578,7 +41574,7 @@ Escape Timer: %*]]
 		tbl12.AddRainbowToggle(Config, "RGBAKOutline", "RGB Outline", "AKOutline")
 
 		Config:AddSlider("FillTransAK", {
-			Text = "Fill Transparency",
+			Text = "Fill transparency",
 			Default = antiKickSettings.HighlightFT,
 			Min = 0,
 			Max = 1,
@@ -41589,7 +41585,7 @@ Escape Timer: %*]]
 		})
 
 		Config:AddSlider("OutlTransAK", {
-			Text = "Outline Transparency",
+			Text = "Outline transparency",
 			Default = antiKickSettings.HighlightOT,
 			Min = 0,
 			Max = 1,
@@ -41613,11 +41609,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayers = tbl7.SelectedPlayers
-		tbl12.CreatePlayerDropdown(tbl15.Target:AddLeftGroupbox("Choose players", "scan-face"), "Target", selectedPlayers)
+		tbl12.CreatePlayerDropdown(tbl15.Target:AddLeftGroupbox("Roster", "badge-check"), "Target", selectedPlayers)
 	end
 
 	do
-		local Apply = tbl15.Target:AddRightGroupbox("Run target actions", "play")
+		local Apply = tbl15.Target:AddRightGroupbox("Execute", "target")
 		tbl12.CreateLoopToggle(Apply, "LoopApplyMethodTSel", "LoopApplyMethodT", false, false, tbl7.SelectedPlayers)
 		tbl12.CreateLoopToggle(Apply, "LoopApplyMethodTServ", "LoopApplyMethodTServer", true, false, tbl7.SelectedPlayers)
 		tbl12.CreateApplyButton(Apply, false, false, tbl7.SelectedPlayers)
@@ -41625,7 +41621,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local v20 = tbl15.Target:AddLeftGroupbox("Action behavior", "list-checks")
+		local v20 = tbl15.Target:AddLeftGroupbox("Cadence", "repeat-2")
 
 		v20:AddDropdown("MethodSettingsTargets", {
 			Values = {
@@ -41665,7 +41661,7 @@ Escape Timer: %*]]
 			AllowNull = true,
 			Searchable = true,
 			Tooltip = "Everything this script can do to the selected players",
-			Text = "Methods",
+			Text = "Moves",
 			Callback = function(targetMethods)
 				tbl7.TargetMethods = targetMethods
 			end,
@@ -41673,14 +41669,14 @@ Escape Timer: %*]]
 
 		local targetLimbDeps = v20:AddDependencyBox()
 		targetLimbDeps:SetupDependencies({ { options.MethodSettingsTargets, "Delete Limbs" } })
-		targetLimbDeps:AddDivider("Delete Limb Settings")
+		targetLimbDeps:AddDivider("Limb removal")
 
 		targetLimbDeps:AddDropdown("TargetActionsLimbDD", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to delete",
+			Text = "Limbs to remove",
 			Tooltip = "What limbs the Delete Limbs target action breaks",
 			Callback = function(targetedLimbTAct)
 				tbl9.TargetedLimbTAct = targetedLimbTAct
@@ -41709,20 +41705,20 @@ Escape Timer: %*]]
 
 		local v21 = v20:AddDependencyBox()
 		v21:SetupDependencies({ { options.MethodSettingsTargets, "Kick" } })
-		v21:AddDivider("Kick Settings")
+		v21:AddDivider("Boot tuning")
 
 		v21:AddDropdown("NKDelayConf", {
 			Values = { "Normal", "Faster but worse" },
 			Multi = false,
 			Default = 1,
-			Text = "Delay Mode",
+			Text = "Delay mode",
 			Callback = function(nkDelayMode)
 				tbl9.NKDelayMode = nkDelayMode
 			end,
 		})
 
 		v21:AddToggle("RagdollNK", {
-			Text = "Loop Ragdoll",
+			Text = "Loop ragdoll",
 			Default = true,
 			Callback = function(ragdollInNK)
 				tbl8.RagdollInNK = ragdollInNK
@@ -41730,7 +41726,7 @@ Escape Timer: %*]]
 		})
 
 		v21:AddToggle("AntiKickRemoverNK", {
-			Text = "Remove Anti-Kick",
+			Text = "Drop kick guard",
 			Default = true,
 			Callback = function(deleteShurInNK)
 				tbl8.DeleteShurInNK = deleteShurInNK
@@ -41738,11 +41734,11 @@ Escape Timer: %*]]
 		})
 
 		v21:AddToggle("EKIToggle", {
-			Text = "Experimental Kick Improvements [BETA]",
+			Text = "Boot rework [beta]",
 			Risky = true,
 			Default = tbl8.EKI,
-			Tooltip = "Improves the kick, but can get very buggy! This also doesn't work on bad executors",
-			DisabledTooltip = "Your executor does not support this feature!",
+			Tooltip = "a harder boot, buggy on weak executors",
+			DisabledTooltip = "this executor cannot do that",
 			Disabled = typeof(sethiddenproperty) ~= "function",
 			Callback = function(eki)
 				tbl8.EKI = eki
@@ -41750,7 +41746,7 @@ Escape Timer: %*]]
 		})
 
 		v21:AddSlider("HeightNK", {
-			Text = "Kick Height",
+			Text = "Boot height",
 			Default = 15,
 			Min = 0,
 			Max = 28,
@@ -41762,8 +41758,8 @@ Escape Timer: %*]]
 		})
 
 		v21:AddButton({
-			Text = "TP To Void Platform",
-			Tooltip = "Teleports you to a platform where victim cant spawn anti-kick shurikens, though it affects you as well [ONLY WORKS WHEN YOU HAVE RESONANCE ANTI-KICK ON AND ONLY WORKS GOOD ON CHEATERS]",
+			Text = "Fold to void platform",
+			Tooltip = "lifts you to a platform where shurikens cannot be placed; affects you too [needs the void boot guard on, mostly useful against cheaters]",
 			Func = function()
 				local v22
 				v22, v22 = tbl12.Char()
@@ -41774,13 +41770,13 @@ Escape Timer: %*]]
 			end,
 		})
 
-		v21:AddDivider("Kick Server Settings")
+		v21:AddDivider("Boot server")
 
 		v21:AddDropdown("KickServerMethod", {
 			Values = { "Circle + Lag", "Void" },
 			Multi = false,
 			Default = 1,
-			Text = "Kick Server Method",
+			Text = "Boot server method",
 			Callback = function(kickServerMethod)
 				tbl9.KickServerMethod = kickServerMethod
 			end,
@@ -41788,20 +41784,20 @@ Escape Timer: %*]]
 
 		local v22 = v20:AddDependencyBox()
 		v22:SetupDependencies({ { options.MethodSettingsTargets, "Remove Gucci" } })
-		v22:AddDivider("Remove-Gucci Settings")
+		v22:AddDivider("Gucci removal")
 
 		v22:AddToggle("RagdollInRG", {
-			Text = "Break Player? [Inf Ragdoll]",
+			Text = "Break player? [endless ragdoll]",
 			Default = false,
-			Tooltip = "This takes 1.5 seconds, use only if you have time!",
+			Tooltip = "takes about 1.5s, so only when you can spare it",
 			Callback = function(ragdollInRG)
 				tbl8.RagdollInRG = ragdollInRG
 			end,
 		})
 
 		v22:AddButton({
-			Text = "Fix Gucci Remover",
-			Tooltip = "Fixes Remove Gucci bugs if it's not working",
+			Text = "Repair gucci removal",
+			Tooltip = "repairs gucci removal when it stalls",
 			Func = function()
 				for k in tbl7.SelectedPlayers, nil, nil do
 					local v23, v24 = tbl12.GetInventory(k)
@@ -41832,11 +41828,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayersBlob = tbl7.SelectedPlayersBlob
-		tbl12.CreatePlayerDropdown(tbl15.Blobman:AddLeftGroupbox("Choose Blobman targets", "user-round-search"), "Blobman", selectedPlayersBlob)
+		tbl12.CreatePlayerDropdown(tbl15.Blobman:AddLeftGroupbox("Puppet roster", "dna-off"), "Blobman", selectedPlayersBlob)
 	end
 
 	do
-		local Apply = tbl15.Blobman:AddRightGroupbox("Run Blobman actions", "play")
+		local Apply = tbl15.Blobman:AddRightGroupbox("Puppet run", "flame-kindling")
 		tbl12.CreateLoopToggle(Apply, "LoopApplyMethodSel", "LoopApplyMethod", false, true, tbl7.SelectedPlayersBlob)
 		tbl12.CreateLoopToggle(Apply, "LoopApplyMethodServ", "LoopApplyMethodServer", true, true, tbl7.SelectedPlayersBlob)
 		tbl12.CreateApplyButton(Apply, false, true, tbl7.SelectedPlayersBlob)
@@ -41844,10 +41840,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Settings = tbl15.Blobman:AddRightGroupbox("Blobman options", "sliders-horizontal")
+		local Settings = tbl15.Blobman:AddRightGroupbox("Puppet tuning", "flask-conical")
 
 		Settings:AddToggle("AutoSeatBlobman", {
-			Text = "Auto Sit Blobman",
+			Text = "Sit puppet",
 			Default = false,
 			Callback = function(autoSeatBlobman)
 				tbl8.AutoSeatBlobman = autoSeatBlobman
@@ -41859,24 +41855,24 @@ Escape Timer: %*]]
 				end)
 			end,
 		}):AddKeyPicker("ASBK", {
-			Text = "Auto Sit Blobman",
+			Text = "Sit puppet",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
 			SyncToggleState = true,
 		})
 
-		Settings:AddToggle("FreezeBlob", { Text = "Freeze Blobman", Default = false, Callback = tbl14.SetFrozen })
+		Settings:AddToggle("FreezeBlob", { Text = "Freeze puppet", Default = false, Callback = tbl14.SetFrozen })
 	end
 
 	do
-		local v20 = tbl15.Blobman:AddLeftGroupbox("Blobman behavior", "workflow")
+		local v20 = tbl15.Blobman:AddLeftGroupbox("Puppet flow", "radio")
 
 		v20:AddDropdown("MethodSettingsBlobs", {
 			Values = { "Kick", "Kill", "Bring", "Lock", "Follow", "Remove Gucci" },
 			Default = 1,
 			Multi = false,
-			Text = "Blobman Method",
+			Text = "Puppet style",
 			Callback = function(blobMethod)
 				tbl9.BlobMethod = blobMethod
 			end,
@@ -41890,7 +41886,7 @@ Escape Timer: %*]]
 			Values = { "Grab-Drop", "Grab-Release" },
 			Default = 1,
 			Multi = false,
-			Text = "Kick Method",
+			Text = "Boot method",
 			Callback = function(arg)
 				if arg == "Grab-Drop" then
 					tbl9.BKMethod = 1
@@ -41901,7 +41897,7 @@ Escape Timer: %*]]
 		})
 
 		v21:AddToggle("ShurikenDeleteBlob", {
-			Text = "Remove Anti-Kick [Sticky]",
+			Text = "Drop kick guard [sticky]",
 			Default = true,
 			Callback = function(deleteShurInBlobK)
 				tbl8.DeleteShurInBlobK = deleteShurInBlobK
@@ -41913,7 +41909,7 @@ Escape Timer: %*]]
 
 		v22:AddToggle("NetOwninKick", {
 			Default = false,
-			Text = "Net Owner Spam",
+			Text = "Ownership flood",
 			Callback = function(networkOwnerInKick)
 				tbl8.NetworkOwnerInKick = networkOwnerInKick
 			end,
@@ -41926,14 +41922,14 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Barrier = tbl15.Toys:AddLeftGroupbox("Barriers", "shield")
+		local Barrier = tbl15.Toys:AddLeftGroupbox("Bulkheads", "construction")
 		local flag12 = false
 		local flag13 = false
 
 		Barrier:AddToggle("BreakBarrierT", {
-			Text = "Disable House Barrier",
+			Text = "Drop bulkhead",
 			Default = false,
-			Tooltip = "Disables the destruction of non-house toys inside houses and vice-versa",
+			Tooltip = "stops props inside houses being cleared, and the other way round",
 			Callback = function(arg)
 				flag12 = arg and not flag11
 				if not flag12 or flag13 then
@@ -42103,19 +42099,19 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Barrier:AddLabel("BarrierStatus", { Text = "Current barrier status: 🟢" })
+		Barrier:AddLabel("BarrierStatus", { Text = "bulkhead: 🟢" })
 	end
 
 	do
-		local Effects = tbl15.Effects:AddLeftGroupbox("Object effects", "wand-sparkles")
+		local Effects = tbl15.Effects:AddLeftGroupbox("Casts", "atom")
 		tbl12.CreatePlayerDropdown(Effects, "Toy Effects", tbl7.SelectedPlayersEffect)
-		Effects:AddDivider("Method")
+		Effects:AddDivider("Move")
 
 		Effects:AddDropdown("MethodSettingsTEf", {
 			Values = { "Oven", "Microwave", "Campfire", "Banana", "Delete Limbs", "Fling" },
 			Multi = true,
 			AllowNull = true,
-			Text = "Effects",
+			Text = "Look",
 			Callback = function(toyEffects)
 				tbl7.ToyEffects = toyEffects
 
@@ -42131,15 +42127,15 @@ Escape Timer: %*]]
 		tbl12.CreateApplyButton(Effects, true, false, tbl7.SelectedPlayersEffect, tbl12.ProcessToyEffects)
 		local v20 = Effects:AddDependencyBox()
 		v20:SetupDependencies({ { options.MethodSettingsTEf, "Delete Limbs" } })
-		v20:AddDivider("Delete Limb Settings")
+		v20:AddDivider("Limb removal")
 
 		v20:AddDropdown("BLTEDropdown", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to delete",
-			Tooltip = "What limbs will you delete in the delete limbs toy effect",
+			Text = "Limbs to remove",
+			Tooltip = "limbs the prop cast removes",
 			Callback = function(targetedLimbTE)
 				tbl9.TargetedLimbTE = targetedLimbTE
 			end,
@@ -42147,13 +42143,13 @@ Escape Timer: %*]]
 
 		local v21 = Effects:AddDependencyBox()
 		v21:SetupDependencies({ { options.MethodSettingsTEf, "Fling" } })
-		v21:AddDivider("Fling Settings")
+		v21:AddDivider("Scatter")
 
 		v21:AddDropdown("FlingMethod", {
 			Values = { "PalletLightBrown", "YouDecoy" },
 			Default = "PalletLightBrown",
 			Multi = false,
-			Text = "Fling Method",
+			Text = "Scatter method",
 			Callback = function(method)
 				if tbl7.FlingState.Method ~= method then
 					tbl12.ClearFling()
@@ -42165,7 +42161,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local v20 = tbl15.Toys:AddRightGroupbox("Aura behavior", "orbit")
+		local v20 = tbl15.Toys:AddRightGroupbox("Halo flow", "wind")
 		local toysAuraSettings = tbl7.ToysAuraSettings
 
 		local function fn21(arg, arg2, arg3)
@@ -42256,14 +42252,14 @@ Escape Timer: %*]]
 			end,
 		})
 
-		v20:AddDivider("Grabbing")
+		v20:AddDivider("Holding")
 
 		v20:AddDropdown("GrabTypeDropdown", {
 			Values = { "Aura", "Grab", "None" },
 			Default = table.find({ "Aura", "Grab", "None" }, toysAuraSettings.OwnType) or 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Grab Type",
+			Text = "Hold style",
 			Callback = function(ownType)
 				toysAuraSettings.OwnType = ownType
 				tbl12.WakeRuntimeGate("ToyAuraEffects")
@@ -42271,7 +42267,7 @@ Escape Timer: %*]]
 		})
 
 		local ToysAuraLimitEnabled = v20:AddToggle("ToysAuraLimitEnabled", {
-			Text = "Limit Toys",
+			Text = "Prop limit",
 			Default = toysAuraSettings.LimitEnabled,
 			Callback = function(limitEnabled)
 				toysAuraSettings.LimitEnabled = limitEnabled
@@ -42283,7 +42279,7 @@ Escape Timer: %*]]
 		v21:SetupDependencies({ { ToysAuraLimitEnabled, true } })
 
 		v21:AddSlider("ToysAuraLimit", {
-			Text = "Toys Limit",
+			Text = "Prop limit",
 			Default = toysAuraSettings.Limit,
 			Min = 1,
 			Max = 100,
@@ -42296,7 +42292,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddToggle("ToysAuraOwnInventory", {
-			Text = "Only Your Inventory",
+			Text = "Yours only",
 			Default = toysAuraSettings.OwnInventoryOnly,
 			Callback = function(ownInventoryOnly)
 				toysAuraSettings.OwnInventoryOnly = ownInventoryOnly
@@ -42314,7 +42310,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddButton({
-			Text = "Grab All Toys",
+			Text = "Hold all props",
 			Func = function()
 				task.spawn(function()
 					local v22 = pairs
@@ -42340,14 +42336,14 @@ Escape Timer: %*]]
 		})
 
 		v20:AddButton({
-			Text = "Release Toys",
+			Text = "Let go props",
 			Func = function()
 				tbl13.ClearModels(true)
 			end,
 		})
 
 		fn21("ToysAuraFaceCenter", "Face Center", "FaceCenter")
-		v20:AddDivider("Shape Movement")
+		v20:AddDivider("Shape drift")
 		fn21("AutoMoveTA", "Auto Move", "AutoMove")
 		fn22("AutoMoveSp", "Move Speed", "MoveSpeed", 0.1, 25, 1)
 		fn21("AutoRotateTA", "Auto Rotate", "AutoRotate")
@@ -42355,20 +42351,20 @@ Escape Timer: %*]]
 		fn21("ToysAuraBob", "Bob", "Bob")
 		fn22("ToysAuraBobHeight", "Bob Height", "BobHeight", 0, 50, 1)
 		fn22("ToysAuraBobSpeed", "Bob Speed", "BobSpeed", 0.1, 12, 1)
-		v20:AddDivider("Shape Size")
+		v20:AddDivider("Shape size")
 		fn22("ToysAuraRadius", "Radius", "Radius", 5, 200, 0)
 		fn22("ToysAuraHeight", "Height", "Height", 0, 200, 0)
 		fn22("ToysAuraSpread", "Spread", "Spacing", 0.25, 3, 2)
 		fn22("ToysAuraRows", "Rows", "Rows", 1, 20, 0)
 		fn22("ToysAuraRotations", "Turns", "Rotations", 0, 12, 1)
-		v20:AddDivider("Position")
+		v20:AddDivider("Placement")
 
 		v20:AddDropdown("PositionTypeDropdown", {
 			Values = { "You", "Players", "Custom Pos" },
 			Default = table.find({ "You", "Players", "Custom Pos" }, toysAuraSettings.PosType) or 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Position Type",
+			Text = "Position kind",
 			Callback = function(posType)
 				toysAuraSettings.PosType = posType
 			end,
@@ -42382,7 +42378,7 @@ Escape Timer: %*]]
 		end)
 
 		v20:AddButton({
-			Text = "Set Custom Position",
+			Text = "Set custom spot",
 			Func = function()
 				local v23
 				v23, v23 = tbl12.Char()
@@ -42393,18 +42389,18 @@ Escape Timer: %*]]
 			end,
 		})
 
-		v20:AddDivider("Offset")
+		v20:AddDivider("Shift")
 		fn22("ToysAuraXO", "X Offset", "Offset", -100, 100, 0, "X")
 		fn22("ToysAuraYO", "Y Offset", "Offset", -100, 100, 0, "Y")
 		fn22("ToysAuraZO", "Z Offset", "Offset", -100, 100, 0, "Z")
-		v20:AddDivider("Rotation")
+		v20:AddDivider("Turn")
 		fn22("ToysAuraXR", "X Rotation", "Rotation", -180, 180, 0, "X")
 		fn22("ToysAuraYR", "Y Rotation", "Rotation", -180, 180, 0, "Y")
 		fn22("ToysAuraZR", "Z Rotation", "Rotation", -180, 180, 0, "Z")
 	end
 
 	do
-		local Explosions = tbl15.Effects:AddRightGroupbox("Explosion effects", "zap")
+		local Explosions = tbl15.Effects:AddRightGroupbox("Bursts", "fire-extinguisher")
 		tbl12.CreatePlayerDropdown(Explosions, "Explosions", tbl7.SelectedPlayersExp)
 		Explosions:AddDivider()
 
@@ -42422,7 +42418,7 @@ Escape Timer: %*]]
 		})
 
 		Explosions:AddSlider("missilesToFire", {
-			Text = "How much to fire at once?",
+			Text = "How many per burst?",
 			Default = 1,
 			Min = 1,
 			Max = 17,
@@ -42436,7 +42432,7 @@ Escape Timer: %*]]
 		Explosions:AddDivider()
 
 		Explosions:AddToggle("AutoExpTarget", {
-			Text = "Auto Explode Target",
+			Text = "Auto burst target",
 			Default = false,
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AutoExplodeTarget", arg)
@@ -42446,7 +42442,7 @@ Escape Timer: %*]]
 
 	do
 		local anchorSettings = tbl7.AnchorSettings
-		local v20 = tbl15.Toys:AddLeftGroupbox("Anchoring", "pin")
+		local v20 = tbl15.Toys:AddLeftGroupbox("Pinning", "milestone")
 
 		v20:AddLabel("Fill Color"):AddColorPicker("AnchorFill", {
 			Default = anchorSettings.FillColor,
@@ -42467,15 +42463,15 @@ Escape Timer: %*]]
 		})
 
 		v20:AddButton({
-			Text = "Release All",
+			Text = "Let go",
 			Func = function()
 				tbl12.ClearAnchors()
 			end,
-		}):AddKeyPicker("ReleaseAll", { Text = "Release All", Mode = "Press", NoUI = true })
+		}):AddKeyPicker("ReleaseAll", { Text = "Let go", Mode = "Press", NoUI = true })
 	end
 
 	do
-		local v20 = tbl15.Toys:AddRightGroupbox("Object collections", "layers-2")
+		local v20 = tbl15.Toys:AddRightGroupbox("Sets", "package")
 		local flag12 = false
 
 		local function fn21(arg, arg2)
@@ -42540,7 +42536,7 @@ Escape Timer: %*]]
 		end
 
 		v20:AddDropdown("ObjectGroup", {
-			Text = "Group",
+			Text = "Set",
 			Values = {},
 			Multi = false,
 			AllowNull = true,
@@ -42564,10 +42560,10 @@ Escape Timer: %*]]
 		})
 
 		tbl9.ObjectGroupLabel = v20:AddLabel("Objects: 0", true)
-		v20:AddButton({ Text = "Create Group", Func = tbl12.CreateObjectGroup })
+		v20:AddButton({ Text = "Create set", Func = tbl12.CreateObjectGroup })
 
 		v20:AddToggle("GroupNoclip", {
-			Text = "Noclip Toys",
+			Text = "Phase props",
 			Default = false,
 			Callback = function(arg)
 				fn21("Noclip", arg)
@@ -42575,7 +42571,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddToggle("GroupHighlight", {
-			Text = "Highlight Group",
+			Text = "Glow set",
 			Default = false,
 			Callback = function(arg)
 				fn21("Highlight", arg)
@@ -42596,10 +42592,10 @@ Escape Timer: %*]]
 
 		fn22()
 		v20:AddDivider()
-		v20:AddButton({ Text = "Add Object", Func = tbl12.AddObjectToGroup }):AddKeyPicker("GroupAddObject", { Text = "Add Object to Group", Mode = "Press", NoUI = true })
+		v20:AddButton({ Text = "Add prop", Func = tbl12.AddObjectToGroup }):AddKeyPicker("GroupAddObject", { Text = "Add prop to set", Mode = "Press", NoUI = true })
 
 		v20:AddButton({
-			Text = "Remove Object",
+			Text = "Remove prop",
 			Func = function()
 				local v21 = tbl12.GetObjectTarget()
 
@@ -42607,12 +42603,12 @@ Escape Timer: %*]]
 					tbl12.RemoveObjectFromGroup(v21)
 				end
 			end,
-		}):AddKeyPicker("GroupRemoveObject", { Text = "Remove Object from Group", Mode = "Press", NoUI = true })
+		}):AddKeyPicker("GroupRemoveObject", { Text = "Remove prop from set", Mode = "Press", NoUI = true })
 
 		v20:AddDivider()
 
 		v20:AddButton({
-			Text = "Anchor / Release Group",
+			Text = "Pin / release set",
 			Func = function()
 				local v21 = tbl7.ObjectGroups[tbl9.ObjectGroup]
 
@@ -42623,7 +42619,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddButton({
-			Text = "Delete Group",
+			Text = "Delete set",
 			Func = function()
 				tbl12.DeleteObjectGroup(tbl9.ObjectGroup)
 			end,
@@ -42631,8 +42627,8 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Experimental = tbl15.Effects:AddRightGroupbox("Experimental effects", "test-tube-diagonal")
-		Experimental:AddDivider("Anchored Parts")
+		local Experimental = tbl15.Effects:AddRightGroupbox("Unproven", "microscope")
+		Experimental:AddDivider("Pinned parts")
 		local n36 = 1
 		local enabled = false
 		local n37 = 0
@@ -42656,7 +42652,7 @@ Escape Timer: %*]]
 		})
 
 		local HighlightBrokenParts = Experimental:AddToggle("HighlightBrokenParts", {
-			Text = "Highlight Broken Parts",
+			Text = "Glow broken parts",
 			Default = false,
 			Callback = tbl12.SetBrokenPartHighlights,
 		})
@@ -42732,7 +42728,7 @@ Escape Timer: %*]]
 		end
 
 		Experimental:AddLabel("Decollide Part"):AddKeyPicker("DecollidePart", {
-			Text = "Decollide Part",
+			Text = "Unstick part",
 			Mode = "Press",
 			NoUI = true,
 			Callback = function()
@@ -42743,14 +42739,14 @@ Escape Timer: %*]]
 		local v20 = nil
 
 		Experimental:AddButton({
-			Text = "Create Button",
+			Text = "Add cue",
 			Func = function()
 				v20 = lib:AddDraggableButton("Break Part", function()
 					fn21()
 				end)
 			end,
 		}):AddButton({
-			Text = "Remove Button",
+			Text = "Remove cue",
 			Func = function()
 				if v20 and v20.Button then
 					v20:Destroy()
@@ -42787,7 +42783,7 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Break Method",
+			Text = "Break method",
 			Callback = function(arg)
 				local n38
 
@@ -42802,7 +42798,7 @@ Escape Timer: %*]]
 		})
 
 		Experimental:AddLabel("Fix part: delete the shuriken that was spawned from your inventory!", true)
-		Experimental:AddDivider("Flying Parts")
+		Experimental:AddDivider("Loose parts")
 
 		Experimental:AddDropdown("WhichToBreak", {
 			Values = {
@@ -42819,7 +42815,7 @@ Escape Timer: %*]]
 			Multi = false,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Which to Break",
+			Text = "What to break",
 		})
 
 		Experimental:AddButton({
@@ -42852,11 +42848,11 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Experimental:AddDivider("Misc")
-		Experimental:AddButton({ Text = "Destroy Train", Func = tbl12.DestroyTrain })
+		Experimental:AddDivider("Odds and ends")
+		Experimental:AddButton({ Text = "Clear train", Func = tbl12.DestroyTrain })
 
 		Experimental:AddButton({
-			Text = "Make Tsunami",
+			Text = "Raise wave",
 			Func = function()
 				local cframe = CFrame.new
 				tbl12.BlackHole(workspace.Map.AlwaysHereTweenedObjects.Ocean.Object.ObjectModel:GetChildren()[22], cframe(4294967296, 2147483648, 2147483648))
@@ -42865,7 +42861,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Misc = tbl15.Toys:AddLeftGroupbox("Object utilities", "package-open")
+		local Misc = tbl15.Toys:AddLeftGroupbox("Prop tools", "hammer")
 
 		Misc:AddDropdown("CoconutFormsDropdown", {
 			Values = tbl7.CoconutForms.Names,
@@ -42892,7 +42888,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Misc:AddToggle("CoconutFormsToggle", { Text = "Coconut Forms", Callback = tbl12.SetCoconutForms })
+		Misc:AddToggle("CoconutFormsToggle", { Text = "Coconut forms", Callback = tbl12.SetCoconutForms })
 
 		Misc:AddSlider("CoconutFormsTransparency", {
 			Text = "Transparency",
@@ -42908,7 +42904,7 @@ Escape Timer: %*]]
 		v20:SetupDependencies({ { options.CoconutFormsDropdown, "Penis" } })
 
 		v20:AddSlider("CoconutShaftLength", {
-			Text = "Penis Shaft Length",
+			Text = "Shaft length",
 			Default = tbl7.CoconutForms.ShaftLength,
 			Min = 2,
 			Max = 11,
@@ -42918,7 +42914,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("CoconutShaftSpacing", {
-			Text = "Penis Shaft Spacing",
+			Text = "Shaft spacing",
 			Default = tbl7.CoconutForms.ShaftSpacing,
 			Min = 0.9,
 			Max = 3,
@@ -42934,7 +42930,7 @@ Escape Timer: %*]]
 		v21:SetupDependencies({ { options.CoconutFormsDropdown, "Wings" } })
 
 		v21:AddSlider("CoconutWingsSpacing", {
-			Text = "Wings Spacing",
+			Text = "Wing spacing",
 			Default = tbl7.CoconutForms.WingSpacing,
 			Min = 0.9,
 			Max = 3,
@@ -42949,7 +42945,7 @@ Escape Timer: %*]]
 		v22:SetupDependencies({ { options.CoconutFormsDropdown, "Cape" } })
 
 		v22:AddDropdown("CoconutCapeMode", {
-			Text = "Cape Layout",
+			Text = "Cape layout",
 			Values = { "2x3", "4x3" },
 			Default = tbl7.CoconutForms.CapeMode,
 			Multi = false,
@@ -42963,7 +42959,7 @@ Escape Timer: %*]]
 		v23:SetupDependencies({ { options.CoconutFormsDropdown, "67" } })
 
 		v23:AddSlider("Coconut67Spacing", {
-			Text = "67 Spacing",
+			Text = "Spacing",
 			Default = tbl7.CoconutForms.Spacing67,
 			Min = 0,
 			Max = 3,
@@ -42979,18 +42975,18 @@ Escape Timer: %*]]
 			Values = { "Show to Front", "Show to Back" },
 			Default = tbl7.CoconutForms.Display67,
 			Multi = false,
-			Text = "67 Direction",
+			Text = "Direction",
 			Callback = function(display67)
 				tbl7.CoconutForms.Display67 = display67
 				tbl12.RefreshCoconutForms()
 			end,
 		})
 
-		Misc:AddLabel("CoconutFormsLimit", { Text = "0/13 coconuts used", DoesWrap = true })
+		Misc:AddLabel("CoconutFormsLimit", { Text = "coconuts: 0/13", DoesWrap = true })
 		Misc:AddDivider()
 
 		Misc:AddToggle("DestroyAllHoldables", {
-			Text = "Break all Holdables",
+			Text = "Break holds",
 			Callback = function(breakAllHoldables)
 				tbl8.BreakAllHoldables = breakAllHoldables
 
@@ -43013,7 +43009,7 @@ Escape Timer: %*]]
 		})
 
 		Misc:AddButton({
-			Text = "Destroy All Toys",
+			Text = "Clear props",
 			Func = function()
 				if tbl7.States.DestroyingToys then
 					return
@@ -43069,7 +43065,7 @@ Escape Timer: %*]]
 		local Toggles = esp:AddTab("Toggles", "list-checks")
 
 		Toggles:AddToggle("PlrESPT", {
-			Text = "Player ESP",
+			Text = "Mark sight",
 			Default = false,
 			Callback = function(playerESP)
 				tbl8.PlayerESP = playerESP
@@ -43114,7 +43110,7 @@ Escape Timer: %*]]
 		})
 
 		Toggles:AddToggle("PCLDESPT", {
-			Text = "Server ESP [PCLD]",
+			Text = "Server sight [PCLD]",
 			Default = false,
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("PCLDESP", arg)
@@ -43162,7 +43158,7 @@ Escape Timer: %*]]
 		})
 
 		Toggles:AddToggle("StickyESPT", {
-			Text = "Sticky ESP",
+			Text = "Sticky sight",
 			Default = false,
 			Callback = function(stickyESP)
 				tbl8.StickyESP = stickyESP
@@ -43191,7 +43187,7 @@ Escape Timer: %*]]
 		})
 
 		Toggles:AddToggle("BlackholeESPT", {
-			Text = "Blackhole ESP",
+			Text = "Void sight",
 			Default = false,
 			Callback = function(blackholeESP)
 				tbl8.BlackholeESP = blackholeESP
@@ -43237,16 +43233,16 @@ Escape Timer: %*]]
 			Values = { "Player ESP", "Server ESP", "Sticky ESP", "Blackhole ESP" },
 			Default = 1,
 			Multi = false,
-			Text = "Select which to configure",
+			Text = "Pick what to configure",
 		})
 
 		Config:AddDivider()
 		local v20 = Config:AddDependencyBox()
 		v20:SetupDependencies({ { options.EspConfDD, "Player ESP" } })
-		v20:AddDivider("Highlight")
+		v20:AddDivider("Glow")
 
 		v20:AddToggle("PlayerHighlightEnabled", {
-			Text = "Enabled",
+			Text = "On",
 			Default = espConfig.Player.HighlightEnabled,
 			Callback = function(arg)
 				fn21("Player", "HighlightEnabled", arg)
@@ -43254,7 +43250,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("PlayerFillTrans", {
-			Text = "Fill Transparency",
+			Text = "Fill transparency",
 			Default = espConfig.Player.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -43266,7 +43262,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("PlayerOutlTrans", {
-			Text = "Outline Transparency",
+			Text = "Outline transparency",
 			Default = espConfig.Player.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -43281,10 +43277,10 @@ Escape Timer: %*]]
 		tbl12.AddRainbowToggle(v20, "PlayerOutlineRainbow", "Rainbow Outline", "HighlightOutline")
 		local v21 = Config:AddDependencyBox()
 		v21:SetupDependencies({ { options.EspConfDD, "Player ESP" } })
-		v21:AddDivider("Name")
+		v21:AddDivider("Label")
 
 		v21:AddToggle("NameESPEnabled", {
-			Text = "Enabled",
+			Text = "On",
 			Default = true,
 			Callback = function(arg)
 				fn21("Player", "NameEnabled", arg)
@@ -43312,7 +43308,7 @@ Escape Timer: %*]]
 		})
 
 		v21:AddToggle("BoldToggleFF", {
-			Text = "Bold?",
+			Text = "Bold",
 			Default = true,
 			Callback = function(arg)
 				local value
@@ -43337,7 +43333,7 @@ Escape Timer: %*]]
 		})
 
 		v21:AddToggle("NameShowIconToggle", {
-			Text = "Show Icon",
+			Text = "Show sigil",
 			Default = espConfig.Player.NameShowIcon,
 			Callback = function(arg)
 				fn21("Player", "NameShowIcon", arg)
@@ -43348,7 +43344,7 @@ Escape Timer: %*]]
 		tbl12.AddRainbowToggle(v21, "NameOutlineRainbow", "Rainbow Outline", "NameOutline")
 
 		v21:AddSlider("NameOutlTrans", {
-			Text = "Outline Transparency",
+			Text = "Outline transparency",
 			Default = espConfig.Player.NameOutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -43372,7 +43368,7 @@ Escape Timer: %*]]
 		})
 
 		v21:AddSlider("NameYOffsetSlider", {
-			Text = "Vertical Offset",
+			Text = "Vertical offset",
 			Default = espConfig.Player.NameYOffset,
 			Min = 0,
 			Max = 5,
@@ -43387,7 +43383,7 @@ Escape Timer: %*]]
 		v22:SetupDependencies({ { options.EspConfDD, "Server ESP" } })
 
 		v22:AddToggle("SmoothPCLD", {
-			Text = "Smooth Movement",
+			Text = "Smooth movement",
 			Default = true,
 			Callback = function(smoothPCLD)
 				tbl8.SmoothPCLD = smoothPCLD
@@ -43399,10 +43395,10 @@ Escape Timer: %*]]
 			end,
 		})
 
-		v22:AddDivider("Highlight")
+		v22:AddDivider("Glow")
 
 		v22:AddSlider("PCLDFillTrans", {
-			Text = "Fill Transparency",
+			Text = "Fill transparency",
 			Default = espConfig.Server.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -43414,7 +43410,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddSlider("PCLDOutlTrans", {
-			Text = "Outline Transparency",
+			Text = "Outline transparency",
 			Default = espConfig.Server.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -43426,7 +43422,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddSlider("PCLDOutlThick", {
-			Text = "Outline Thickness",
+			Text = "Outline thickness",
 			Default = espConfig.Server.OutlineThickness,
 			Min = 0,
 			Max = 1,
@@ -43439,10 +43435,10 @@ Escape Timer: %*]]
 
 		tbl12.AddRainbowToggle(v22, "PCLDFillRainbow", "Rainbow Fill", "PCLDFill")
 		tbl12.AddRainbowToggle(v22, "PCLDOutlineRainbow", "Rainbow Outline", "PCLDOutline")
-		v22:AddDivider("Owner Name")
+		v22:AddDivider("Owner label")
 
 		v22:AddToggle("PCLDNameEnabled", {
-			Text = "Enabled",
+			Text = "On",
 			Default = espConfig.Server.NameEnabled,
 			Callback = function(arg)
 				fn21("Server", "NameEnabled", arg)
@@ -43470,7 +43466,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddToggle("BoldTogglePCLDFF", {
-			Text = "Bold?",
+			Text = "Bold",
 			Default = false,
 			Callback = function(arg)
 				local value
@@ -43498,7 +43494,7 @@ Escape Timer: %*]]
 		tbl12.AddRainbowToggle(v22, "PCLDNameOutlineRainbow", "Rainbow Outline", "PCLDNameOutline")
 
 		v22:AddSlider("PCLDNameOutlTrans", {
-			Text = "Name Outline Transparency",
+			Text = "Name outline transparency",
 			Default = espConfig.Server.NameOutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -43510,7 +43506,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddSlider("PCLDOwnerDistance", {
-			Text = "Show When Away",
+			Text = "Show when away",
 			Default = espConfig.Server.NameDistance,
 			Min = 5,
 			Max = 100,
@@ -43522,7 +43518,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddSlider("PCLDNameSize", {
-			Text = "Name Size",
+			Text = "Name size",
 			Default = espConfig.Server.NameSize,
 			Min = 6,
 			Max = 30,
@@ -43534,7 +43530,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddSlider("PCLDNameYOffset", {
-			Text = "Name Offset",
+			Text = "Name offset",
 			Default = espConfig.Server.NameYOffset,
 			Min = 0,
 			Max = 8,
@@ -43549,7 +43545,7 @@ Escape Timer: %*]]
 		v23:SetupDependencies({ { options.EspConfDD, "Sticky ESP" } })
 
 		v23:AddSlider("StickyFillTrans", {
-			Text = "Fill Transparency",
+			Text = "Fill transparency",
 			Default = espConfig.Sticky.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -43561,7 +43557,7 @@ Escape Timer: %*]]
 		})
 
 		v23:AddSlider("StickyOutlTrans", {
-			Text = "Outline Transparency",
+			Text = "Outline transparency",
 			Default = espConfig.Sticky.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -43573,7 +43569,7 @@ Escape Timer: %*]]
 		})
 
 		v23:AddSlider("StickyOutlThick", {
-			Text = "Outline Thickness",
+			Text = "Outline thickness",
 			Default = espConfig.Sticky.OutlineThickness,
 			Min = 1,
 			Max = 10,
@@ -43588,10 +43584,10 @@ Escape Timer: %*]]
 		tbl12.AddRainbowToggle(v23, "StickyOutlineRainbow", "Rainbow Outline", "StickyOutline")
 		local v24 = Config:AddDependencyBox()
 		v24:SetupDependencies({ { options.EspConfDD, "Blackhole ESP" } })
-		v24:AddDivider("Highlight")
+		v24:AddDivider("Glow")
 
 		v24:AddSlider("BlackholeFillTrans", {
-			Text = "Fill Transparency",
+			Text = "Fill transparency",
 			Default = espConfig.Blackhole.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -43603,7 +43599,7 @@ Escape Timer: %*]]
 		})
 
 		v24:AddSlider("BlackholeOutlTrans", {
-			Text = "Outline Transparency",
+			Text = "Outline transparency",
 			Default = espConfig.Blackhole.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -43616,7 +43612,7 @@ Escape Timer: %*]]
 
 		tbl12.AddRainbowToggle(v24, "BlackholeFillRainbow", "Rainbow Fill", "BlackholeFill")
 		tbl12.AddRainbowToggle(v24, "BlackholeOutlineRainbow", "Rainbow Outline", "BlackholeOutline")
-		v24:AddDivider("Text")
+		v24:AddDivider("Lettering")
 
 		v24:AddDropdown("FFBHESP", {
 			Values = tbl7.ESPFonts,
@@ -43639,7 +43635,7 @@ Escape Timer: %*]]
 		})
 
 		v24:AddToggle("BoldToggleFF2", {
-			Text = "Bold?",
+			Text = "Bold",
 			Default = false,
 			Callback = function(arg)
 				local value
@@ -43665,10 +43661,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Camera = tbl15.World:AddLeftGroupbox("Camera controls", "focus")
+		local Camera = tbl15.World:AddLeftGroupbox("View", "eye")
 
 		Camera:AddToggle("DisableBlurT", {
-			Text = "Disable Ragdoll Blur",
+			Text = "No ragdoll blur",
 			Default = false,
 			Callback = function(arg)
 				local blur = currentCamera.Blur
@@ -43682,7 +43678,7 @@ Escape Timer: %*]]
 		Camera:AddDivider()
 
 		Camera:AddToggle("ThirdpersonT", {
-			Text = "Third Person",
+			Text = "Third person",
 			Default = false,
 			Callback = function(arg)
 				if arg then
@@ -43695,17 +43691,17 @@ Escape Timer: %*]]
 				end
 			end,
 		}):AddKeyPicker("ThirdPersonK", {
-			Text = "Third Person",
+			Text = "Third person",
 			Default = "Three",
 			Mode = "Toggle",
 			NoUI = false,
 			SyncToggleState = true,
 		})
 
-		Camera:AddToggle("CameraNoclip", { Text = "Camera Noclip", Default = false, Callback = tbl12.SetCameraNoclip })
+		Camera:AddToggle("CameraNoclip", { Text = "View phase", Default = false, Callback = tbl12.SetCameraNoclip })
 
 		Camera:AddSlider("FOVsl", {
-			Text = "FOV",
+			Text = "View angle",
 			Default = 70,
 			Min = 30,
 			Max = 120,
@@ -43741,7 +43737,7 @@ Escape Timer: %*]]
 		end
 
 		Camera:AddToggle("RealisticFirstPersonT", {
-			Text = "Realistic First Person",
+			Text = "First person",
 			Default = false,
 			Callback = function(arg)
 				tbl12.SetRuntimeConnection("RealisticFirstPerson", RunService.RenderStepped, arg, fn22)
@@ -43755,7 +43751,7 @@ Escape Timer: %*]]
 		})
 
 		Camera:AddSlider("RFPTransparency", {
-			Text = "Limb Transparency",
+			Text = "Limb transparency",
 			Default = 0.3,
 			Min = 0,
 			Max = 1,
@@ -43769,7 +43765,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Graphics = tbl15.World:AddRightGroupbox("Scene rendering", "sun")
+		local Graphics = tbl15.World:AddRightGroupbox("Render", "contrast")
 		local n36 = 0
 		local n37 = 0.004
 		local n38 = 128
@@ -43995,7 +43991,7 @@ Escape Timer: %*]]
 		Graphics:AddDivider("Water")
 
 		Graphics:AddToggle("CustomWaterT", {
-			Text = "Realistic Water",
+			Text = "Realistic water",
 			Default = false,
 			Callback = function(arg)
 				fn24(arg)
@@ -44003,7 +43999,7 @@ Escape Timer: %*]]
 				fn25(arg and tbl8.NonSwimmableWater, v22)
 			end,
 		}):AddColorPicker("CustomWaterP", {
-			Text = "Water Color",
+			Text = "Water colour",
 			Default = tbl7.WaterSettings.WaterColor,
 			Callback = function(waterColor)
 				terrain.WaterColor = waterColor
@@ -44014,8 +44010,8 @@ Escape Timer: %*]]
 		v20:SetupDependencies({ { toggles.CustomWaterT, true } })
 
 		v20:AddToggle("NonSwimmableWater", {
-			Text = "Non-Swimmable Water",
-			Tooltip = "Makes your character fall through Terrain water instead of swimming",
+			Text = "Water not swimmable",
+			Tooltip = "you sink through terrain water instead of swimming",
 			Callback = function(nonSwimmableWater)
 				tbl8.NonSwimmableWater = nonSwimmableWater
 				local v21, v22, v23 = tbl12.Char()
@@ -44024,7 +44020,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("WaterWaveSize", {
-			Text = "Wave Size",
+			Text = "Wave size",
 			Default = math.round(tbl7.WaterSettings.WaterWaveSize * 100) / 100,
 			Min = 0,
 			Max = 1,
@@ -44036,7 +44032,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("WaterWaveSpeed", {
-			Text = "Wave Speed",
+			Text = "Wave speed",
 			Default = math.round(tbl7.WaterSettings.WaterWaveSpeed * 10) / 10,
 			Min = 0,
 			Max = 100,
@@ -44214,7 +44210,7 @@ Escape Timer: %*]]
 		})
 
 		v21:AddSlider("ShaderBloomIntensity", {
-			Text = "Bloom Intensity",
+			Text = "Bloom intensity",
 			Default = tbl17.Settings.BloomIntensity,
 			Min = 0,
 			Max = 3,
@@ -44247,7 +44243,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Graphics:AddDivider("Particles")
+		Graphics:AddDivider("Dust")
 		local particleSettings = tbl7.ParticleSettings
 
 		local function fn27(arg, arg2)
@@ -44258,7 +44254,7 @@ Escape Timer: %*]]
 			end
 		end
 
-		Graphics:AddToggle("ParticlesT", { Text = "Particles", Default = false, Callback = tbl12.SetParticlesEnabled }):AddColorPicker("ParticlesCo", {
+		Graphics:AddToggle("ParticlesT", { Text = "Dust", Default = false, Callback = tbl12.SetParticlesEnabled }):AddColorPicker("ParticlesCo", {
 			Default = particleSettings.Color,
 			Title = "Color",
 			Callback = function(arg)
@@ -44292,7 +44288,7 @@ Escape Timer: %*]]
 		v23:SetupDependencies({ { options.ParticlesDropdown, "Custom" } })
 
 		v23:AddInput("customParticleBoxInput", {
-			Text = "Custom Image ID/Link",
+			Text = "Custom image id/link",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				tbl12.ResolveAssetInput(arg, "ParticleTexture", "image", function(customParticle)
@@ -44306,7 +44302,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddSlider("PDensity", {
-			Text = "Density (Count)",
+			Text = "Density",
 			Default = particleSettings.Count,
 			Min = 100,
 			Max = 5000,
@@ -44329,7 +44325,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddSlider("PMaxSp", {
-			Text = "Max Speed",
+			Text = "Top pace",
 			Default = particleSettings.SpeedMax,
 			Min = 0,
 			Max = 10,
@@ -44351,11 +44347,11 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Graphics:AddDivider("Boost FPS")
+		Graphics:AddDivider("Frame headroom")
 		Graphics:AddToggle("BoostFPS", { Text = "Boost FPS", Default = false, Callback = tbl12.SetBoostFPS })
 
 		Graphics:AddDropdown("BoostFPSOptions", {
-			Text = "Disable",
+			Text = "Off",
 			Values = { "Materials", "Textures", "Reflections", "Shadows" },
 			Default = { "Materials", "Textures", "Reflections", "Shadows" },
 			Multi = true,
@@ -44365,10 +44361,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Character = tbl15.Visual:AddRightGroupbox("Character visuals", "scan")
+		local Character = tbl15.Visual:AddRightGroupbox("Silhouette", "sprout")
 
 		Character:AddToggle("ForcefieldChar", {
-			Text = "Highlight Your Character",
+			Text = "Glow your frame",
 			Default = false,
 			Callback = tbl12.SetCharacterHighlight,
 		}):AddColorPicker("ForcefieldColor", {
@@ -44394,9 +44390,9 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Character:AddDivider("China Hat")
+		Character:AddDivider("Wide hat")
 
-		Character:AddToggle("ChinaHat", { Text = "China Hat", Default = false, Callback = tbl12.SetChinaHat }):AddColorPicker("ChinaHatColor", {
+		Character:AddToggle("ChinaHat", { Text = "Wide hat", Default = false, Callback = tbl12.SetChinaHat }):AddColorPicker("ChinaHatColor", {
 			Default = tbl9.ChinaHatColor,
 			Title = "Hat Color",
 			Callback = function(chinaHatColor)
@@ -44422,14 +44418,14 @@ Escape Timer: %*]]
 			Multi = false,
 			Default = 1,
 			Searchable = true,
-			Text = "Line Texture",
+			Text = "Thread texture",
 			Callback = function(customLine)
 				tbl9.CustomLine = customLine
 			end,
 		})
 
 		v21:AddToggle("EnableCL", {
-			Text = "Toggle Custom Line",
+			Text = "Custom thread",
 			Default = false,
 			Callback = function(customLine)
 				tbl8.CustomLine = customLine
@@ -44439,9 +44435,9 @@ Escape Timer: %*]]
 		v21:AddDivider()
 
 		v21:AddToggle("GObjectInfo", {
-			Text = "Grabbed Object Information",
+			Text = "Held prop info",
 			Default = false,
-			Tooltip = "Shows you info about the object you're currently grabbing, what should I Add in this?",
+			Tooltip = "reports what you are holding right now",
 			Callback = function(goi)
 				tbl8.GOI = goi
 			end,
@@ -44459,7 +44455,7 @@ Escape Timer: %*]]
 		})
 
 		v22:AddInput("CustomCrosshairImage", {
-			Text = "Image Link/ID",
+			Text = "Image link/id",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				tbl12.ResolveAssetInput(arg, "CrosshairImage", "image", function(customCrosshairImage)
@@ -44532,10 +44528,10 @@ Escape Timer: %*]]
 			end
 		end
 
-		v23:AddDivider("Blackhole Sound")
+		v23:AddDivider("Void sound")
 
 		v23:AddInput("BlackholeSoundLink", {
-			Text = "Sound ID/MP3 Link",
+			Text = "Sound id/link",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				tbl12.ResolveAssetInput(arg, "BlackholeSound", "sound", function(customBlackholeSound)
@@ -44545,17 +44541,17 @@ Escape Timer: %*]]
 		})
 
 		v23:AddToggle("EnableCBHS", {
-			Text = "Toggle Custom Sound",
+			Text = "Custom noise on",
 			Default = false,
 			Callback = function(customBlackholeSound)
 				tbl8.CustomBlackholeSound = customBlackholeSound
 			end,
 		})
 
-		v23:AddDivider("Blackhole Image")
+		v23:AddDivider("Void image")
 
 		v23:AddInput("BlackholeLink", {
-			Text = "Image Link/ID",
+			Text = "Image link/id",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				tbl12.ResolveAssetInput(arg, "BlackholeImage", "image", function(customBlackhole)
@@ -44566,7 +44562,7 @@ Escape Timer: %*]]
 		})
 
 		v23:AddToggle("EnableCBH", {
-			Text = "Toggle Custom Image",
+			Text = "Custom image on",
 			Default = false,
 			Callback = function(customBlackHole)
 				tbl8.CustomBlackHole = customBlackHole
@@ -44574,7 +44570,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		v23:AddDivider("Misc")
+		v23:AddDivider("Odds and ends")
 
 		v23:AddLabel("Blackhole Color"):AddColorPicker("BHColorPicker", {
 			Default = Color3.new(1, 1, 1),
@@ -44608,9 +44604,9 @@ Escape Timer: %*]]
 		})
 
 		v23:AddToggle("EnableBHStaying", {
-			Text = "Toggle Blackhole Staying",
+			Text = "Keep void",
 			Default = false,
-			Tooltip = "Makes blackholes not disappear after spinning, until you turn this off.",
+			Tooltip = "voids keep spinning after the throw until you switch this off",
 			Callback = function(blackholeStaying)
 				tbl8.BlackholeStaying = blackholeStaying
 			end,
@@ -44771,7 +44767,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Sky = tbl15.World:AddLeftGroupbox("Sky & atmosphere", "cloud-sun")
+		local Sky = tbl15.World:AddLeftGroupbox("Sky", "sun-medium")
 		local sky = Lighting:FindFirstChildOfClass("Sky")
 		local flag12 = not sky
 		local tbl16 = { Created = flag12, ClockTime = Lighting.ClockTime }
@@ -44830,7 +44826,7 @@ Escape Timer: %*]]
 		Sky:AddDivider("Skybox")
 
 		Sky:AddToggle("CustomSkyboxT", {
-			Text = "Custom Skybox",
+			Text = "Custom skybox",
 			Default = false,
 			Callback = function(arg)
 				if arg and tbl9.SkyboxImage then
@@ -44842,7 +44838,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddInput("SkyboxLink", {
-			Text = "Skybox Link/Image ID",
+			Text = "Skybox link/id",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				tbl12.ResolveAssetInput(arg, "SkyboxImage", "image", function(skyboxImage)
@@ -44858,7 +44854,7 @@ Escape Timer: %*]]
 		Sky:AddDivider("Sun")
 
 		Sky:AddSlider("TimeOfDay", {
-			Text = "Time Of Day",
+			Text = "Time of day",
 			Default = Lighting.ClockTime,
 			Min = 0,
 			Max = 23,
@@ -44869,7 +44865,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddSlider("SunSize", {
-			Text = "Sun Size",
+			Text = "Sun size",
 			Default = sky.SunAngularSize,
 			Min = 0,
 			Max = 60,
@@ -44879,7 +44875,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Sky:AddDivider("Clouds")
+		Sky:AddDivider("Cloud cover")
 		local clouds = terrain:FindFirstChildOfClass("Clouds")
 		tbl16.CloudsCreated = not clouds
 		clouds = clouds or Instance.new("Clouds")
@@ -44899,7 +44895,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddSlider("CloudsDensity", {
-			Text = "Clouds Density",
+			Text = "Cloud density",
 			Default = math.round(tbl16.CloudDensity * 1000) / 1000,
 			Min = 0,
 			Max = 1,
@@ -44910,7 +44906,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddSlider("CloudsCover", {
-			Text = "Clouds Cover",
+			Text = "Cloud cover",
 			Default = math.round(tbl16.CloudCover * 1000) / 1000,
 			Min = 0,
 			Max = 1,
@@ -44921,7 +44917,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddToggle("CloudsEnabled", {
-			Text = "Enable Clouds",
+			Text = "Clouds",
 			Default = clouds.Enabled,
 			Callback = function(enabled)
 				clouds.Enabled = enabled
@@ -44959,7 +44955,7 @@ Escape Timer: %*]]
 	do
 		local selectedPlayersAC = tbl7.SelectedPlayersAC
 
-		tbl12.CreatePlayerDropdown(tbl15.AutoClicker:AddRightGroupbox("Automation targets", "user-round-search"), "AutoClicker", selectedPlayersAC, true, true, function()
+		tbl12.CreatePlayerDropdown(tbl15.AutoClicker:AddRightGroupbox("Loop roster", "timer"), "AutoClicker", selectedPlayersAC, true, true, function()
 			if tbl12.SyncACPoseTargets then
 				tbl12.SyncACPoseTargets()
 			end
@@ -44967,10 +44963,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = tbl15.AutoClicker:AddLeftGroupbox("Automation setup", "workflow")
+		local Config = tbl15.AutoClicker:AddLeftGroupbox("Loop setup", "keyboard")
 
 		Config:AddToggle("AutoClicker", {
-			Text = "Toggle",
+			Text = "Switch",
 			Default = false,
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AutoClicker", arg)
@@ -44978,9 +44974,9 @@ Escape Timer: %*]]
 		})
 
 		Config:AddToggle("IndependentACPoses", {
-			Text = "Independent Target Poses",
+			Text = "Independent poses",
 			Default = false,
-			Tooltip = "Keeps separate position and limb settings for every selected target",
+			Tooltip = "each target keeps its own placement and limb choices",
 			Callback = function(arg)
 				if arg then
 					local selectedACPoseTarget = tbl9.SelectedACPoseTarget
@@ -45009,7 +45005,7 @@ Escape Timer: %*]]
 			Multi = false,
 			Searchable = true,
 			AllowNull = true,
-			Text = "Edit Target Pose",
+			Text = "Edit pose",
 			FormatListValue = tbl12.FormatPlayer,
 			FormatDisplayValue = tbl12.FormatPlayer,
 			Callback = function(arg)
@@ -45085,9 +45081,9 @@ Escape Timer: %*]]
 		end
 
 		Config:AddToggle("CustomACPoseCenter", {
-			Text = "Custom Pose Center",
+			Text = "Pose centre",
 			Default = false,
-			Tooltip = "Centers every target pose around the selected player instead of you",
+			Tooltip = "poses centre on the target instead of on you",
 			Callback = function(customACPoseCenter)
 				tbl8.CustomACPoseCenter = customACPoseCenter
 			end,
@@ -45100,7 +45096,7 @@ Escape Timer: %*]]
 			tbl9.SelectedACPoseCenter = selectedACPoseCenter
 		end, "Pose Center")
 
-		Config:AddDivider("Position")
+		Config:AddDivider("Placement")
 
 		Config:AddSlider("ACCSecXO", {
 			Text = "X Offset",
@@ -45142,7 +45138,7 @@ Escape Timer: %*]]
 		})
 
 		Config:AddSlider("ACCharacterTransparency", {
-			Text = "Targets Transparency",
+			Text = "Target transparency",
 			Default = 0,
 			Min = 0,
 			Max = 1,
@@ -45164,7 +45160,7 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Select limb",
+			Text = "Limb",
 		})
 
 		Rotation:AddDropdown("ACLimbR", {
@@ -45172,7 +45168,7 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Select limb",
+			Text = "Limb",
 		})
 
 		for _, v21 in { "Head", "Torso", "Right Leg", "Right Arm", "Left Leg", "Left Arm" }, nil, nil do
@@ -45265,7 +45261,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Presets = tbl15.AutoClicker:AddLeftGroupbox("Saved figures", "bookmark")
+		local Presets = tbl15.AutoClicker:AddLeftGroupbox("Figures", "bird")
 		local tbl16 = {}
 
 		for k in tbl7.AutoClickerPoses, nil, nil do
@@ -45366,14 +45362,14 @@ Escape Timer: %*]]
 			Default = 2,
 			Multi = false,
 			Searchable = true,
-			Text = "Choose Preset",
+			Text = "Preset",
 			Callback = function(selectedACPose)
 				tbl9.SelectedACPose = selectedACPose
 			end,
 		})
 
 		Presets:AddButton({
-			Text = "Load Preset",
+			Text = "Load preset",
 			Func = function()
 				local v21 = tbl7.AutoClickerPoses[tbl9.SelectedACPose]
 				if not v21 then
@@ -45386,10 +45382,10 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Presets:AddDivider("Custom")
+		Presets:AddDivider("Own pick")
 
 		Presets:AddInput("ACCustomPresetName", {
-			Text = "Preset Name",
+			Text = "Preset name",
 			Placeholder = "Type a custom preset name",
 			Default = "",
 			Callback = function(arg)
@@ -45403,7 +45399,7 @@ Escape Timer: %*]]
 			Multi = false,
 			Searchable = true,
 			AllowNull = true,
-			Text = "Custom Preset",
+			Text = "Custom preset",
 			Callback = function(selectedCustomACPose)
 				tbl9.SelectedCustomACPose = selectedCustomACPose
 			end,
@@ -45418,9 +45414,9 @@ Escape Timer: %*]]
 		end
 
 		Presets:AddButton({
-			Text = "Save Current Preset",
+			Text = "Save preset",
 			Disabled = flag12,
-			DisabledTooltip = "Your exploit is missing readfile/writefile support.",
+			DisabledTooltip = "no file access here, so echoes cannot be stored",
 			Func = function()
 				local str6 = tostring(tbl9.CustomACPresetName or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[%c<>:\"/\\|%?%*]", "")
 				if str6 == "" then
@@ -45508,9 +45504,9 @@ Escape Timer: %*]]
 		})
 
 		Presets:AddButton({
-			Text = "Load Custom Preset",
+			Text = "Load custom preset",
 			Disabled = flag12,
-			DisabledTooltip = "Your exploit is missing readfile/writefile support.",
+			DisabledTooltip = "no file access here, so echoes cannot be stored",
 			Func = function()
 				if not tbl9.SelectedCustomACPose then
 					fn18("Select a custom preset first.")
@@ -45532,9 +45528,9 @@ Escape Timer: %*]]
 		})
 
 		Presets:AddButton({
-			Text = "Delete Custom Preset",
+			Text = "Delete preset",
 			Disabled = flag12,
-			DisabledTooltip = "Your exploit is missing readfile/writefile support.",
+			DisabledTooltip = "no file access here, so echoes cannot be stored",
 			DoubleClick = true,
 			Risky = true,
 			Func = function()
@@ -45659,10 +45655,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local LocalPlayer = tbl15.Keybinds:AddLeftGroupbox("Character shortcuts", "fingerprint-pattern")
+		local LocalPlayer = tbl15.Keybinds:AddLeftGroupbox("Core keys", "gamepad")
 
 		LocalPlayer:AddToggle("SmoothClickTP", {
-			Text = "Smooth Click TP",
+			Text = "Smooth click fold",
 			Default = true,
 			Callback = function(smoothClickTP)
 				tbl8.SmoothClickTP = smoothClickTP
@@ -45801,7 +45797,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Players2 = tbl15.Keybinds:AddRightGroupbox("Player shortcuts", "scan-face")
+		local Players2 = tbl15.Keybinds:AddRightGroupbox("Mark keys", "touchpad")
 
 		tbl12.AddKeybind(Players2, "rmgucciplr", "Remove Gucci Plr", nil, "Press", function()
 			local v20 = tbl12.GetTarget()
@@ -45889,7 +45885,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Objects = tbl15.Keybinds:AddLeftGroupbox("Object shortcuts", "blocks")
+		local Objects = tbl15.Keybinds:AddLeftGroupbox("Prop keys", "satellite")
 
 		tbl12.AddKeybind(Objects, "SpawnPallet", "Spawn Pallet", nil, "Press", function()
 			tbl11.SpawnToy:InvokeServer("PalletLightBrown", currentCamera.CFrame, workspace.RotateOrientPart.Rotation)
@@ -46013,16 +46009,16 @@ Escape Timer: %*]]
 	end
 
 	do
-		local v20 = tbl15.Keybinds:AddRightGroupbox("Touch shortcuts", "hand")
-		local MobileKeybindsList = v20:AddDropdown("MobileKeybindsList", { Values = tbl7.KeybindNames, Default = 1, Multi = false, Text = "Select Keybind to Map" })
+		local v20 = tbl15.Keybinds:AddRightGroupbox("Touch keys", "between-horizontal-end")
+		local MobileKeybindsList = v20:AddDropdown("MobileKeybindsList", { Values = tbl7.KeybindNames, Default = 1, Multi = false, Text = "Pick a key to bind" })
 
 		v20:AddButton({
-			Text = "Create Button",
+			Text = "Add cue",
 			Func = function()
 				tbl12.AddMobileButton(MobileKeybindsList.Value)
 			end,
 		}):AddButton({
-			Text = "Remove Button",
+			Text = "Remove cue",
 			Func = function()
 				tbl12.RemoveMobileButton(MobileKeybindsList.Value)
 			end,
@@ -46035,9 +46031,9 @@ Escape Timer: %*]]
 		local tbl16 = { Enabled = false }
 
 		Gamepasses2:AddToggle("FartherReach", {
-			Text = "Further Reach Line",
+			Text = "Long thread",
 			Default = false,
-			Tooltip = "Increases your reach",
+			Tooltip = "longer reach",
 			Callback = function(arg)
 				local flag12 = arg and not flag11
 				if tbl16.Enabled == flag12 then
@@ -46170,9 +46166,9 @@ Escape Timer: %*]]
 		})
 
 		Gamepasses2:AddToggle("GradientLineT", {
-			Text = "Gradient Line",
+			Text = "Gradient thread",
 			Default = false,
-			Tooltip = "Changes the color of your line to the selected gradient in Config",
+			Tooltip = "paints your thread with the gradient saved in the echo",
 			Callback = function(gradientLine)
 				tbl8.GradientLine = gradientLine
 
@@ -46224,9 +46220,9 @@ Escape Timer: %*]]
 		})
 
 		Gamepasses2:AddToggle("FasterEscapeT", {
-			Text = "Faster Escape",
+			Text = "Quicker escape",
 			Default = false,
-			Tooltip = "Allows you to escape in 3 seconds instead of 12",
+			Tooltip = "escape in 3s instead of 12",
 			Callback = function(fasterEscape)
 				tbl8.FasterEscape = fasterEscape
 			end,
@@ -46235,7 +46231,7 @@ Escape Timer: %*]]
 		local Config = Gamepasses:AddTab("Config", "sliders-horizontal")
 
 		Config:AddSlider("FastEscapeSlider", {
-			Text = "Faster Escape",
+			Text = "Quicker escape",
 			Default = 3,
 			Min = 0,
 			Max = 12,
@@ -46322,7 +46318,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local v20 = tbl15.Effects:AddLeftGroupbox("Sound tools", "audio-waveform")
+		local v20 = tbl15.Effects:AddLeftGroupbox("Noise", "audio-lines")
 
 		v20:AddDropdown("SoundsToSpam", {
 			Values = {
@@ -46484,7 +46480,7 @@ Escape Timer: %*]]
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Sounds to spam",
+			Text = "Noises to flood",
 			Callback = function(sounds)
 				tbl7.Sounds = sounds
 			end,
@@ -46505,7 +46501,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddToggle("SoundSpamT", {
-			Text = "Sound Spam",
+			Text = "Noise flood",
 			Default = false,
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("SoundSpam", arg)
@@ -46514,21 +46510,21 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auto = tbl15.AutoClicker:AddLeftGroupbox("Automatic utilities", "repeat")
+		local Auto = tbl15.AutoClicker:AddLeftGroupbox("Watches", "concierge-bell")
 
 		Auto:AddToggle("autohouse", {
-			Text = "Auto-House Teleport",
+			Text = "Home fold",
 			Default = false,
-			Tooltip = "Teleports you to the house you own at a small amount of time left",
+			Tooltip = "folds you home when the clock is nearly up",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AutoHouse", arg)
 			end,
 		})
 
 		Auto:AddToggle("AutoSlotsT", {
-			Text = "Auto-Slots",
+			Text = "Auto slots",
 			Default = false,
-			Tooltip = "Makes you claim the casino automatically",
+			Tooltip = "claims the casino for you",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("AutoSlot", arg)
 			end,
@@ -46536,12 +46532,12 @@ Escape Timer: %*]]
 	end
 
 	do
-		local v20 = tbl15.Aim:AddRightGroupbox("Camera assistance", "focus")
+		local v20 = tbl15.Aim:AddRightGroupbox("Assist", "picture-in-picture")
 
 		v20:AddToggle("AimbotToggle", {
-			Text = "Toggle",
+			Text = "Switch",
 			Default = false,
-			Tooltip = "Aims for you smoothly",
+			Tooltip = "eases the cursor onto the target",
 			Callback = function(aimbotEnabled)
 				tbl7.AimSettings.AimbotEnabled = aimbotEnabled
 				tbl12.UpdateAimConnection()
@@ -46550,7 +46546,7 @@ Escape Timer: %*]]
 
 		if not lib.IsMobile then
 			toggles.AimbotToggle:AddKeyPicker("AimbotKeybind", {
-				Text = "Aim Key",
+				Text = "Lock key",
 				Default = "X",
 				Mode = "Hold",
 				NoUI = false,
@@ -46560,11 +46556,11 @@ Escape Timer: %*]]
 			})
 		end
 
-		v20:AddDivider("Configuration")
+		v20:AddDivider("Setup")
 
 		v20:AddDropdown("TargetPartDD", {
 			Values = { "Torso", "Head", "Left Arm", "Right Arm", "Right Leg", "Left Leg" },
-			Text = "Target Part",
+			Text = "Hit part",
 			Default = "Head",
 			Callback = function(targetPart)
 				tbl7.AimSettings.TargetPart = targetPart
@@ -46572,9 +46568,9 @@ Escape Timer: %*]]
 		})
 
 		v20:AddToggle("AlwaysOnToggleAB", {
-			Text = "Always On",
+			Text = "Constant",
 			Default = lib.IsMobile,
-			Tooltip = "Aimbot is always on instead of being on-bind",
+			Tooltip = "the lock stays open, no key held",
 			Callback = function(arg)
 				tbl7.AimSettings.AlwaysOn = lib.IsMobile or arg
 			end,
@@ -46585,9 +46581,9 @@ Escape Timer: %*]]
 		end
 
 		v20:AddToggle("FovCircle", {
-			Text = "FOV Circle",
+			Text = "Ring",
 			Default = false,
-			Tooltip = "Enables a circle of where the aim will be working",
+			Tooltip = "draws the ring the lock works inside",
 			Callback = function(fovEnabled)
 				tbl7.AimSettings.FOVEnabled = fovEnabled
 				tbl12.UpdateAimConnection()
@@ -46626,7 +46622,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("FOVSize", {
-			Text = "FOV Radius",
+			Text = "Ring radius",
 			Default = 150,
 			Min = 10,
 			Max = 1000,
@@ -46639,12 +46635,12 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Triggerbot = tbl15.Aim:AddLeftGroupbox("Trigger controls", "mouse-pointer")
+		local Triggerbot = tbl15.Aim:AddLeftGroupbox("Pull", "lasso")
 
 		Triggerbot:AddToggle("TriggerToggle", {
-			Text = "Toggle",
+			Text = "Switch",
 			Default = false,
-			Tooltip = "Clicks when you are aiming at a target",
+			Tooltip = "pulls the trigger on its own",
 			Callback = function(triggerbotEnabled)
 				local aimSettings = tbl7.AimSettings
 
@@ -46659,7 +46655,7 @@ Escape Timer: %*]]
 
 		if not lib.IsMobile then
 			toggles.TriggerToggle:AddKeyPicker("TriggerKeybind", {
-				Text = "Triggerbot",
+				Text = "Auto pull",
 				Default = nil,
 				Mode = "Toggle",
 				NoUI = false,
@@ -46667,7 +46663,7 @@ Escape Timer: %*]]
 			})
 		end
 
-		Triggerbot:AddDivider("Configuration")
+		Triggerbot:AddDivider("Setup")
 
 		Triggerbot:AddSlider("TriggerDelay", {
 			Text = "Delay",
@@ -46709,7 +46705,7 @@ Escape Timer: %*]]
 		})
 
 		local TriggerTricks = Triggerbot:AddToggle("TriggerTricks", {
-			Text = "Camera Tricks",
+			Text = "View tricks",
 			Default = false,
 			Callback = function(triggerTricks)
 				tbl7.AimSettings.TriggerTricks = triggerTricks
@@ -46730,7 +46726,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("TriggerTrickSpeed", {
-			Text = "Trick Speed",
+			Text = "Trick speed",
 			Default = 1,
 			Min = 0.75,
 			Max = 2,
@@ -46744,15 +46740,15 @@ Escape Timer: %*]]
 	end
 
 	do
-		local v20 = tbl15.Aim:AddLeftGroupbox("Silent aim controls", "scan-line")
+		local v20 = tbl15.Aim:AddLeftGroupbox("Quiet", "fishing-hook")
 
 		v20:AddToggle("SilentAim", {
-			Text = "Silent Aim",
+			Text = "Quiet lock",
 			Default = false,
-			Tooltip = "Uses the game's raycast when supported, with a hitbox fallback",
+			Tooltip = "prefers the game raycast and falls back to the frame",
 			Callback = tbl12.SetSilentAim,
 		}):AddKeyPicker("SAIMKeybind", {
-			Text = "Silent Aim",
+			Text = "Quiet lock",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -46760,7 +46756,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddToggle("SilentAimIgnoreWhitelist", {
-			Text = "Ignore Whitelisted",
+			Text = "Skip guests",
 			Default = true,
 			Callback = function(silentAimIgnoreWhitelist)
 				tbl8.SilentAimIgnoreWhitelist = silentAimIgnoreWhitelist
@@ -46769,7 +46765,7 @@ Escape Timer: %*]]
 		})
 
 		local SilentAimTargetsOnly = v20:AddToggle("SilentAimTargetsOnly", {
-			Text = "Selected Targets Only",
+			Text = "Selected only",
 			Default = false,
 			Callback = function(silentAimTargetsOnly)
 				tbl8.SilentAimTargetsOnly = silentAimTargetsOnly
@@ -46782,7 +46778,7 @@ Escape Timer: %*]]
 		tbl12.CreatePlayerDropdown(v21, "SilentAimTargets", tbl7.SelectedSilentAimPlayers, true, false, tbl12.RefreshSilentAim)
 
 		v20:AddToggle("SilentAimFOV", {
-			Text = "Show FOV Circle",
+			Text = "Show ring",
 			Default = false,
 			Callback = function(silentAimFOV)
 				tbl8.SilentAimFOV = silentAimFOV
@@ -46793,7 +46789,7 @@ Escape Timer: %*]]
 		v20:AddLabel("SilentAimMethod", { Text = "Method: Hitbox (Compatibility)", DoesWrap = true })
 
 		v20:AddSlider("SilentAimRadius", {
-			Text = "Aim Radius",
+			Text = "Lock radius",
 			Default = tbl9.SAIMRadius,
 			Min = 10,
 			Max = 400,
@@ -46807,7 +46803,7 @@ Escape Timer: %*]]
 		})
 
 		v20:AddSlider("SilentAimSize", {
-			Text = "Hitbox Size",
+			Text = "Frame size",
 			Default = 10,
 			Min = 1,
 			Max = 30,
@@ -46827,11 +46823,11 @@ Escape Timer: %*]]
 	tbl12.SetSilentAim(tbl8.SilentAim)
 
 	do
-		local Plots = tbl15.Travel:AddRightGroupbox("Plot destinations", "map")
+		local Plots = tbl15.Travel:AddRightGroupbox("Plots", "house-plus")
 
 		Plots:AddDropdown("SelectedPlotDropdown", {
 			Values = { "Green House", "Yellow House", "Purple House", "Blue House", "Chinese House" },
-			Text = "Select Plot",
+			Text = "Pick plot",
 			Default = nil,
 			AllowNull = true,
 			Callback = function(arg)
@@ -46846,9 +46842,9 @@ Escape Timer: %*]]
 		})
 
 		Plots:AddToggle("AutoClaimPlot", {
-			Text = "Auto-Claim Plot",
+			Text = "Claim plot",
 			Default = false,
-			Tooltip = "Automatically claims the plot you select if possible",
+			Tooltip = "claims the chosen plot on arrival",
 			Callback = function(autoClaimPlot)
 				tbl8.AutoClaimPlot = autoClaimPlot
 
@@ -46863,16 +46859,16 @@ Escape Timer: %*]]
 		})
 
 		Plots:AddButton({
-			Text = "Break Plot Area",
-			Tooltip = "Breaks the plot's area, making the game think that the players inside the plot are outside",
+			Text = "Break plot",
+			Tooltip = "breaks the plot so the server reads everyone inside as outside",
 			Callback = function()
 				tbl12.BreakPlot(workspace.Plots:FindFirstChild(tbl9.SelectedPlot))
 			end,
 		})
 
 		Plots:AddButton({
-			Text = "Fix Plot Area",
-			Tooltip = "Fixes the plot area that was broken by using the button above",
+			Text = "Repair plot",
+			Tooltip = "repairs the plot the button above broke",
 			Callback = function()
 				local v20 = tbl7.BrokenPlots[tbl9.SelectedPlot]
 
@@ -46883,16 +46879,16 @@ Escape Timer: %*]]
 		})
 
 		Plots:AddButton({
-			Text = "Fling all toys in plot",
-			Tooltip = "Flings all toys in the selected plot if possible",
+			Text = "Scatter props in plot",
+			Tooltip = "scatters every prop in the chosen plot",
 			Callback = function()
 				tbl12.DestroyPlot(tbl9.SelectedPlot)
 			end,
 		})
 	end
 
-	tbl15.Misc:AddLeftGroupbox("Player inspection", "search-check"):AddButton({
-		Text = "Find Cheaters",
+	tbl15.Misc:AddLeftGroupbox("Inspect", "gem"):AddButton({
+		Text = "Audit players",
 		Func = function()
 			local tbl16 = {}
 
@@ -46992,7 +46988,7 @@ Escape Timer: %*]]
 	})
 
 	do
-		local Whitelist = tbl15.Lists:AddRightGroupbox("Allowed players", "user-check")
+		local Whitelist = tbl15.Lists:AddRightGroupbox("Guests", "door-open")
 		local v20 = tbl12.CreatePlayerDropdown(Whitelist, "Whitelist", tbl7.Whitelisted)
 
 		v20:OnChanged(function()
@@ -47055,12 +47051,12 @@ Escape Timer: %*]]
 			end
 		end
 
-		Whitelist:AddDivider("Settings")
+		Whitelist:AddDivider("Tuning")
 
 		Whitelist:AddToggle("AutoWhitelistFriends", {
-			Text = "Auto Whitelist Friends",
+			Text = "Auto guest friends",
 			Default = false,
-			Tooltip = "Adds your friends to the whitelist",
+			Tooltip = "pull friends into the guest list",
 			Callback = function(autoWhitelistFriends)
 				if tbl8.AutoWhitelistFriends == autoWhitelistFriends then
 					return
@@ -47092,9 +47088,9 @@ Escape Timer: %*]]
 		})
 
 		Whitelist:AddToggle("WhitelistToggle", {
-			Text = "Toggle Whitelist",
+			Text = "Guest list",
 			Default = false,
-			Tooltip = "Prevents server-wide features from affecting people in the list above",
+			Tooltip = "server-wide moves skip the players listed above",
 			Callback = function(whitelistedBypass)
 				tbl8.WhitelistedBypass = whitelistedBypass
 
@@ -47109,14 +47105,14 @@ Escape Timer: %*]]
 	toggles.AutoWhitelistFriends:SetValue(true)
 
 	do
-		local Immunity = tbl15.Lists:AddLeftGroupbox("Protected players", "user-lock")
+		local Immunity = tbl15.Lists:AddLeftGroupbox("Kin", "paw-print")
 		tbl12.CreatePlayerDropdown(Immunity, "Immunity", tbl7.ImmunePlayers)
-		Immunity:AddDivider("Modes")
+		Immunity:AddDivider("Styles")
 
 		Immunity:AddToggle("ImmunityAGToggle", {
-			Text = "Give Anti-Grab",
+			Text = "Give hold guard",
 			Default = false,
-			Tooltip = "Makes sure that selected players will not get grabbed",
+			Tooltip = "the chosen players cannot be held",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("ImmunityAntiGrab", arg)
 				tbl12.WakeRuntimeGate("ImmunityPosition")
@@ -47124,18 +47120,18 @@ Escape Timer: %*]]
 		})
 
 		Immunity:AddToggle("ImmunityAKToggle", {
-			Text = "Give Anti-Kick",
+			Text = "Give kick guard",
 			Default = false,
-			Tooltip = "Makes sure that selected players will not get kicked",
+			Tooltip = "the chosen players cannot be booted",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("ImmunityAntiKick", arg)
 			end,
 		})
 
 		Immunity:AddToggle("ImmunityAEToggle", {
-			Text = "Give Anti-Explosion",
+			Text = "Give burst guard",
 			Default = false,
-			Tooltip = "Restores selected players if an explosion moves them",
+			Tooltip = "puts the chosen players back after a burst",
 			Callback = function(arg)
 				tbl12.SetRuntimeToggle("ImmunityAntiExplosion", arg)
 				tbl12.WakeRuntimeGate("ImmunityPosition")
@@ -47144,23 +47140,23 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Menu = tbl15.Settings:AddRightGroupbox("Menu & input", "command")
-		Menu:AddLabel("Menu Keybind"):AddKeyPicker("menukey", { Text = "Menu Keybind", Mode = "Toggle", Default = "RightShift", NoUI = false })
+		local Menu = tbl15.Settings:AddRightGroupbox("Shell", "brush")
+		Menu:AddLabel("Menu Keybind"):AddKeyPicker("menukey", { Text = "Shell key", Mode = "Toggle", Default = "RightShift", NoUI = false })
 		lib.ToggleKeybind = options.menukey
 
 		Menu:AddToggle("WatermarkT", {
 			Default = true,
-			Text = "Watermark",
+			Text = "Sigil",
 			Callback = function(arg)
 				Watermark:SetVisible(arg)
 			end,
 		})
 
-		Menu:AddDivider("Keybind Menu")
+		Menu:AddDivider("Key overlay")
 
 		Menu:AddToggle("KeybindMenuOpen", {
 			Default = false,
-			Text = "Open Keybind Menu",
+			Text = "Key overlay",
 			Callback = function(visible)
 				lib.KeybindFrame.Visible = visible
 			end,
@@ -47169,7 +47165,7 @@ Escape Timer: %*]]
 		if not lib.IsMobile then
 			Menu:AddToggle("OnlyAssignedKeybinds", {
 				Default = false,
-				Text = "Only Show Assigned",
+				Text = "Assigned only",
 				Callback = function(onlyAssignedKeybinds)
 					tbl8.OnlyAssignedKeybinds = onlyAssignedKeybinds
 					tbl12.UpdateKeybindMenu()
@@ -47177,20 +47173,20 @@ Escape Timer: %*]]
 			})
 		end
 
-		Menu:AddDivider("Mouse")
+		Menu:AddDivider("Cursor")
 
 		Menu:AddToggle("UnlockMouse", {
-			Text = "Unlock Mouse",
+			Text = "Free cursor",
 			Default = false,
 			Callback = function(modal)
 				textButton.Modal = modal
 				UserInputService.MouseIconEnabled = modal
 			end,
-		}):AddKeyPicker("unlockmousekey", { Text = "Unlock Mouse", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+		}):AddKeyPicker("unlockmousekey", { Text = "Free cursor", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 		Menu:AddToggle("MouseLockT", {
 			Default = false,
-			Text = "Mouse-Lock",
+			Text = "Cursor bind",
 			Callback = function(arg)
 				local shiftLockKey = tbl9.ShiftLockKey
 				local playerModule = localPlayer.PlayerScripts:FindFirstChild("PlayerModule")
@@ -47224,7 +47220,7 @@ Escape Timer: %*]]
 				boundKeys.Value = value
 			end,
 		}):AddKeyPicker("MouseLockKey", {
-			Text = "Mouse-Lock Key",
+			Text = "Cursor bind key",
 			Mode = "Toggle",
 			Default = "LeftAlt",
 			NoUI = true,
@@ -47244,21 +47240,21 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Network = tbl15.Invincibility:AddRightGroupbox("Network behavior", "network")
+		local Network = tbl15.Invincibility:AddRightGroupbox("Net layer", "antenna")
 
 		Network:AddToggle("PositionPrediction", {
-			Text = "Position Prediction",
+			Text = "Position predict",
 			Default = false,
-			Tooltip = "Predicts the next server position of the target before teleporting to them and trying to grab them. This can cause issues if target's movement sequence isn't linear",
+			Tooltip = "aims where the target will be rather than where they are; wrong if they move erratically",
 			Callback = function(positionPrediction)
 				tbl8.PositionPrediction = positionPrediction
 			end,
 		})
 
 		Network:AddToggle("DirectGrab", {
-			Text = "Direct Grab CFrame",
+			Text = "Hold at frame",
 			Default = false,
-			Tooltip = "Changes the position of the second argument to use direct part position instead of your head's LookAt CFrame. This can either help or just reduce your grab distance",
+			Tooltip = "holds from the part frame instead of your head aim; can lengthen or shorten reach",
 			Callback = function(directGrab)
 				tbl8.DirectGrab = directGrab
 			end,
@@ -47266,7 +47262,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Typography = tbl15.Settings:AddLeftGroupbox("Font", "type")
+		local Typography = tbl15.Settings:AddLeftGroupbox("Letterforms", "text-wrap")
 		Typography:AddDropdown("ValkyrieFont", {
 			Text = "Font", Values = {"Gotham", "SourceSans", "Roboto"}, Default = "Gotham",
 			Callback = function(value) lib:SetFont(VALKYRIEFontMember(value)) end,
@@ -47274,7 +47270,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Notifications = tbl15.Settings:AddLeftGroupbox("Alerts & sounds", "bell")
+		local Notifications = tbl15.Settings:AddLeftGroupbox("Signals", "messages-square")
 
 		local tbl16 = {
 			Default = 97643101798871,
@@ -47285,16 +47281,16 @@ Escape Timer: %*]]
 		}
 
 		Notifications:AddToggle("NotificationMaster", {
-			Text = "Master Switch",
+			Text = "Master",
 			Default = true,
-			Tooltip = "Enables or disables every hub notification",
+			Tooltip = "every signal this shell prints",
 			Callback = function(enabled)
 				tbl7.NotificationSettings.Enabled = enabled
 			end,
 		})
 
 		Notifications:AddDropdown("NotificationReceivers", {
-			Text = "Event Notifications",
+			Text = "Event signals",
 			Values = { "Kicked Player", "Player Left", "Player Rejoined" },
 			Default = { "Kicked Player", "Player Left", "Player Rejoined" },
 			Multi = true,
@@ -47306,7 +47302,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Notifications:AddDivider("Appearance")
+		Notifications:AddDivider("Backdrop")
 
 		Notifications:AddDropdown("NotifDropdown", {
 			Text = "Presets",
@@ -47322,7 +47318,7 @@ Escape Timer: %*]]
 		})
 
 		Notifications:AddInput("CustomNotificationSound", {
-			Text = "Sound ID/MP3 Link",
+			Text = "Sound id/link",
 			Placeholder = "Roblox sound ID or direct .mp3 link",
 			Default = "97643101798871",
 			ClearTextOnFocus = false,
@@ -47342,7 +47338,7 @@ Escape Timer: %*]]
 		Notifications:AddDropdown("NotificationSide", {
 			Values = { "Left", "Right" },
 			Default = "Right",
-			Text = "Notification Side",
+			Text = "Signal side",
 			Callback = function(arg)
 				lib:SetNotifySide(arg)
 			end,
@@ -47360,13 +47356,13 @@ Escape Timer: %*]]
 		})
 
 		Notifications:AddButton({
-			Text = "Test Notification",
+			Text = "Test signal",
 			Func = function()
 				fn18("This is how your notifications currently look.", "Notification Test", nil, nil, true)
 			end,
 		})
 
-		Notifications:AddDivider("Event Messages")
+		Notifications:AddDivider("Event signals")
 
 		Notifications:AddLabel({
 			Text = [[Variables are replaced automatically:
@@ -47377,7 +47373,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		})
 
 		Notifications:AddInput("KickedPlayerNotification", {
-			Text = "Kicked Player Message",
+			Text = "Boot note",
 			Default = tbl7.NotificationSettings.Templates["Kicked Player"],
 			ClearTextOnFocus = false,
 			AllowEmpty = false,
@@ -47388,7 +47384,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		})
 
 		Notifications:AddInput("LeftPlayerNotification", {
-			Text = "Player Left Message",
+			Text = "Departure note",
 			Default = tbl7.NotificationSettings.Templates["Player Left"],
 			ClearTextOnFocus = false,
 			AllowEmpty = false,
@@ -47399,7 +47395,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		})
 
 		Notifications:AddInput("RejoinedPlayerNotification", {
-			Text = "Player Rejoined Message",
+			Text = "Return note",
 			Default = tbl7.NotificationSettings.Templates["Player Rejoined"],
 			ClearTextOnFocus = false,
 			AllowEmpty = false,
@@ -47618,7 +47614,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 	})
 
 	lib3:SetFolder("Resonance/FTAP")
-	local appearance = v19:AddTab("Appearance", "palette", "Themes, motion and interaction")
+	local appearance = v19:AddTab("Mood", "brush", "how the shell looks and moves")
 	lib.ValkyrieNeon:BuildSettings(appearance)
 	lib3:BuildConfigSection(tbl15.Settings)
 	lib3:LoadAutoloadConfig()
