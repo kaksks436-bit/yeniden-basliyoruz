@@ -1,0 +1,5 @@
+# Yerel doğrulama araçları — node bağımlılıkları ve atık probe dosyaları depoya girmez.
+.tools/node_modules/
+.tools/probe*.mjs
+__pycache__/
+*.pyc

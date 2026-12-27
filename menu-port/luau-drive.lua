@@ -1,0 +1,327 @@
+-- Luau-side driver: executes the generated VALKYRIE module inside the real Luau
+-- VM (luau-web) against mock.luau. Mirrors the shape of the Main module's calls.
+-- MODULE_SOURCE is injected by the runner.
+
+local failures = 0
+local passed = 0
+
+local function step(name, fn)
+	local ok, err = pcall(fn)
+	if ok then
+		passed = passed + 1
+		print("ok    " .. name)
+	else
+		failures = failures + 1
+		print("FAIL  " .. name .. " :: " .. tostring(err))
+	end
+end
+
+-- the runner hands the module over either as a pre-compiled chunk (real Luau, no
+-- loadstring) or as source text; both paths must agree.
+local lib
+if type(MODULE_CHUNK) == "function" then
+	lib = MODULE_CHUNK(function() return nil end)
+else
+	local chunk, compileError = loadstring(MODULE_SOURCE, "@Valkyrie")
+	if not chunk then
+		print("COMPILE FAIL :: " .. tostring(compileError))
+		return
+	end
+	lib = chunk(function() return nil end)
+end
+assert(type(lib) == "table", "module must return a table, got " .. typeof(lib))
+
+local window, tab, box
+local made = {}
+
+step("module surface", function()
+	local expected = {
+		"CreateWindow", "Notify", "Unload", "OnUnload", "GiveSignal", "AddToRegistry",
+		"UpdateColorsUsingRegistry", "AddDraggableLabel", "AddDraggableButton", "SetDPIScale",
+		"SetNotifySide", "SetFont", "Toggle", "CreateLoading",
+	}
+	for _, name in ipairs(expected) do
+		assert(lib[name] ~= nil, "missing Library." .. name)
+	end
+	assert(lib.Tabs ~= nil and lib.Options ~= nil and lib.Toggles ~= nil, "registries")
+	assert(lib.Scheme ~= nil, "scheme")
+end)
+
+step("CreateWindow", function()
+	window = lib:CreateWindow({
+		Title = "VALKYRIE",
+		Footer = "bvc.dabest",
+		Size = UDim2.fromOffset(820, 560),
+		Position = UDim2.fromOffset(120, 120),
+		SideBarWidth = 190,
+		ShowSideBar = true,
+	})
+	assert(window ~= nil, "window")
+	assert(window.MainFrame ~= nil, "window.MainFrame")
+	assert(lib.ScreenGui ~= nil, "Library.ScreenGui")
+	assert(lib.WindowContainer ~= nil, "Library.WindowContainer")
+end)
+
+step("AddTab x3", function()
+	tab = window:AddTab({ Title = "Movement", Tooltip = "move", Icon = "runner" })
+	local second = window:AddTab({ Title = "Combat", Icon = "sword" })
+	local third = window:AddTab({ Title = "Config", Icon = "cog" })
+	assert(tab ~= nil and second ~= nil and third ~= nil, "tabs")
+	second:Select()
+	tab:Select()
+end)
+
+step("groupboxes", function()
+	box = tab:AddLeftGroupbox("Walkspeed")
+	local right = tab:AddRightGroupbox("Combat")
+	assert(box ~= nil and right ~= nil, "groupboxes")
+	assert(box.BoxHolder ~= nil, "Groupbox.BoxHolder")
+	assert(tab.Groupboxes ~= nil, "tab.Groupboxes")
+end)
+
+step("build-order patcher", function()
+	local order = 0
+	for _, iterationTab in pairs(lib.Tabs) do
+		for _, iterationBox in pairs(iterationTab.Groupboxes) do
+			order = order + 1
+			iterationBox.BoxHolder.LayoutOrder = order * 10
+			assert(iterationBox.BoxHolder.LayoutOrder == order * 10, "LayoutOrder must stick")
+		end
+	end
+	assert(order > 0, "the patcher has nothing to patch")
+end)
+
+step("elements", function()
+	made.toggle = box:AddToggle("WalkspeedToggle", { Text = "Walkspeed", Default = 16, Callback = function() end })
+	made.slider = box:AddSlider("WalkspeedSlider", { Text = "Amount", Min = 0, Max = 500, Default = 16, Callback = function() end })
+	made.dropdown = box:AddDropdown("MethodDropdown", { Text = "Method", Options = { "Classic", "Modern" }, Default = 1, Callback = function() end })
+	made.input = box:AddInput("CustomText", { Text = "Text", Default = "", Placeholder = "type", Callback = function() end })
+	made.color = box:AddColorPicker("FillColour", { Text = "Fill", Default = Color3.fromRGB(255, 0, 0), Transparency = 0, Callback = function() end })
+	made.key = box:AddKeyPicker("TestBind", { Text = "Bind", Mode = "Toggle", Default = Enum.KeyCode.Q, Callback = function() end })
+	made.label = box:AddLabel("Status")
+	made.button = box:AddButton({ Text = "Apply", Func = function() end })
+	made.divider = box:AddDivider()
+	made.area = box:AddTextArea("Note", { Text = "Note", Default = "" })
+	made.search = box:AddSearchBar("Search", { Text = "Search", Placeholder = "", Callback = function() end })
+	assert(made.toggle and made.slider and made.dropdown and made.input, "core elements")
+	assert(made.color and made.key and made.label and made.button, "second half")
+end)
+
+step("chaining", function()
+	local chained = box:AddLabel("SilentAimMethod"):AddKeyPicker("SilentAimBind", {
+		Text = "Silent bind",
+		Mode = "Toggle",
+		Default = Enum.KeyCode.MouseButton1,
+		NoUI = true,
+		SyncToggleState = true,
+		Callback = function() end,
+	})
+	assert(chained ~= nil, "AddLabel():AddKeyPicker()")
+	local buttonBind = box:AddButton({ Text = "Panic", Func = function() end }):AddKeyPicker("PanicBind", {
+		Text = "Panic bind",
+		Mode = "Hold",
+		Default = "None",
+		Callback = function() end,
+	})
+	assert(buttonBind ~= nil, "AddButton():AddKeyPicker()")
+	local wrapped = lib.Labels.LabelHi
+	if wrapped == nil then
+		wrapped = box:AddLabel("LabelHi", { Text = "hi", DoesWrap = true })
+	end
+	if wrapped and wrapped.SetText then wrapped:SetText("updated") end
+	local positional = box:AddButton("Quick", function() end)
+	assert(positional ~= nil, "AddButton(name, func)")
+end)
+
+step("tabbox + subtabs", function()
+	local tabbox = tab:AddRightTabbox("Presets")
+	assert(tabbox ~= nil, "AddRightTabbox")
+	local inner = tabbox:AddTab("Inner")
+	assert(inner ~= nil, "tabbox:AddTab")
+	inner:AddToggle("InnerToggle", { Text = "Inner", Default = false, Callback = function() end })
+end)
+
+step("values + callbacks", function()
+	local seen = nil
+	made.toggle.Callback = function(state) seen = state end
+	made.toggle:SetValue(true)
+	assert(seen == true, "toggle callback fired with state")
+	assert(made.toggle.Value == true, "toggle value")
+	made.slider:SetValue(120)
+	assert(made.slider.Value == 120, "slider value")
+	made.slider:SetMin(1)
+	made.slider:SetMax(1000)
+	made.dropdown:SetValue(2)
+	assert(made.dropdown.Value == 2, "dropdown value")
+	made.dropdown:AddValues({ "Extra" })
+	made.dropdown:SetDisabledValues({ "Classic" })
+	made.input:SetValue("hello")
+	assert(made.input.Value == "hello", "input value")
+	made.color:SetValueRGB(Color3.fromHex("#FF0000"), 0.25)
+	assert(typeof(made.color.Value) == "Color3", "color value type")
+	assert(made.color.Transparency == 0.25, "color transparency")
+	made.color:SetValue("#00FF00")
+	made.key:SetValue({ key = "E", mode = "Toggle", modifiers = { "Shift" } })
+	made.button:SetDisabled(true)
+	made.button:SetDisabled(false)
+	made.label:SetText("changed")
+	made.label:SetVisible(false)
+	made.label:SetVisible(true)
+end)
+
+step("set values bulk", function()
+	if made.dropdown.SetValues then made.dropdown:SetValues({ "A", "B", "C" }) end
+	if made.slider.SetValues then made.slider:SetValues({ Min = 0, Max = 10 }) end
+end)
+
+step("dependency box", function()
+	local dependency = box:AddDependencyBox()
+	assert(dependency ~= nil, "AddDependencyBox")
+	dependency:SetupDependencies({ { lib.Options.WalkspeedSlider, "Value" } })
+	local dependent = dependency:AddToggle("Dependent", { Text = "Dep", Default = false, Callback = function() end })
+	assert(dependent ~= nil, "dependency element")
+end)
+
+step("visibility", function()
+	-- SaveManager's groupbox parser contract
+	assert(box.Collapsed ~= nil, "Groupbox.Collapsed")
+	assert(box.PopOutEnabled ~= nil, "Groupbox.PopOutEnabled")
+	assert(box.PoppedOut ~= nil, "Groupbox.PoppedOut")
+	box:SetCollapsed(true)
+	assert(box.Collapsed == true, "SetCollapsed must stick")
+	box:SetCollapsed(false)
+	box:SetPoppedOut(true, UDim2.fromOffset(40, 40))
+	assert(box.PoppedOut == true, "SetPoppedOut must stick")
+	box:SetPoppedOut(false)
+	window:Toggle(false)
+	window:Toggle(true)
+	window:SetVisible(true)
+	if window.SetSidebarWidth then window:SetSidebarWidth(210) end
+	if window.GetSidebarWidth then assert(window:GetSidebarWidth() == 210, "sidebar width") end
+	if window.SetFooterHeight then window:SetFooterHeight(28) end
+	window:SetFooter("footer text")
+	window:SetTitle("renamed")
+	if window.SetSize then window:SetSize(UDim2.fromOffset(900, 600)) end
+	if window.SetPosition then window:SetPosition(UDim2.fromOffset(50, 60)) end
+	if window.SetScale then window:SetScale(1) end
+	if window.SetBackgroundImage then window:SetBackgroundImage("123456") end
+	window:Home()
+end)
+
+step("dialogs", function()
+	local dialog = window:AddDialog("RenameTheme", {
+		Title = "Rename theme",
+		Description = "New name",
+		FooterButtons = {
+			ok = { Title = "Rename", Callback = function() end, Order = 2 },
+			cancel = { Title = "Cancel", Callback = function() end, Order = 1 },
+		},
+	})
+	assert(dialog ~= nil, "AddDialog")
+	if dialog.SetButtonDisabled then dialog:SetButtonDisabled("ok", true) end
+	if dialog.SetButtonOrder then dialog:SetButtonOrder("ok", 3) end
+	dialog:SetTitle("relabelled")
+	dialog:SetDescription("changed")
+	dialog:ChangeDescription("changed again")
+	if dialog.AddFooterButton then dialog:AddFooterButton("extra", { Title = "Extra", Callback = function() end }) end
+	if dialog.RemoveFooterButton then dialog:RemoveFooterButton("extra") end
+	local second = window:AddDialog("Plain", { Title = "Plain", OutsideClickDismiss = false })
+	second:Dismiss()
+	dialog:Dismiss()
+end)
+
+step("notify + consumer call sites", function()
+	local note = lib:Notify({
+		Title = "bvc.dabest",
+		Description = "Destroyed 0/3 toys",
+		Persist = true,
+		BigIcon = "bell",
+		IconColor = Color3.new(1, 1, 1),
+	})
+	assert(note ~= nil, "notify handle")
+	note:ChangeDescription("Destroyed 1/3 toys")
+	if note.SetTitle then note:SetTitle("bvc.dabest") end
+	note:Destroy()
+	lib:Notify("positional string")
+	-- Main unloads by walking Tabs -> Groupboxes -> Resize()
+	for _, iterationTab in pairs(lib.Tabs) do
+		for _, iterationBox in pairs(iterationTab.Groupboxes) do
+			assert(type(iterationBox.Resize) == "function", "groupbox Resize")
+			iterationBox:Resize()
+		end
+	end
+end)
+
+step("draggables", function()
+	local dragged = lib:AddDraggableLabel("Object Info")
+	dragged:SetVisible(false)
+	if dragged.SetText then dragged:SetText("hello") end
+	local mobileButton = lib:AddDraggableButton("Break Part", function() end)
+	assert(mobileButton.Button ~= nil, "draggable button frame")
+	mobileButton.Button.Position = UDim2.fromOffset(20, 40)
+	if mobileButton.Destroy then mobileButton:Destroy() end
+end)
+
+step("theme pipeline", function()
+	lib:AddToRegistry(Instance.new("TextLabel"), { TextColor3 = "FontColor", BackgroundColor3 = "AccentColor", FontFace = "Font" })
+	lib.Scheme.BackgroundColor = Color3.fromRGB(18, 18, 18)
+	lib.Scheme.AccentColor = Color3.fromRGB(210, 40, 40)
+	lib.Scheme = {
+		BackgroundColor = Color3.fromRGB(22, 22, 22),
+		MainColor = Color3.fromRGB(40, 40, 40),
+		AccentColor = Color3.fromRGB(180, 20, 30),
+		OutlineColor = Color3.fromRGB(80, 20, 28),
+		FontColor = Color3.fromRGB(240, 240, 240),
+		Font = Font.fromEnum(Enum.Font.Gotham),
+	}
+	assert(lib.Scheme.BackgroundColor == Color3.fromRGB(22, 22, 22), "scheme swap stays live")
+	lib:UpdateColorsUsingRegistry()
+	lib:SetDPIScale(100)
+	lib:SetFont(Enum.Font.Gotham)
+	lib:SetNotifySide("Left")
+	lib:SetBackgroundImage("123456")
+end)
+
+step("keybind engine", function()
+	lib.ToggleKeybind = Enum.KeyCode.RightShift
+	lib.KeybindFrame = lib.KeybindFrame or { Visible = true }
+	lib.KeybindFrame.Visible = true
+	local option = lib.Options.menukey or box:AddKeybind("menukey", { Name = "Menu", Mode = "Toggle", CurrentKeybind = "RightShift" })
+	assert(option ~= nil, "menu keybind option")
+	if option.SetMode then option:SetMode("Always") end
+	-- Main: keypicker:SetMenuVisibility(bool) and keypicker:RunChanged(...)
+	assert(type(option.SetMenuVisibility) == "function", "KeyPicker.SetMenuVisibility")
+	option:SetMenuVisibility(false)
+	option:SetMenuVisibility(true)
+	assert(type(option.RunChanged) == "function", "KeyPicker.RunChanged")
+	option:RunChanged(true, Enum.KeyCode.Q)
+	lib:Toggle(true)
+	lib:Toggle(false)
+end)
+
+step("save/load contract", function()
+	assert(lib.Toggles.WalkspeedToggle.Value ~= nil, "Toggle.Value")
+	assert(lib.Options.WalkspeedSlider.Value ~= nil, "Slider.Value")
+	assert(lib.Options.MethodDropdown.Value ~= nil, "Dropdown.Value")
+	assert(typeof(lib.Options.FillColour.Value) == "Color3", "ColorPicker value")
+	assert(lib.Options.FillColour.Transparency ~= nil, "ColorPicker transparency")
+	assert(lib.Options.TestBind.Mode ~= nil, "KeyPicker mode")
+	assert(lib.Options.TestBind.Value ~= nil, "KeyPicker value")
+	assert(lib.Options.TestBind.Modifiers ~= nil, "KeyPicker modifiers")
+	assert(lib.Options.TestBind.Toggled ~= nil, "KeyPicker toggled")
+	assert(lib.Options.CustomText.Value ~= nil, "Input value")
+	for index, element in pairs(lib.Options) do
+		assert(type(index) == "string" and element.Type ~= nil, "options string-keyed with a Type")
+	end
+	assert(lib.Boxes ~= nil and lib.Keybinds ~= nil and lib.Registry ~= nil, "extra registries")
+end)
+
+step("unload", function()
+	local ran = false
+	lib:OnUnload(function() ran = true end)
+	lib:Unload()
+	assert(ran == true, "unload callbacks must run")
+end)
+
+print("LUAU DRIVER: " .. passed .. " passed, " .. failures .. " failed, " .. tostring(MockInstances and MockInstances() or "?") .. " instances")
+return failures
