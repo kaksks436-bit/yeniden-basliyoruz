@@ -165,6 +165,7 @@ local UI = (function()
     end
 
     local notifyStack, notifyEntries = nil, {}
+    local NOTIFY_WIDTH, NOTIFY_MAX = 300, 4
     local notifyKinds = {
         success = Color3.fromRGB(46, 204, 113),
         warning = Color3.fromRGB(255, 196, 96),
@@ -172,13 +173,42 @@ local UI = (function()
         info = Color3.fromRGB(0, 229, 255),
     }
 
+    -- Every box gets an explicit pixel height.  A parent with AutomaticSize.Y plus a child
+    -- sized by scale is a layout feedback loop: in a real client one toast grew into a
+    -- full-screen column.  Line counts are derived from the text itself, and the labels
+    -- truncate at the end, so a notification can never outgrow its box.
+    local function lineCount(value, width, fontSize)
+        local perLine = math.max(12, math.floor(width / (fontSize * 0.52)))
+        local total, chunkStart = 0, 1
+        local text = tostring(value)
+        while true do
+            local newline = string.find(text, "\n", chunkStart, true)
+            local lineEnd = (newline or #text + 1) - 1
+            local length = math.max(1, lineEnd - chunkStart + 1)
+            total = total + math.ceil(length / perLine)
+            if not newline then break end
+            chunkStart = newline + 1
+        end
+        return math.max(1, total)
+    end
+
+    local function relayout()
+        if not notifyStack then return end
+        local height = 0
+        for _, entry in ipairs(notifyEntries) do
+            height = height + entry.height
+        end
+        height = height + math.max(0, #notifyEntries - 1) * 8
+        notifyStack.Size = UDim2.fromOffset(NOTIFY_WIDTH, height)
+    end
+
     local function notifyRoot()
         if not screen or not screen.Parent then return nil end
         if notifyStack and notifyStack.Parent then return notifyStack end
         notifyStack = make("Frame", {
             Name = "NotifyStack", BackgroundTransparency = 1, BorderSizePixel = 0,
-            AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -14, 1, -14),
-            Size = UDim2.fromOffset(320, 0), AutomaticSize = Enum.AutomaticSize.Y, ZIndex = 20,
+            AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16),
+            Size = UDim2.fromOffset(NOTIFY_WIDTH, 0), ZIndex = 20,
         }, screen)
         make("UIListLayout", {
             SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8),
@@ -194,37 +224,43 @@ local UI = (function()
 
         local kind = string.lower(tostring(options.Kind or options.Type or "info"))
         local accent = notifyKinds[kind] or notifyKinds.info
-        local duration = tonumber(options.Time or options.Duration) or 5
+        local duration = math.clamp(tonumber(options.Time or options.Duration) or 4, 1, 20)
+
+        while #notifyEntries >= NOTIFY_MAX do notifyEntries[1].dismiss() end
+
+        local textWidth = NOTIFY_WIDTH - 26
+        local bodyLines = math.min(3, lineCount(options.Content or options.Description or "", textWidth, 12))
+        local entry = { bodyLines = bodyLines }
+        local height = 9 + 15 + 4 + bodyLines * 15 + 9
+        entry.height = height
 
         local note = make("Frame", {
             Name = "Notification", BackgroundColor3 = colors.panel, BorderSizePixel = 0,
-            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-            LayoutOrder = #notifyEntries + 1, ZIndex = 21,
+            Size = UDim2.fromOffset(NOTIFY_WIDTH, height), LayoutOrder = #notifyEntries + 1, ZIndex = 21,
         }, root)
         round(note, 7)
-        local noteStroke = outline(note)
-        noteStroke.ZIndex = 22
+        outline(note).ZIndex = 22
         local stripe = make("Frame", {
             BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 22,
-            Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0, 3, 1, -12),
+            Position = UDim2.fromOffset(0, 6), Size = UDim2.fromOffset(3, height - 12),
         }, note)
-        stripe.Position = UDim2.fromOffset(0, 6)
         round(stripe, 3)
-        local padding = make("UIPadding", {}, note)
-        padding.PaddingTop, padding.PaddingBottom = UDim.new(0, 8), UDim.new(0, 8)
-        padding.PaddingLeft, padding.PaddingRight = UDim.new(0, 14), UDim.new(0, 10)
-        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, note)
 
-        local heading = text(note, options.Title or "VALKYRIE", 13, colors.silver)
+        local heading = text(note, string.upper(tostring(options.Title or options.Heading or "VALKYRIE")), 12, colors.silver)
         heading.Font = Enum.Font.GothamBold
-        heading.LayoutOrder, heading.Size, heading.ZIndex = 1, UDim2.new(1, 0, 0, 0), 22
-        heading.AutomaticSize = Enum.AutomaticSize.Y
+        heading.TextXAlignment = Enum.TextXAlignment.Left
+        heading.Position, heading.Size, heading.ZIndex = UDim2.fromOffset(14, 8), UDim2.fromOffset(textWidth, 16), 22
+        heading.TextTruncate = Enum.TextTruncate.AtEnd
         local body = text(note, options.Content or options.Description or "", 12, colors.muted)
-        body.LayoutOrder, body.Size, body.ZIndex = 2, UDim2.new(1, 0, 0, 0), 22
-        body.AutomaticSize, body.TextWrapped, body.TextTruncate = Enum.AutomaticSize.Y, true, Enum.TextTruncate.None
+        body.Font = Enum.Font.Gotham
+        body.TextXAlignment = Enum.TextXAlignment.Left
+        body.TextWrapped = true
+        body.Position, body.Size, body.ZIndex = UDim2.fromOffset(14, 27), UDim2.fromOffset(textWidth, bodyLines * 15), 22
+        body.TextTruncate = Enum.TextTruncate.AtEnd
 
-        local entry = { note = note, dismissed = false }
+        entry.note, entry.dismissed = note, false
         table.insert(notifyEntries, entry)
+        relayout()
 
         local soundId = options.SoundId
         if soundId ~= nil and tostring(soundId) ~= "" and tostring(soundId) ~= "false" then
@@ -242,21 +278,64 @@ local UI = (function()
         end
 
         local handle = {}
-        function handle:ChangeDescription(value) body.Text = tostring(value or "") end
-        function handle:SetDescription(value) body.Text = tostring(value or "") end
-        function handle:SetTitle(value) heading.Text = tostring(value or "") end
-        function handle:Dismiss()
+        -- reachable both as a method (note:ChangeDescription("txt")) and as a plain
+        -- function: the first argument is only the object when it is the handle itself
+        local function setBody(self, value)
+            if self ~= handle then value = self end
+            if entry.dismissed then return end
+            body.Text = tostring(value == nil and "" or value)
+            local lines = math.min(3, lineCount(body.Text, textWidth, 12))
+            if lines == entry.bodyLines then return end
+            entry.bodyLines, entry.height = lines, 9 + 15 + 4 + lines * 15 + 9
+            note.Size = UDim2.fromOffset(NOTIFY_WIDTH, entry.height)
+            stripe.Size = UDim2.fromOffset(3, entry.height - 12)
+            body.Size = UDim2.fromOffset(textWidth, lines * 15)
+            relayout()
+        end
+
+        function entry:Dismiss()
             if entry.dismissed then return end
             entry.dismissed = true
             local index = table.find(notifyEntries, entry)
             if index then table.remove(notifyEntries, index) end
             for position, item in ipairs(notifyEntries) do item.note.LayoutOrder = position end
+            relayout()
             pcall(function() note:Destroy() end)
         end
-        handle.Destroy = handle.Dismiss
+        entry.dismiss = entry.Dismiss
+        entry.Destroy = entry.Dismiss
 
-        if options.Persist ~= true and duration and duration > 0 then
-            task.delay(duration, function() handle:Dismiss() end)
+        local function setTitle(self, value)
+            if self ~= handle then value = self end
+            if entry.dismissed then return end
+            heading.Text = string.upper(tostring(value == nil and "" or value))
+        end
+
+        -- the handle mirrors the original Library's notify object: Main and ThemeManager
+        -- use ChangeDescription / Resize / Destroy plus the Title/Description fields
+        handle.Dismiss = entry.Dismiss
+        handle.Destroy = entry.Dismiss
+        handle.ChangeTitle = setTitle
+        handle.SetTitle = setTitle
+        handle.ChangeDescription = setBody
+        handle.SetDescription = setBody
+        handle.ChangeStep = function() end
+        handle.Resize = function() setBody(handle, body.Text) end
+        handle.Duration = duration
+        handle.Time = duration
+        setmetatable(handle, { __index = function(_, key)
+            if key == "Title" then return heading.Text end
+            if key == "Description" or key == "Text" or key == "Content" then return body.Text end
+            if key == "Destroyed" then return entry.dismissed end
+            return nil
+        end, __newindex = function(self, key, value)
+            if key == "Title" then setTitle(value) return end
+            if key == "Description" or key == "Text" or key == "Content" then setBody(value) return end
+            rawset(self, key, value)
+        end })
+
+        if options.Persist ~= true then
+            task.delay(duration, entry.Dismiss)
         end
         return handle
     end

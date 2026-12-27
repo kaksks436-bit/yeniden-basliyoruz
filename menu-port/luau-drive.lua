@@ -233,6 +233,68 @@ step("notify + consumer call sites", function()
 	if note.SetTitle then note:SetTitle("VALKYRIE") end
 	note:Destroy()
 	lib:Notify("positional string")
+
+	-- Geometry guard: one toast used to expand into a full-screen column in a real client,
+	-- because the note had AutomaticSize.Y while its stripe/labels were scale-sized.
+	local longText = string.rep("rejoined and was restored ", 12)
+	local handles, notes = {}, {}
+	for index = 1, 8 do
+		handles[index] = lib:Notify({ Title = "Player " .. index, Content = longText, Persist = true })
+		assert(handles[index] ~= nil, "notify handle " .. index)
+	end
+	local screen = (window and window.MainFrame and window.MainFrame.Parent) or lib.ScreenGui
+	local stack
+	local function findStack(node)
+		if node == nil or stack then return end
+		for _, child in ipairs(node:GetChildren()) do
+			if child:IsA("Frame") and child.Name == "NotifyStack" then stack = child return end
+			findStack(child)
+		end
+	end
+	findStack(screen)
+	assert(stack ~= nil, "NotifyStack must exist after notifying")
+	for _, child in ipairs(stack:GetChildren()) do
+		if child:IsA("Frame") and child.Name == "Notification" then table.insert(notes, child) end
+	end
+	assert(#notes <= 4, "the stack must cap visible notifications, got " .. #notes)
+	for _, note in ipairs(notes) do
+		assert(note.AutomaticSize == Enum.AutomaticSize.None,
+			"a scale-sized child inside AutomaticSize is the layout loop that blew up the toast")
+		assert(note.Size.Y.Scale == 0, "toast height must be pixels, got scale " .. tostring(note.Size.Y.Scale))
+		assert(note.Size.Y.Offset > 0 and note.Size.Y.Offset <= 140,
+			"toast height must stay bounded, got " .. tostring(note.Size.Y.Offset))
+		assert(note.Size.X.Offset == 300, "toast width fixed, got " .. tostring(note.Size.X.Offset))
+		for _, inner in ipairs(note:GetChildren()) do
+			if inner:IsA("GuiObject") then
+				assert(inner.Size.Y.Scale == 0, "no scale-Y child inside an auto-sized toast: "
+					.. inner.ClassName .. " " .. inner.Name .. " y=" .. tostring(inner.Size.Y.Scale))
+				assert(inner.AutomaticSize == Enum.AutomaticSize.None, "children stay fixed: "
+					.. inner.ClassName .. " " .. inner.Name)
+			end
+		end
+	end
+	local total = 0
+	for _, note in ipairs(notes) do total = total + note.Size.Y.Offset end
+	total = total + math.max(0, #notes - 1) * 8
+	assert(stack.Size.Y.Offset == total,
+		"stack height must follow its entries: " .. tostring(stack.Size.Y.Offset) .. " vs " .. tostring(total))
+	local live = handles[8]
+	live:ChangeDescription("short again")
+	live:Resize()
+
+	live.Title = "renamed"
+	assert(live.Title == "RENAMED", "the title setter keeps the uppercased style, got " .. tostring(live.Title))
+	assert(live.Description == "short again", "field writes route through the truncating setter")
+	live.ChangeDescription(live, "plain call")
+	live.SetTitle(live, "plain call")
+	assert(live.Description == "plain call" and live.Title == "PLAIN CALL", "both call styles work")
+	assert(live.Duration == 4, "handle exposes the duration the original notify had")
+	for _, handle in ipairs(handles) do handle:Destroy() end
+	local left = 0
+	for _, child in ipairs(stack:GetChildren()) do
+		if child:IsA("Frame") and child.Name == "Notification" then left = left + 1 end
+	end
+	assert(left == 0, "dismissed notifications must leave the stack, " .. left .. " remained")
 	-- Main unloads by walking Tabs -> Groupboxes -> Resize()
 	for _, iterationTab in pairs(lib.Tabs) do
 		for _, iterationBox in pairs(iterationTab.Groupboxes) do
