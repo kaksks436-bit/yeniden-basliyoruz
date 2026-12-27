@@ -3,3 +3,6 @@
 .tools/probe*.mjs
 __pycache__/
 *.pyc
+
+# etiket geri yükleme aşamasının kuru çalışma çıktısı (1 MB, depoya girmez)
+menu-port/labels-preview.lua

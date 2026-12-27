@@ -260,7 +260,63 @@ step("notify + consumer call sites", function()
 	assert(toast.Name == "NotifyLine", "rows are named NotifyLine, got " .. toast.Name)
 	local size = toast.Size
 	assert(size.X.Scale == 0 and size.Y.Scale == 0, "a row must be pixel sized, not scaled")
-	assert(size.Y.Offset == 26, "a one-line row is 26px, got " .. size.Y.Offset)
+	assert(size.Y.Offset == 30, "a one-line row is 30px, got " .. size.Y.Offset)
+
+	-- The whole message has to be reachable.  Bodies used to be cut into two fixed chunks
+	-- of 37 characters, so the end of every hop notice was invisible and an emoji sitting
+	-- on the seam came out as a broken glyph.
+	local chatter = "server hop queued for the chosen region, waiting on a free slot 🟢 then retrying the whole list until the target shows up in it"
+	live:ChangeDescription(chatter)
+	local tall = live.Frame
+	assert(tall.Size.Y.Offset > 30, "a long message must grow its row, got " .. tall.Size.Y.Offset)
+	local body
+	for _, child in ipairs(tall:GetChildren()) do
+		if child:IsA("TextLabel") and (body == nil or #child.Text > #body.Text) then body = child end
+	end
+	assert(body ~= nil, "the row keeps a body label")
+	assert(body.Text == chatter, "a message inside the budget is shown whole")
+	assert(body.TextWrapped == true and body.TextTruncate == Enum.TextTruncate.None, "bodies wrap instead of truncating")
+	assert(body.Position.X.Offset + body.Size.X.Offset <= tall.Size.X.Offset, "the body stays inside the row")
+
+	local endless = string.rep("alpha beta gamma delta ", 14)
+	local flood = lib:Notify({ Title = "Flood", Content = endless, Duration = 4 })
+	local floodRow = flood.Frame
+	local floodBody
+	for _, child in ipairs(floodRow:GetChildren()) do
+		if child:IsA("TextLabel") and (floodBody == nil or #child.Text > #floodBody.Text) then floodBody = child end
+	end
+	assert(floodBody ~= nil and floodBody.Text ~= endless, "past four lines something has to give")
+	assert(floodBody.Text:sub(-4) == " ...", "an overlong message says so, got " .. floodBody.Text:sub(-12))
+	assert(floodRow.Size.Y.Offset == 6 + 4 * 14 + 2, "four lines is the tallest row, got " .. floodRow.Size.Y.Offset)
+	flood:Dismiss()
+
+	-- Gotham has no box-drawing or geometric-shape glyphs: "Select ▾" reached the screen as
+	-- "Select []".  Nothing the interface writes may use that range.
+	local function renderable(value)
+		local index, length = 1, #value
+		while index <= length do
+			local byte = string.byte(value, index)
+			if byte == 0xE2 then
+				local pair = string.byte(value, index + 1) or 0
+				if pair >= 0x80 and pair <= 0x9F then return false end
+			end
+			index = index + (byte < 0x80 and 1 or (byte < 0xE0 and 2 or (byte < 0xF0 and 3 or 4)))
+		end
+		return true
+	end
+	local function auditText(node, depth)
+		if depth > 9 then return end
+		for _, child in ipairs(node:GetChildren()) do
+			if child:IsA("TextLabel") or child:IsA("TextButton") or child:IsA("TextBox") then
+				assert(renderable(child.Text), "unrenderable glyph in " .. child.Name .. ": " .. child.Text)
+				assert(renderable(tostring(child.PlaceholderText or "")), "unrenderable placeholder in " .. child.Name)
+			end
+			auditText(child, depth + 1)
+		end
+	end
+	auditText(window.MainFrame, 1)
+	-- the notices live outside the window frame, so they are audited where they hang
+	if toast.Parent ~= nil then auditText(toast.Parent, 1) end
 	assert(toast.AutomaticSize == Enum.AutomaticSize.None, "the row itself must never auto-size")
 	local tag, body = nil, nil
 	for _, child in ipairs(toast:GetChildren()) do
@@ -269,11 +325,14 @@ step("notify + consumer call sites", function()
 		end
 	end
 	assert(tag ~= nil and body ~= nil, "a row needs its tag and its text")
-	for _, label in ipairs({ tag, body }) do
-		assert(label.Size.Y.Offset <= 18, "a row label must be one line tall, got " .. label.Size.Y.Offset)
-		assert(label.TextTruncate == Enum.TextTruncate.AtEnd, label.Name .. " must truncate instead of wrap")
-		assert(label.AutomaticSize == Enum.AutomaticSize.None, label.Name .. " must not auto-size")
-	end
+	-- Both stay pixel-sized with AutomaticSize off, which is what keeps the old feedback
+	-- loop from coming back; only the body is now allowed to use more than one line.
+	assert(tag.Size.Y.Offset <= 18, "the tag stays one line tall, got " .. tag.Size.Y.Offset)
+	assert(tag.TextTruncate == Enum.TextTruncate.AtEnd, "the tag truncates instead of wrapping")
+	assert(tag.AutomaticSize == Enum.AutomaticSize.None, "the tag must not auto-size")
+	assert(body.Size.Y.Offset <= 4 * 14, "a wrapped body is still bounded, got " .. body.Size.Y.Offset)
+	assert(body.TextWrapped == true and body.TextTruncate == Enum.TextTruncate.None, "the body wraps instead of cutting")
+	assert(body.AutomaticSize == Enum.AutomaticSize.None, "the body must not auto-size")
 	assert(toast:FindFirstChildOfClass("Frame") ~= nil, "the level stripe and fuse bar must be there")
 	live.Dismiss()
 	assert(live.Destroyed == true, "Destroy must report through __index")
@@ -327,7 +386,7 @@ step("notify + consumer call sites", function()
 		.. tostring(stack.Position.X.Scale) .. "," .. tostring(stack.Position.Y.Scale))
 	assert(stack.AnchorPoint.X == 1 and stack.AnchorPoint.Y == 1, "the stack anchor must match its corner")
 
-	local rows, problems, reach = 0, 0, 0
+	local rows, problems, reach, grew = 0, 0, 0, false
 	local seenHeights = {}
 	for _, child in ipairs(stack:GetChildren()) do
 		if child:IsA("Frame") then
@@ -336,9 +395,12 @@ step("notify + consumer call sites", function()
 			assert(child.Name == "NotifyLine", "unexpected frame in the stack: " .. child.Name)
 			assert(child.AutomaticSize == Enum.AutomaticSize.None, "row must not auto-size: " .. child.Name)
 			assert(child.Size.X.Scale == 0 and child.Size.Y.Scale == 0, "row must be pixel sized: " .. child.Name)
-			assert(child.Size.X.Offset == 340, "row width is fixed, got " .. tostring(child.Size.X.Offset))
-			assert(height == 26 or height == 39, "a row is 26px, or 39px with a tail, got " .. height)
+			assert(child.Size.X.Offset == 404, "row width is fixed, got " .. tostring(child.Size.X.Offset))
+			-- one row per wrapped line: 30 for a single line, then 14 more each
+			assert(height == 30 or height == 36 or height == 50 or height == 64,
+				"a row is 30px plus 14 per wrapped line, got " .. height)
 			seenHeights[height] = true
+			if height > 30 then grew = true end
 			assert(child.Position.X.Scale == 0 and child.Position.Y.Scale == 0, "rows stack by offset")
 			reach = math.max(reach, -child.Position.Y.Offset + height)
 			for _, inner in ipairs(child:GetChildren()) do
@@ -360,8 +422,10 @@ step("notify + consumer call sites", function()
 	assert(problems == 0, problems .. " row children fall outside their row")
 	assert(rows <= 6, "the stack must cap its rows, got " .. rows)
 	assert(rows == 6, "the cap should keep the newest six, got " .. rows)
-	assert(seenHeights[39] == true, "a long message must have grown into a two-line row")
-	assert(reach <= 6 * 39 + 5 * 6, "the whole stack must stay in one corner, got " .. reach)
+	-- the single-line case is checked on its own row above; here it only matters that a
+	-- message past one line takes the space for it
+	assert(grew == true, "a long message must have grown past its single line")
+	assert(reach <= 6 * 64 + 5 * 6, "the whole stack must stay in one corner, got " .. reach)
 
 	-- 4) dismissal removes rows instead of leaving them stretched
 	for _, note in ipairs(notes) do
@@ -450,11 +514,36 @@ step("row layout is clean", function()
 		"the row must grow to the editor it shows, got " .. open .. " for " .. (34 + content + chrome))
 	assert(open >= 164, "an opened picker needs ~166px, got " .. open)
 	local bar = picked.Channels.hue.Bar
-	assert(bar.Size.Y.Offset == 12, "channel tracks are 12px, got " .. bar.Size.Y.Offset)
+	assert(bar.Size.Y.Offset == 14, "channel tracks are 14px, got " .. bar.Size.Y.Offset)
+	assert(bar.BackgroundColor3.R > 0.9 and bar.BackgroundColor3.G > 0.9 and bar.BackgroundColor3.B > 0.9,
+		"tracks are white-based, otherwise the tinted ramp reads as four black bars")
+	for _, key in ipairs({ "hue", "sat", "vib", "alpha" }) do
+		local track = picked.Channels[key]
+		assert(track.Bar.Position.X.Offset >= 60, "the caption column has to hold the whole word")
+		assert(track.Bar.Size.X.Offset <= -70, "and still give the track most of the row")
+	end
+	local function captionOf(track)
+		for _, child in ipairs(track.Bar.Parent:GetChildren()) do
+			if child:IsA("TextLabel") then return child.Text end
+		end
+		return nil
+	end
+	assert(captionOf(picked.Channels.sat) == "Saturation", "the ramp rows are labelled with real words")
+	assert(captionOf(picked.Channels.vib) == "Value", "not truncated captions")
+	assert(captionOf(picked.Channels.alpha) == "Alpha", "and never 'Apl'")
+
 	picked.Channels.hue.Place(0)
 	assert(picked.Channels.hue.Knob.Position.X.Offset >= 0, "a knob at 0 may not hang off the left end")
 	picked.Channels.hue.Place(1)
 	assert(picked.Channels.hue.Knob.Position.X.Offset <= 0, "a knob at 1 may not hang off the right end")
+	picked.Channels.hue.Place(0.5)
+	assert(math.abs(picked.Channels.hue.Knob.Position.X.Scale - 0.5) < 0.001, "Place moves the indicator")
+	local rampBefore = picked.Channels.sat.Gradient.Color
+	picked.Channels.hue.Update(33)
+	assert(math.abs(picked.Channels.hue.Knob.Position.X.Scale - 0.15) < 0.001,
+		"dragging moves the indicator, got " .. picked.Channels.hue.Knob.Position.X.Scale)
+	assert(picked.Channels.sat.Gradient.Color ~= rampBefore, "a hue change repaints the saturation ramp")
+	assert(math.abs(picked.Channels.hue.Value - 0.15) < 0.001, "the channel remembers where it is")
 	picked:SetColor(Color3.fromRGB(0, 128, 255), 0.25)
 	local hex = editor:FindFirstChildOfClass("TextLabel")
 	assert(hex ~= nil and hex.Text:find("#0080ff", 1, true) ~= nil,

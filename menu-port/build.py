@@ -44,6 +44,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import onerror  # noqa: E402
 import redesign  # noqa: E402
+import labels as describe  # noqa: E402
 import rename  # noqa: E402
 import target_actions  # noqa: E402
 
@@ -281,6 +282,12 @@ def main():
             raise SystemExit("branding rule found nothing: " + old + " (" + note + ")")
         merged = merged.replace(old, new)
         print("rebrand: %-16s -> %-9s x%-3d %s" % (old, new, found, note))
+    # the redesign pass renamed visible strings after a synonym table, which left captions
+    # like "Drop bulkhead" on switches that have nothing to do with bulkheads: put the
+    # wording that describes the feature back, and keep the brand out of it
+    merged = describe.restore(merged)
+    describe.audit(merged, os.path.join(HERE, "labels-audit.txt"))
+
     # last pass: the file must not read like machine-restored output, and it must not
     # carry the upstream project's name, version stamps or cache keys
     merged = rename.apply(merged, check)
