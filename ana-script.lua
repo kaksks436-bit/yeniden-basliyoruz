@@ -2633,7 +2633,38 @@ function addons:Get() return self.Value end
 addons.Set = addons.SetValue
 addons.ChangeName = addons.SetText
 addons.SetTitle = addons.SetText
-addons.OnChanged = function(self, func) self.Changed = func end
+addons.OnChanged = function(self, func)
+	if func == nil then return end
+	local handlers = rawget(self, "ChangedHandlers")
+	if handlers == nil then
+		handlers = {}
+		-- a Callback registered first must keep running
+		if type(rawget(self, "Changed")) == "function" then
+			table.insert(handlers, rawget(self, "Changed"))
+		end
+		rawset(self, "ChangedHandlers", handlers)
+		self.Changed = function(...)
+			local snapshot = {}
+			for index = 1, #handlers do snapshot[index] = handlers[index] end
+			for _, handler in ipairs(snapshot) do fireSignal(handler, ...) end
+		end
+	end
+	table.insert(handlers, func)
+end
+
+-- generic fallback: element types that got a bespoke SetValues override it above,
+-- everything else still has to tolerate the call (Main uses it on dropdowns)
+function addons:SetValues(values)
+	if typeof(values) ~= "table" then return end
+	if tonumber(values.Min) ~= nil then self.Min = tonumber(values.Min) end
+	if tonumber(values.Max) ~= nil then self.Max = tonumber(values.Max) end
+	if values.Values ~= nil or #values > 0 then
+		self.Values = values.Values or values
+		if self.UIElement ~= nil and type(self.UIElement.Refresh) == "function" then
+			self.UIElement:Refresh(self.Values)
+		end
+	end
+end
 addons.OnClick = function(self, func) self.Clicked = func end
 addons.RunCallback = function(self) self:DoClick() end
 
@@ -47463,7 +47494,74 @@ local function requireModule(name)
     return result
 end
 local reloadPath
+-- VALKYRIE: surface loader failures on screen instead of only in the console.
+local function reportFailure(detail)
+    return pcall(function()
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "VALKYRIEError"
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 2147483647
+        local parent
+        if type(gethui) == "function" then
+            local okGet, hub = pcall(gethui)
+            if okGet then parent = hub end
+        end
+        local okParent = pcall(function() gui.Parent = parent or game:GetService("CoreGui") end)
+        if not okParent then
+            gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+        end
+
+        local frame = Instance.new("Frame")
+        frame.AnchorPoint = Vector2.new(0.5, 0.5)
+        frame.Position = UDim2.fromScale(0.5, 0.5)
+        frame.Size = UDim2.fromOffset(540, 250)
+        frame.BackgroundColor3 = Color3.fromRGB(22, 22, 22)
+        frame.BorderSizePixel = 0
+        frame.Parent = gui
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 8)
+        corner.Parent = frame
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(200, 25, 35)
+        stroke.Thickness = 1
+        stroke.Parent = frame
+
+        local function label(text, y, height, size, color)
+            local item = Instance.new("TextLabel")
+            item.BackgroundTransparency = 1
+            item.Position = UDim2.new(0, 18, 0, y)
+            item.Size = UDim2.new(1, -36, 0, height)
+            item.Font = Enum.Font.Gotham
+            item.TextSize = size
+            item.TextColor3 = color
+            item.TextXAlignment = Enum.TextXAlignment.Left
+            item.TextYAlignment = Enum.TextYAlignment.Top
+            item.TextWrapped = true
+            item.Text = text
+            item.Parent = frame
+            return item
+        end
+
+        label("VALKYRIE failed to start", 14, 24, 17, Color3.fromRGB(235, 235, 235))
+        label("The interface was rolled back because the loader threw. Full text below"
+            .. " (also printed to the executor console):", 40, 34, 12, Color3.fromRGB(150, 150, 150))
+        label(tostring(detail or "unknown error"):sub(1, 1200), 78, 132, 13, Color3.fromRGB(255, 150, 150))
+        label("Click anywhere on this box to dismiss it.", 216, 24, 12, Color3.fromRGB(150, 150, 150))
+
+        local dismiss = Instance.new("TextButton")
+        dismiss.BackgroundTransparency = 1
+        dismiss.Size = UDim2.fromScale(1, 1)
+        dismiss.Text = ""
+        dismiss.Parent = frame
+        dismiss.MouseButton1Click:Connect(function() pcall(function() gui:Destroy() end) end)
+        game:GetService("Debris"):AddItem(gui, 120)
+    end)
+end
+
 local ok, result = xpcall(function()
+
     -- The window provides the opening animation; the input had no Intro module.
     -- Plaintext source export disabled in protected build.
     local chunk, message = loadstring(sources.Main, "@Resonance/Main")
@@ -47478,6 +47576,7 @@ if not ok then
     if cleanup then pcall(cleanup) end
     env.ResonanceRunning = false
     warn("Resonance initialization failed: " .. tostring(result))
+    reportFailure(result)
     return nil, result
 end
 return result

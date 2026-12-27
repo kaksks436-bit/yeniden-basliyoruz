@@ -27,31 +27,84 @@ ensure(os, "clock", function() return 0 end)
 ensure(os, "time", function() return 1700000000 end)
 ensure(os, "date", function() return "01.01.2026 00:00:00" end)
 
+---------------------------------------------------------------- cooperative scheduler
+-- Real Roblox yields on task.wait / Heartbeat:Wait; running spawned bodies inline
+-- would spin forever in their render loops. Queue them and step with a budget.
+local queue = {}
+local clock = 0
+local TICK = 0.01
+
+local function yieldable()
+	return coroutine.isyieldable()
+end
+
+local function schedule(fn, delaySeconds, args)
+	if type(fn) ~= "function" then return nil end
+	local co = coroutine.create(fn)
+	table.insert(queue, { co = co, due = delaySeconds and (clock + delaySeconds) or clock, args = args or {} })
+	return co
+end
+
+local function sleep(seconds)
+	if coroutine.isyieldable() then
+		coroutine.yield(seconds or 0)
+	end
+	return seconds or 0
+end
+
 task = {
-	_now = 0,
-	wait = function(seconds) return nil end,
-	defer = function(fn, ...)
-		if type(fn) == "function" then task.spawn(fn, ...) end
-	end,
-	spawn = function(fn, ...)
-		if type(fn) == "function" then
-			local co = coroutine.create(fn)
-			coroutine.resume(co, ...)
-		end
-	end,
-	delay = function(seconds, fn, ...)
-		if type(fn) == "function" then
-			local co = coroutine.create(fn)
-			coroutine.resume(co, ...)
-		end
-	end,
+	wait = sleep,
+	spawn = function(fn, ...) return schedule(fn, nil, { ... }) end,
+	defer = function(fn, ...) return schedule(fn, nil, { ... }) end,
+	delay = function(seconds, fn, ...) return schedule(fn, seconds or 0, { ... }) end,
 }
 
-local warnings = {}
+local function mockRun(budget)
+	local steps = 0
+	local limit = budget or 2000
+	while #queue > 0 and steps < limit do
+		steps = steps + 1
+		-- one pass == one frame: the clock always moves, otherwise threads that
+		-- re-queue with due == clock would starve every task.delay forever
+		clock = clock + TICK
+		local ready = {}
+		for index = #queue, 1, -1 do
+			local entry = queue[index]
+			if entry.due <= clock then
+				table.remove(queue, index)
+				entry.args = entry.resumed and {} or (entry.args or {})
+				entry.resumed = true
+				table.insert(ready, entry)
+			end
+		end
+		if #ready == 0 then
+			local soonest = nil
+			for _, entry in ipairs(queue) do
+				if soonest == nil or entry.due < soonest then soonest = entry.due end
+			end
+			if soonest ~= nil and soonest > clock then clock = soonest end
+		else
+			for _, entry in ipairs(ready) do
+				local ok, yielded = coroutine.resume(entry.co, unpack(entry.args))
+				if not ok then
+					table.insert(warnings, "[mock] thread: " .. tostring(yielded))
+				elseif coroutine.status(entry.co) == "suspended" then
+					-- it slept: put it back with the requested wake time
+					table.insert(queue, {
+						co = entry.co, args = {}, due = clock + (tonumber(yielded) or 0), resumed = true,
+					})
+				end
+			end
+		end
+	end
+	return steps, #queue
+end
+
+warnings = {}
 function warn(message, ...)
 	table.insert(warnings, tostring(message))
 end
-rawset(_G, "MockWarnings", warnings)
+MockWarnings = warnings
 
 ------------------------------------------------------------------ value types
 
@@ -148,17 +201,103 @@ function Color3.fromHex(hex)
 end
 
 local UDim = {}
-function UDim.new(scale, offset) return { __rbxtype = "UDim", Scale = scale or 0, Offset = offset or 0 } end
-local UDim2 = {}
-function UDim2.new(a, b, c, d) return { __rbxtype = "UDim2", X = UDim.new(a, b), Y = UDim.new(c, d) } end
-function UDim2.fromScale(x, y) return UDim2.new(x, 0, y, 0) end
+local udimMeta = {}
+function udimMeta.__add(a, b) return UDim.new(a.Scale + b.Scale, a.Offset + b.Offset) end
+function udimMeta.__sub(a, b) return UDim.new(a.Scale - b.Scale, a.Offset - b.Offset) end
+function udimMeta.__mul(a, b)
+	if type(b) == "number" then return UDim.new(a.Scale * b, a.Offset * b) end
+	return UDim.new(a.Scale * b.Scale, a.Offset * b.Scale)
+end
+function udimMeta.__eq(a, b) return a.Scale == b.Scale and a.Offset == b.Offset end
+function udimMeta.__tostring(a) return "UDim.new(" .. tostring(a.Scale) .. ", " .. tostring(a.Offset) .. ")" end
+
+function UDim.new(scale, offset)
+	return setmetatable({ __rbxtype = "UDim", Scale = scale or 0, Offset = offset or 0 }, udimMeta)
+end
+local UDim2
+local udim2Meta = {}
+function udim2Meta.__index(self, key)
+	if key == "Width" or key == "Height" then return nil end
+	return nil
+end
+function udim2Meta.__add(a, b) return UDim2.new(a.X.Scale + b.X.Scale, a.X.Offset + b.X.Offset, a.Y.Scale + b.Y.Scale, a.Y.Offset + b.Y.Offset) end
+function udim2Meta.__sub(a, b) return UDim2.new(a.X.Scale - b.X.Scale, a.X.Offset - b.X.Offset, a.Y.Scale - b.Y.Scale, a.Y.Offset - b.Y.Offset) end
+function udim2Meta.__mul(a, b)
+	if type(b) == "number" then return UDim2.new(a.X.Scale * b, a.X.Offset * b, a.Y.Scale * b, a.Y.Offset * b) end
+	return UDim2.new(a.X.Scale * b.X.Scale, a.X.Offset * b.X.Scale, a.Y.Scale * b.Y.Scale, a.Y.Offset * b.Y.Scale)
+end
+function udim2Meta.__eq(a, b) return a.X.Scale == b.X.Scale and a.X.Offset == b.X.Offset and a.Y.Scale == b.Y.Scale and a.Y.Offset == b.Y.Offset end
+function udim2Meta.__tostring(a) return "UDim2.new(" .. tostring(a.X.Scale) .. ", " .. tostring(a.X.Offset) .. ", " .. tostring(a.Y.Scale) .. ", " .. tostring(a.Y.Offset) .. ")" end
+
+UDim2 = {}
+function UDim2.new(a, b, c, d)
+	local value = setmetatable({ __rbxtype = "UDim2" }, udim2Meta)
+	value.X = UDim.new(a, b)
+	value.Y = UDim.new(c, d)
+	return value
+end
+function UDim2.fromScale(x, y) return UDim2.new(x, 0, y or 0, 0) end
 function UDim2.fromOffset(x, y) return UDim2.new(0, x or 0, 0, y or 0) end
 
-local Vector2 = {}
-function Vector2.new(x, y) return { __rbxtype = "Vector2", X = x or 0, Y = y or 0 } end
+local Vector2, Vector3
+local vector2Meta = {}
+function vector2Meta.__index(self, key)
+	if key == "Magnitude" or key == "Magic" then
+		return math.sqrt((self.X or 0) ^ 2 + (self.Y or 0) ^ 2)
+	end
+	if key == "Unit" then return Vector3.new(0, 0, 0) end
+	return nil
+end
+function vector2Meta.__add(a, b) return Vector2.new((a.X or 0) + (b.X or 0), (a.Y or 0) + (b.Y or 0)) end
+function vector2Meta.__sub(a, b) return Vector2.new((a.X or 0) - (b.X or 0), (a.Y or 0) - (b.Y or 0)) end
+function vector2Meta.__mul(a, b)
+	if type(b) == "number" then return Vector2.new((a.X or 0) * b, (a.Y or 0) * b) end
+	return Vector2.new((a.X or 0) * (b.X or 0), (a.Y or 0) * (b.Y or 0))
+end
+function vector2Meta.__div(a, b) return Vector2.new((a.X or 0) / b, (a.Y or 0) / b) end
+function vector2Meta.__unm(a) return Vector2.new(-(a.X or 0), -(a.Y or 0)) end
+function vector2Meta.__eq(a, b) return a.X == b.X and a.Y == b.Y end
+function vector2Meta.__tostring(a) return "Vector2.new(" .. tostring(a.X) .. ", " .. tostring(a.Y) .. ")" end
+
+Vector2 = {}
+function Vector2.new(x, y)
+	return setmetatable({ __rbxtype = "Vector2", X = x or 0, Y = y or 0 }, vector2Meta)
+end
 Vector2.zero = Vector2.new(0, 0)
-local Vector3 = {}
-function Vector3.new(x, y, z) return { __rbxtype = "Vector3", X = x or 0, Y = y or 0, Z = z or 0 } end
+local vectorMeta = {}
+function vectorMeta.__index(self, key)
+	if key == "Magnitude" then
+		return math.sqrt((self.X or 0) ^ 2 + (self.Y or 0) ^ 2 + (self.Z or 0) ^ 2)
+	end
+	if key == "Unit" then
+		local mag = math.sqrt((self.X or 0) ^ 2 + (self.Y or 0) ^ 2 + (self.Z or 0) ^ 2)
+		if mag == 0 then return Vector3.new(0, 0, 0) end
+		return Vector3.new(self.X / mag, self.Y / mag, self.Z / mag)
+	end
+	if key == "Dot" then return function(a, b) return (a.X or 0) * (b.X or 0) + (a.Y or 0) * (b.Y or 0) + (a.Z or 0) * (b.Z or 0) end end
+	if key == "Cross" then return function(a, b) return Vector3.new((a.Y or 0) * (b.Z or 0) - (a.Z or 0) * (b.Y or 0), (a.Z or 0) * (b.X or 0) - (a.X or 0) * (b.Z or 0), (a.X or 0) * (b.Y or 0) - (a.Y or 0) * (b.X or 0)) end end
+	if key == "Lerp" then return function(a, b, t) return Vector3.new((a.X or 0) + ((b.X or 0) - (a.X or 0)) * (t or 0), (a.Y or 0) + ((b.Y or 0) - (a.Y or 0)) * (t or 0), (a.Z or 0) + ((b.Z or 0) - (a.Z or 0)) * (t or 0)) end end
+	if key == "ToWorldSpace" then return function(a) return a.X, a.Y, a.Z end end
+	return nil
+end
+function vectorMeta.__add(a, b) return Vector3.new((a.X or 0) + (b.X or 0), (a.Y or 0) + (b.Y or 0), (a.Z or 0) + (b.Z or 0)) end
+function vectorMeta.__sub(a, b) return Vector3.new((a.X or 0) - (b.X or 0), (a.Y or 0) - (b.Y or 0), (a.Z or 0) - (b.Z or 0)) end
+function vectorMeta.__mul(a, b)
+	if type(b) == "number" then return Vector3.new((a.X or 0) * b, (a.Y or 0) * b, (a.Z or 0) * b) end
+	return Vector3.new((a.X or 0) * (b.X or 0), (a.Y or 0) * (b.Y or 0), (a.Z or 0) * (b.Z or 0))
+end
+function vectorMeta.__div(a, b)
+	if type(b) == "number" then return Vector3.new((a.X or 0) / b, (a.Y or 0) / b, (a.Z or 0) / b) end
+	return Vector3.new((a.X or 0) / (b.X or 1), (a.Y or 0) / (b.Y or 1), (a.Z or 0) / (b.Z or 1))
+end
+function vectorMeta.__unm(a) return Vector3.new(-(a.X or 0), -(a.Y or 0), -(a.Z or 0)) end
+function vectorMeta.__eq(a, b) return a.X == b.X and a.Y == b.Y and a.Z == b.Z end
+function vectorMeta.__tostring(a) return "Vector3.new(" .. tostring(a.X) .. ", " .. tostring(a.Y) .. ", " .. tostring(a.Z) .. ")" end
+
+Vector3 = {}
+function Vector3.new(x, y, z)
+	return setmetatable({ __rbxtype = "Vector3", X = x or 0, Y = y or 0, Z = z or 0 }, vectorMeta)
+end
 Vector3.zero = Vector3.new(0, 0, 0)
 
 local TweenInfo = {}
@@ -249,13 +388,134 @@ end
 function Font.new(family, style, weight)
 	return { __rbxtype = "Font", Family = tostring(family or "Gotham"), Style = tostring(style or "Normal"), Weight = weight or 0 }
 end
+
+local mockCFrame
+local cframeMeta = {}
+cframeMeta.__index = function(self, key)
+	if key == "Position" then return Vector3.new(self.x or 0, self.y or 0, self.z or 0) end
+	if key == "LookVector" then return Vector3.new(-1, 0, 0) end
+	if key == "RightVector" then return Vector3.new(0, 0, 1) end
+	if key == "UpVector" then return Vector3.new(0, 1, 0) end
+	if key == "Rotation" then return mockCFrame(0, 0, 0) end
+	if key == "X" then return self.x or 0 end
+	if key == "Y" then return self.y or 0 end
+	if key == "Z" then return self.z or 0 end
+	if key == "Inverse" then
+		return function(other) return mockCFrame(-(other.x or 0), -(other.y or 0), -(other.z or 0)) end
+	end
+	if key == "ToWorldSpace" or key == "PointToWorldSpace" or key == "VectorToWorldSpace" then
+		return function(other, value) return value end
+	end
+	if key == "ToObjectSpace" or key == "PointToObjectSpace" or key == "VectorToObjectSpace" then
+		return function(other, value) return value end
+	end
+	if key == "Lerp" then
+		return function(other, goal, alpha) return goal end
+	end
+	if key == "GetOrientation" then
+		return function() return 0, 0, 0 end
+	end
+	if key == "Orbit" or key == "Pivot" then
+		return function() return mockCFrame() end
+	end
+	return nil
+end
+cframeMeta.__mul = function(a, b)
+	if typeof(b) == "Vector3" then
+		return Vector3.new((a.x or 0) + (b.X or 0), (a.y or 0) + (b.Y or 0), (a.z or 0) + (b.Z or 0))
+	end
+	return mockCFrame((a.x or 0) + (b.x or 0), (a.y or 0) + (b.y or 0), (a.z or 0) + (b.z or 0))
+end
+cframeMeta.__add = cframeMeta.__mul
+cframeMeta.__tostring = function(self) return "CFrame.new(" .. tostring(self.x) .. ", " .. tostring(self.y) .. ", " .. tostring(self.z) .. ")" end
+
+function mockCFrame(x, y, z)
+	return setmetatable({ __rbxtype = "CFrame", x = x or 0, y = y or 0, z = z or 0 }, cframeMeta)
+end
+
 local CFrame = {}
-function CFrame.new(...) return { __rbxtype = "CFrame" } end
-function CFrame.lookAt(...) return { __rbxtype = "CFrame" } end
+function CFrame.new(...) local a = { ... } return mockCFrame(a[1], a[2], a[3]) end
+function CFrame.lookAt(at, look, up) return mockCFrame(0, 3, 0) end
+CFrame.identity = mockCFrame()
+CFrame.Angles = function() return mockCFrame() end
+
+
+------------------------------------------------------------------ more rbx types
+PhysicalProperties = {}
+function PhysicalProperties.new(density, friction, elasticity, frictionWeight, elasticityWeight)
+	return { __rbxtype = "PhysicalProperties", Density = density or 1, CustomPhysics = true }
+end
+
+NumberRange = {}
+function NumberRange.new(min, max) return { __rbxtype = "NumberRange", Min = min or 0, Max = max or min or 0 } end
+
+Ray = {}
+function Ray.new(origin, direction, length)
+	return { __rbxtype = "Ray", Origin = origin or Vector3.new(), Direction = direction or Vector3.new(0, -1, 0), Length = length or 1 }
+end
+
+Faces = {}
+function Faces.new(value) return { __rbxtype = "Faces", Value = value or 0 } end
+Axes = {}
+function Axes.new(value) return { __rbxtype = "Axes", Value = value or 0 } end
+
+BrickColor = {}
+local brickCache = {}
+function BrickColor.new(name)
+	local key = tostring(name)
+	if brickCache[key] then return brickCache[key] end
+	local value = setmetatable({
+		__rbxtype = "BrickColor", Name = key, Number = 1,
+		Color = Color3.fromRGB(163, 162, 165),
+	}, { __index = function(self, key2)
+		if key2 == "r" then return function(self2) return self2.Color.r end end
+		if key2 == "g" then return function(self2) return self2.Color.g end end
+		if key2 == "b" then return function(self2) return self2.Color.b end end
+		return nil
+	end })
+	brickCache[key] = value
+	return value
+end
+function BrickColor.random() return BrickColor.new("Medium stone grey") end
+for _, name in ipairs({ "White", "Black", "Red", "Blue", "Green", "NewYellol", "ReallyBlack", "ReallyWhite",
+	"Dark stone grey", "Medium stone grey", "Liger orange", "Crimson", "Maroon", "Navy", "Bright blue",
+	"Bright green", "Bright red", "Bright yellow", "Earth orange", "Hot pink", "Lilac", "Mint", "Pastel blue" }) do
+	BrickColor[name] = BrickColor.new(name)
+end
+
+RaycastParams = {}
+function RaycastParams.new()
+	return setmetatable({ __rbxtype = "RaycastParams", FilterType = Enum.RaycastFilterType.Exclude,
+		FilterDescendantsInstances = {}, IgnoreWater = false, RaycastDirection = nil }, { __index = function() return nil end })
+end
+OverlapParams = {}
+function OverlapParams.new()
+	return setmetatable({ __rbxtype = "OverlapParams", FilterType = Enum.RaycastFilterType.Exclude,
+		FilterDescendantsInstances = {}, BruteForceAllSlow = false }, { __index = function() return nil end })
+end
+Drawing = {}
+function Drawing.new(kind)
+	local item = { __rbxtype = "Drawing", Kind = kind, Visible = true, Remove = function(self) self.Visible = false end }
+	return setmetatable(item, { __index = function(self, key)
+		if item[key] ~= nil then return item[key] end
+		return nil
+	end, __newindex = function(self, key, value) item[key] = value end })
+end
+
+PathWaypoint = {}
+function PathWaypoint.new(position, state)
+	return { __rbxtype = "PathWaypoint", Position = position or Vector3.new(), Action = state or Enum.HumanoidStateType.Running }
+end
+
+local HumanoidDescription = {}
+function HumanoidDescription.new() return setmetatable({ __rbxtype = "HumanoidDescription" }, { __index = function() return nil end }) end
+
+function workspace_setfallback() end
 
 --------------------------------------------------------------------- instances
 
 local childrenOf = {}
+local created = {}
 local propertyDefaults = {
 	AbsolutePosition = function() return Vector2.new(0, 0) end,
 	AbsoluteSize = function() return Vector2.new(220, 220) end,
@@ -265,6 +525,12 @@ local propertyDefaults = {
 	Size = function() return UDim2.new(0, 0, 0, 0) end,
 	AnchorPoint = function() return Vector2.new(0, 0) end,
 	LayoutOrder = function() return 1 end,
+	ViewportSize = function() return Vector2.new(1280, 720) end,
+	CFrame = function() return mockCFrame() end,
+	Velocity = function() return Vector3.new(0, 0, 0) end,
+	Rot_velocity = function() return Vector3.new(0, 0, 0) end,
+	FieldOfView = function() return 70 end,
+	Character = function() return nil end,
 	CanvasPosition = function() return Vector2.new(0, 0) end,
 	CanvasSize = function() return UDim2.new(0, 0, 0, 0) end,
 	ZIndex = function() return 1 end,
@@ -299,7 +565,7 @@ local function newSignal()
 			}
 		end,
 		Once = function(self, fn) return signal:Connect(fn) end,
-		Wait = function() return nil end,
+		Wait = function(self) return sleep(nil) end,
 		Fire = function(self, ...)
 			for _, fn in ipairs(handlers) do fn(...) end
 		end,
@@ -387,13 +653,74 @@ methods.TweenTo = function() end
 methods.GetAttribute = function() return nil end
 methods.SetAttribute = function() end
 
+
+-- Boot-mode catch-all: an unknown Capitalised key is treated as a world child, so
+-- the script can walk a game tree the harness never modelled. The returned node is
+-- an Instance *and* callable, so obj:Method() and obj.Child.Position both work.
+-- Only enabled by MOCK_AUTO_STUB, so the strict drivers still fail loudly.
+local wildcard
+local function looksLikeName(key)
+	return type(key) == "string" and #key > 1 and key:sub(1, 1) == string.upper(key:sub(1, 1))
+end
+
+local function wildcardNode(name)
+	local base = Instance.new("Folder")
+	base.Name = tostring(name)
+	local meta = {
+		__index = function(self, key)
+			local value = instanceMeta.__index(self, key)
+			if value ~= nil then return value end
+			if looksLikeName(key) then return wildcard(key) end
+			return function() return nil end
+		end,
+		__newindex = function(self, key, value) instanceMeta.__newindex(self, key, value) end,
+		__call = function(self, ...) return nil end,
+		__tostring = function(self) return tostring(name) end,
+		__eq = function(a, b) return a == b end,
+		-- the script treats missing game data as numbers/strings in places, so a
+		-- wildcard has to survive arithmetic, concatenation and comparison too
+		__mul = function(a, b) if type(b) == "number" then return b * 0.5 end return 0.5 end,
+		__div = function(a, b) if type(b) == "number" and b ~= 0 then return 0.5 / b end return 0.5 end,
+		__add = function(a, b) if type(b) == "number" then return 0.5 + b end return 0.5 end,
+		__sub = function(a, b) if type(b) == "number" then return 0.5 - b end return 0.5 end,
+		__mod = function() return 0 end,
+		__pow = function() return 1 end,
+		__unm = function() return -0.5 end,
+		__concat = function(a, b) if type(b) == "string" then return b end return tostring(name) end,
+		__len = function() return 0 end,
+		__lt = function() return false end,
+		__le = function() return false end,
+	}
+	return setmetatable(base, meta)
+end
+
+function wildcard(name)
+	return wildcardNode(name)
+end
+
 local guiClasses = {
 	Frame = true, ScrollingFrame = true, ViewportFrame = true, TextLabel = true, TextButton = true,
 	TextBox = true, ImageLabel = true, ImageButton = true, ScreenGui = true, BillboardGui = true,
 	SurfaceGui = true, CanvasGroup = true,
 }
 
-local instanceMeta = {}
+
+-- MOCK_AUTO_STUB lets the boot driver get past plain Roblox API that this harness
+-- has not modelled (CFrame maths, humanoids, raycasts...). Library objects are
+-- plain tables, so a missing facade method still errors loudly -- which is the
+-- whole point of the boot run.
+local function autoStub(key)
+	local name = tostring(key)
+	if name:sub(1, 3) == "Get" or name:sub(1, 4) == "Find" or name:sub(1, 5) == "Query" or name:sub(1, 4) == "Rayc" then
+		return function() return {} end
+	end
+	if name:sub(1, 2) == "Is" or name:sub(1, 3) == "Has" then
+		return function() return false end
+	end
+	return function() return nil end
+end
+
+instanceMeta = {}
 
 function instanceMeta.__index(instance, key)
 	if methods[key] ~= nil then return methods[key] end
@@ -412,6 +739,10 @@ function instanceMeta.__index(instance, key)
 		return cache[key]
 	end
 	if guiClasses[instance.__class] and key == "Parent" then return props and props.Parent end
+	if MOCK_AUTO_STUB then
+		if looksLikeName(key) then return wildcardNode(key) end
+		return autoStub(key)
+	end
 	return nil
 end
 
@@ -460,10 +791,110 @@ function Instance.new(className)
 		__props = { Name = className, Parent = nil },
 	}, instanceMeta)
 	childrenOf[instance] = {}
+	table.insert(created, instance)
 	return instance
 end
 
 --------------------------------------------------------------------- services
+
+-- extra executor / Roblox globals the script reaches for
+if tick == nil then
+	function tick() return os.clock() end
+end
+if time == nil then
+	function time() return os.clock() end
+end
+if wait == nil then
+	function wait(seconds) return sleep(seconds) end
+end
+if spawn == nil then
+	function spawn(fn, ...) return schedule(fn, nil, { ... }) end
+end
+if delay == nil then
+	function delay(seconds, fn, ...) return schedule(fn, seconds, { ... }) end
+end
+if newproxy == nil then
+	function newproxy() return setmetatable({}, {}) end
+end
+if getnilreferences == nil then
+	function getnilreferences() return {} end
+end
+if firetouchinterest == nil then
+	function firetouchinterest() end
+end
+if setreadonly == nil then
+	function setreadonly() end
+end
+if isreadonly == nil then
+	function isreadonly() return false end
+end
+if gethiddenproperty == nil then
+	function gethiddenproperty() return nil end
+end
+if sethiddenproperty == nil then
+	function sethiddenproperty() return false end
+end
+if getproperties == nil then
+	function getproperties() return {} end
+end
+if getinstances == nil then
+	function getinstances() return {} end
+end
+if getclosedbeads == nil then
+	function getclosedbeads() return {} end
+end
+if getloadedmodules == nil then
+	function getloadedmodules() return {} end
+end
+if getconnections == nil then
+	function getconnections() return {} end
+end
+if fire_signal == nil then
+	function fire_signal() end
+end
+if getscriptbytecode == nil then
+	function getscriptbytecode() return "" end
+end
+if setscript == nil then
+	function setscript() end
+end
+if checkcaller == nil then
+	function checkcaller() return true end
+end
+if iscclosure == nil then
+	function iscclosure() return false end
+end
+if islclosure == nil then
+	function islclosure() return false end
+end
+if getinfo == nil then
+	function getinfo() return {} end
+end
+if getconstants == nil then
+	function getconstants() return {} end
+end
+if setconstants == nil then
+	function setconstants() end
+end
+if decompile == nil then
+	function decompile() return "" end
+end
+if disassemble == nil then
+	function disassemble() return {} end
+end
+if dumpstring == nil then
+	function dumpstring() return "" end
+end
+if getgc == nil then
+	function getgc() return {} end
+end
+if getregistry == nil then
+	function getregistry() return {} end
+end
+if hookfunction == nil then
+	function hookfunction(fn) return fn end
+end
+
 
 local services = {}
 local serviceMethods = {}
@@ -626,6 +1057,31 @@ serviceMethods.HttpService = {
 }
 guidCounter = 0
 
+-- Stats is a nested read-only tree in Roblox; model it as self-similar nodes.
+local function makeStat(name)
+	local node = setmetatable({
+		Name = name,
+		GetValue = function() return 24 end,
+		GetMaxValue = function() return 100 end,
+		SetValue = function() end,
+	}, {
+		__index = function(self, key)
+			if type(key) == "string" then return makeStat(key) end
+			return nil
+		end,
+		__call = function(self) return 24 end,
+		__tostring = function(self) return "Stats." .. tostring(name) end,
+	})
+	return node
+end
+serviceMethods.Stats = {
+	Network = makeStat("Network"),
+	Workspace = makeStat("Workspace"),
+	Players = makeStat("Players"),
+	JobHealth = makeStat("JobHealth"),
+	DirectoryTreeHeight = makeStat("DirectoryTreeHeight"),
+}
+
 serviceMethods.UserInputService = {
 	TouchEnabled = false,
 	KeyboardEnabled = true,
@@ -662,6 +1118,13 @@ serviceMethods.StarterGui = {
 	SetCoreGuiEnabled = function() end, GetCore = function() return {} end,
 }
 serviceMethods.SoundService = {}
+serviceMethods.Debris = {
+	AddItem = function(self, object, time)
+		if type(object) == "table" and object.Destroy then
+			-- the harness runs synchronously; leave the instance alone
+		end
+	end,
+}
 serviceMethods.CoreGui = {}
 serviceMethods.Workspace = {}
 serviceMethods.Lightning = {}
@@ -677,7 +1140,8 @@ local function makeService(name)
 	services[name] = service
 	setmetatable(service, {
 		__index = function(self, key)
-			if overrides[key] ~= nil then return overrides[key] end
+			if childrenOf[service] and childrenOf[service][key] ~= nil then end
+		if overrides[key] ~= nil then return overrides[key] end
 			if key == "GetPropertyChangedSignal" then
 				return function(self2, prop)
 					local token = "prop:" .. tostring(prop)
@@ -688,10 +1152,31 @@ local function makeService(name)
 			if key == "GetChildren" or key == "GetDescendants" or key == "GetPlayers" then
 				return function() return {} end
 			end
-			if key == "FindFirstChild" or key == "WaitForChild" or key == "FindFirstDescendant" then
-				return function() return nil end
+			if key == "FindFirstChild" then
+				return function(self2, name)
+					for _, child in ipairs(childrenOf[self2] or {}) do
+						if child.Name == name then return child end
+					end
+					return nil
+				end
 			end
-			if key == "FindFirstChildOfClass" then return function() return nil end end
+			if key == "WaitForChild" then
+				return function(self2, name)
+					local found = methods.FindFirstChild(self2, name)
+					if found then return found end
+					-- the harness never yields for game content: hand back a stub
+					return Instance.new("Folder")
+				end
+			end
+			if key == "FindFirstDescendant" then
+				return function(self2, name) return methods.FindFirstDescendant(self2, name) end
+			end
+			if key == "FindFirstChildOfClass" then
+				return function(self2, class) return methods.FindFirstChildOfClass(self2, class) end
+			end
+			if key == "GetChildren" then
+				return function(self2) return childrenOf[self2] or {} end
+			end
 			if key == "IsA" then return function() return false end end
 			if key == "Destroy" or key == "Remove" then return function() end end
 			if type(key) == "string" then
@@ -699,6 +1184,14 @@ local function makeService(name)
 					if signals[key] == nil then signals[key] = newSignal() end
 					return signals[key]
 				end
+			end
+			if MOCK_AUTO_STUB then
+				if looksLikeName(key) then
+					local child = methods.FindFirstChild(service, key)
+					if child then return child end
+					return wildcardNode(key)
+				end
+				return autoStub(key)
 			end
 			return nil
 		end,
@@ -723,6 +1216,11 @@ game = setmetatable({ PlaceId = 6961824067, PlaceVersion = 1, GameId = 1, Name =
 		if key == "Players" then return makeService("Players") end
 		if key == "ReplicatedStorage" then return makeService("ReplicatedStorage") end
 		if key == "GetPlayers" then return function() return {} end end
+		if key == "IsLoaded" then return function() return true end end
+		if key == "GetDescendants" or key == "FindFirstChild" or key == "WaitForChild" then
+			return function() return nil end
+		end
+		if MOCK_AUTO_STUB then return autoStub(key) end
 		return nil
 	end,
 })
@@ -784,5 +1282,59 @@ MockInstances = function() return instanceCount end
 MockServices = services
 MockFilesystem = filesystem
 rawset(_G, "MockInstances", MockInstances)
+MockRun = mockRun
+function MockFind(class, name)
+	for index = #created, 1, -1 do
+		local item = created[index]
+		if rawget(item, "__destroyed") ~= true and item.__class == class and (name == nil or item.Name == name) then
+			return item
+		end
+	end
+	return nil
+end
+
+function MockCount(class, name)
+	local total = 0
+	for _, item in ipairs(created) do
+		if item.__class == class and (name == nil or item.Name == name) then total = total + 1 end
+	end
+	return total
+end
+
+function MockDescendants(root)
+	local total = 0
+	for _, item in ipairs(created) do
+		local node = item
+		local depth = 0
+		while node ~= nil and depth < 64 do
+			if node == root then
+				total = total + 1
+				break
+			end
+			local props = rawget(node, "__props")
+			node = props and props.Parent
+			depth = depth + 1
+		end
+	end
+	return total
+end
+
+function MockAll(class)
+	local out = {}
+	for _, item in ipairs(created) do
+		if rawget(item, "__destroyed") ~= true and item.__class == class then table.insert(out, item) end
+	end
+	return out
+end
+
+function MockLiveInstances()
+	local total = 0
+	for _, item in ipairs(created) do
+		if rawget(item, "__destroyed") ~= true then total = total + 1 end
+	end
+	return total
+end
+
+MockClock = function() return clock end
 
 return true
