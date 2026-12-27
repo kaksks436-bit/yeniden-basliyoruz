@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 
-OPEN = re.compile(r"^sources\.([A-Za-z_][A-Za-z_0-9]*) = \[====\[$", re.M)
+# a module's source may begin on the same line as its assignment, so the anchor is
+# deliberately not anchored to end-of-line
+OPEN = re.compile(r"^sources\.([A-Za-z_][A-Za-z_0-9]*) = \[====\[", re.M)
 CLOSE = "\n]====]\n"
 
 

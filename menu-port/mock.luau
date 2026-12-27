@@ -360,14 +360,62 @@ local function makeEnumItem(enumName, itemName)
 	return item
 end
 
+-- Real Roblox RAISES ("X is not a valid member of \"Enum.Y\"") when an enum is
+-- indexed with an unknown name, and GetEnumItems() reports the true member list.
+-- Modelling that here is what lets the harness catch dynamic-enum-index bugs at all.
+local declaredEnumMembers = {
+	Font = {
+		"Legacy", "Arial", "ArialBold", "SourceSans", "SourceSansBold", "SourceSansLight",
+		"SourceSansItalic", "Bodoni", "Garamond", "Cartoon", "Code", "Highway",
+		"SciFi", "Arcade", "Fantasy", "Antique", "SourceSansSemibold", "Gotham",
+		"GothamMedium", "GothamBold", "GothamBlack", "AmaticSC", "Bangers", "Creepster",
+		"DenkOne", "Fondamento", "FredokaOne", "GrenzeGotisch", "IndieFlower", "JosefinSans",
+		"Jura", "Kalam", "LuckiestGuy", "Merriweather", "Michroma", "Nunito",
+		"Oswald", "PatrickHand", "PermanentMarker", "Roboto", "RobotoCondensed", "RobotoMono",
+		"Sarpanch", "SpecialElite", "TitilliumWeb", "Ubuntu", "BuilderSans", "BuilderSansMedium",
+		"BuilderSansBold", "BuilderSansExtraBold", "Arimo", "ArimoBold", "Unknown",
+	},
+	KeyCode = (function()
+		local out = { "Unknown", "Backspace", "Tab", "Clear", "Return", "Pause", "Escape",
+			"Space", "Quote", "LeftParen", "RightParen", "Comma", "Period", "Slash", "Semicolon",
+			"Colon", "Equals", "LeftBracket", "Backslash", "RightBracket", "Comma", "Tilde",
+			"Insert", "Delete", "Home", "End", "PageUp", "PageDown", "NumLock", "NumSeparator",
+			"ScrollLock", "RightShift", "LeftShift", "RightControl", "LeftControl", "RightAlt",
+			"LeftAlt", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+			"MouseButton1", "MouseButton2", "MouseButton3", "MouseButton4", "MouseButton5",
+			"WheelUp", "WheelDown", "WheelLeft", "WheelRight", "Up", "Down", "Left", "Right" }
+		for code = string.byte("A"), string.byte("Z") do table.insert(out, string.char(code)) end
+		for _, digit in ipairs({ "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven",
+			"Eight", "Nine" }) do table.insert(out, digit) end
+		return out
+	end)(),
+}
+
+-- only these enums reject unknown names
+local strictEnumMembers = { Font = true }
+local declaredMembers = {}
+for enumName, list in pairs(declaredEnumMembers) do
+	local set = {}
+	for _, member in ipairs(list) do set[member] = true end
+	declaredMembers[enumName] = set
+end
+
 Enum = setmetatable({}, {
 	__index = function(_, name)
 		if enumTypes[name] then return enumTypes[name] end
+		local members = declaredMembers[name]
+		local strict = strictEnumMembers[name] == true
 		local enumType = setmetatable({ __rbxtype = "Enum", Name = name }, {
 			__index = function(self, key)
 				if key == "GetEnumItems" then
 					return function()
 						local out = {}
+						if members then
+							for _, member in ipairs(declaredEnumMembers[name]) do
+								table.insert(out, makeEnumItem(name, member))
+							end
+							return out
+						end
 						for id, item in pairs(enumItems) do
 							if id:sub(1, #name + 1) == name .. "." then table.insert(out, item) end
 						end
@@ -376,7 +424,12 @@ Enum = setmetatable({}, {
 					end
 				end
 				if key == "Name" then return name end
-				if type(key) == "string" then return makeEnumItem(name, key) end
+				if type(key) == "string" then
+					if strict and not members[key] then
+						error(([[%s is not a valid member of "Enum.%s"]]):format(key, name), 2)
+					end
+					return makeEnumItem(name, key)
+				end
 				return nil
 			end,
 			__tostring = function() return "Enum." .. name end,
@@ -386,8 +439,46 @@ Enum = setmetatable({}, {
 	end,
 })
 
+-- Font values carry the asset family path ("rbxasset://fonts/families/GothamSSm.json"),
+-- which is exactly the thing that broke the port's theme pipeline in a real client
+local fontFamilyFiles = {
+	Gotham = "GothamSSm",
+	GothamBlack = "GothamSSm",
+	Montserrat = "Montserrat",
+	MontserratMedium = "MontserratMedium",
+	GothamMedium = "GothamMedium",
+	GothamBold = "GothamBold",
+	GothamBlack = "GothamSSm",
+	SourceSans = "SourceSans",
+	SourceSansBold = "SourceSansBold",
+	SourceSansSemibold = "SourceSansSemibold",
+	SourceSansItalic = "SourceSansItalic",
+	BuilderSans = "BuilderSans",
+	BuilderSansBold = "BuilderSansBold",
+	Legacy = "Legacy",
+	Arial = "Arial",
+	ArialBold = "ArialBold",
+	FredokaOne = "FredokaOne",
+	Logofont = "Logofont",
+	MartianMono = "MartianMono",
+	Scibe = "Scibe",
+	Zoneol = "Zoneol",
+}
+
 function Font.fromEnum(value)
-	return { __rbxtype = "Font", Family = tostring(value and value.Name or "Gotham"), Weight = 0, Style = "Normal" }
+	local faceName = tostring((value and value.Name) or "Gotham")
+	local file = fontFamilyFiles[faceName] or faceName
+	return setmetatable({
+		__rbxtype = "Font", Family = "rbxasset://fonts/families/" .. file .. ".json",
+		Weight = 0, Style = "Normal", Name = faceName,
+	}, { __tostring = function(self) return self.Name end })
+end
+
+function Font.new(family, weight, style)
+	return setmetatable({
+		__rbxtype = "Font", Family = tostring(family or "rbxasset://fonts/families/GothamSSm.json"),
+		Weight = weight or 0, Style = style or "Normal",
+	}, { __tostring = function(self) return tostring(self.Family) end })
 end
 function Font.new(family, style, weight)
 	return { __rbxtype = "Font", Family = tostring(family or "Gotham"), Style = tostring(style or "Normal"), Weight = weight or 0 }

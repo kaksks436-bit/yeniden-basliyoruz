@@ -28,6 +28,36 @@ end)
 
 local lib = _G.__lib
 
+-- The exact chain that killed a real client.  Main installs its fixed palette through
+-- ThemeManager, ThemeManager stores a Font *value* on Library.Scheme, and the facade then
+-- indexed Enum.Font with that value's family asset path.  In Roblox an unknown enum name
+-- RAISES, so the error escaped requireModule("Main"), whose failure path destroys the UI:
+-- Valkyrie:1984 __newindex <- Valkyrie:3767 <- ThemeManager:465 SetDefaultTheme <- Main.
+step("ThemeManager:SetDefaultTheme survives the facade", function()
+	local themeManager = requireModule("ThemeManager")
+	themeManager:SetLibrary(lib)
+	local ok, err = pcall(function()
+		themeManager:SetDefaultTheme({
+			BackgroundColor = Color3.fromRGB(20, 20, 20),
+			MainColor = Color3.fromRGB(35, 35, 35),
+			AccentColor = Color3.fromRGB(200, 25, 35),
+			OutlineColor = Color3.fromRGB(90, 24, 32),
+			FontColor = Color3.fromRGB(235, 235, 235),
+			FontFace = "Gotham",
+		})
+	end)
+	assert(ok, "SetDefaultTheme must not raise: " .. tostring(err))
+	assert(typeof(lib.Font) == "EnumItem" and lib.Font.Name == "Gotham",
+		"the font has to survive the swap, got " .. tostring(lib.Font and lib.Font.Name))
+	assert(typeof(lib.FontFace) == "Font", "FontFace stays a Font value")
+	-- a theme file may name a font FAMILY ("GothamSSm") instead of an enum member
+	local okFamily = pcall(function()
+		themeManager:SetDefaultTheme({ BackgroundColor = "#141414", FontFace = "GothamSSm" })
+	end)
+	assert(okFamily, "a family-name theme must fall back instead of raising")
+	assert(typeof(lib.Font) == "EnumItem" and lib.Font ~= nil, "font is always a real member after a bad name")
+end)
+
 step("Main: CreateWindow exactly as the script calls it", function()
 	Window = lib:CreateWindow({
 		Title = "<b>VALKYRIE</b>",
