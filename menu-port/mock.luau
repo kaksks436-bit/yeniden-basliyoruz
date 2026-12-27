@@ -405,7 +405,9 @@ Enum = setmetatable({}, {
 		if enumTypes[name] then return enumTypes[name] end
 		local members = declaredMembers[name]
 		local strict = strictEnumMembers[name] == true
-		local enumType = setmetatable({ __rbxtype = "Enum", Name = name }, {
+		-- no raw Name field: Roblox's EnumType sends every string index through its
+		-- member lookup, so a raw field here would hide the raise from __index
+		local enumType = setmetatable({ __rbxtype = "Enum" }, {
 			__index = function(self, key)
 				if key == "GetEnumItems" then
 					return function()
@@ -423,7 +425,14 @@ Enum = setmetatable({}, {
 						return out
 					end
 				end
-				if key == "Name" then return name end
+				-- An EnumType is NOT an EnumItem: it has no Name/Value/EnumType
+				-- property, and Roblox resolves such an index as a member lookup, so
+				-- `Enum.Font.Name` raises.  The port once built cache keys out of
+				-- `enumType.Name` and crashed every CreateWindow in a real client while
+				-- this mock happily returned the enum name.
+				if key == "Name" or key == "Value" or key == "EnumType" then
+					error(([[%s is not a valid member of "Enum.%s"]]):format(key, name), 2)
+				end
 				if type(key) == "string" then
 					if strict and not members[key] then
 						error(([[%s is not a valid member of "Enum.%s"]]):format(key, name), 2)

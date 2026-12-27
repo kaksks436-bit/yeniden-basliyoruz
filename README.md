@@ -128,6 +128,34 @@ görünmez.
    GothamSSm.json`) üretiyor. Bu sayede hata sınıffı harness'te de görünüyor; düzeltmeyi
    geri alırsanız `theme pipeline` adımı **birebir bu mesajla** kırmızıya dönüyor.
 
+### İkinci gerçek istemci hatası: EnumType'ın kendi özelliği yok
+
+İlk düzeltme sonrası hata kutusu bu sefer portun kendi helper'ını gösterdi:
+
+```
+Name is not a valid member of "Enum.Font"
+  Resonance/Valkyrie:1963 function enumMember
+  Resonance/Valkyrie:3770 function CreateWindow
+```
+
+Sebep: `enumMember` cache anahtarını `tostring(enumType.Name)` ile kuruyordu. Roblox'ta bir
+**EnumType** bir EnumItem değildir; `Name`/`Value`/`EnumType` özelliği yoktur ve bu isimdeki
+bir indeks **üye araması** olarak çözümlenir, yani hata fırlatır. Mock'un enum tipi ham bir
+`Name = name` alanı taşıdığı için `__index`'e hiç ulaşmıyordu; harness bunu göremedi. İki
+hatanın ortak dersi: **mock'un sadakati, testlerin yakalayabildiği hata sayısının tavanıdır.**
+
+- `enumMember(enumName, enumType, name)` artık enum'un adını **düz string** parametre olarak
+  alıyor ve enum'a hiç sormuyor; bulunan değeri `typeof(member) == "EnumItem"` ile doğruluyor.
+- Mock: EnumType'ın ham `Name` alanı kaldırıldı ve `Name`/`Value`/`EnumType` indeksleri gerçek
+  Roblox gibi patlıyor. `luau-drive.lua` bu semantiği de sabitliyor (ham alan geri gelirse
+  sürücü lane'i kırmızıya dönüyor — doğrulandı).
+- `build.py`'ye **font audit** aşaması eklendi: port ve üretilen script içindeki her statik
+  `Enum.Font.<X>` adı Roblox'un gerçek 53 üyeli Font enumuna karşı kontrol ediliyor (mock'un
+  listesiyle aynı kaynak); yani bir yazım hatası artık derleme kapısında yakalanıyor.
+- `VALKYRIEFontMember` helper'ı da `typeof(member) == "EnumItem"` kontrolüyle sertleştirildi:
+  `FontFace = "GetEnumItems"` gibi bir değer metod nesnesi döndürüp `Font.fromEnum`'u
+  patlatamasın.
+
 Ayrıca `menu-port/integrate.lua`daki `ThemeManager:SetDefaultTheme survives the facade`
 adımı, kullanıcının hatasındaki tam zinciri (ThemeManager → facade → font) test ediyor.
 
@@ -161,7 +189,9 @@ fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return 
 2026-12-27 itibarıyla dördü de yeşil: Luau derleme OK, `SMOKE OK (432 instances)`,
 `LUAU DRIVER: 22 passed, 0 failed`,
 `INTEGRATION: 12 passed, 0 failed` ve `VERDICT: MENU BUILT | checks 15/15`
-(target actions dispatch + font/enum hattı dahil).
+(target actions dispatch + font/enum hattı dahil). Derleme kapısı ayrıca iki şeyi daha
+doğruluyor: 6 dinamik `Enum.Font` erişiminin hepsinin guard'a bağlandığı ve porttaki her
+statik `Enum.Font.<X>` adının gerçek Roblox üyesi olduğu.
 
 > **Not:** Bu testler Roblox içinde çalıştırılmadı; Lua VM'i ve Roblox API'sinin
 > taklitleri (mock) üzerinden doğrulandı. Gerçek istemcide görsel/performans

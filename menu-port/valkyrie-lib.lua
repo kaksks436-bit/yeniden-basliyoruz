@@ -139,26 +139,28 @@ local schemeAlias = {
 	Outline = "OutlineColor",
 }
 
--- Indexing an enum with a name Roblox does not know RAISES ("X is not a valid member
--- of \"Enum.Font\"") rather than returning nil.  Themes, save files and Font values all
--- hand names to this module, so every dynamic enum lookup goes through enumMember.
+-- Roblox raises ("X is not a valid member of "Enum.Font"") whenever an enum is indexed
+-- with a name it does not know -- it never returns nil, so an `or fallback` written after
+-- a dynamic index is dead code.  Worse, an EnumType is not an EnumItem: it has no Name,
+-- Value or EnumType property, and such an index is resolved as a member lookup, so asking
+-- an enum type for its own name raises too.  That is how the first version of this fix
+-- broke startup on its own (Valkyrie:1963 enumMember).  Themes, save files and Font values
+-- all hand names to this module, so every dynamic lookup goes through enumMember, which
+-- is given the enum's name as a plain string and never asks the enum for one.
 local memberCache = {}
 
-local function enumMember(enumType, name)
+local function enumMember(enumName, enumType, name)
 	if enumType == nil or type(name) ~= "string" or name == "" then return nil end
-	local cacheKey = tostring(enumType.Name) .. "." .. name
+	local cacheKey = enumName .. "." .. name
 	local cached = memberCache[cacheKey]
 	if cached ~= nil then return cached == false and nil or cached end
-	local found = nil
-	local ok, items = pcall(function() return enumType:GetEnumItems() end)
-	if ok and type(items) == "table" then
-		for _, item in ipairs(items) do
-			memberCache[tostring(enumType.Name) .. "." .. item.Name] = item
-			if item.Name == name then found = item end
-		end
+	local ok, member = pcall(function() return enumType[name] end)
+	if ok and member ~= nil and typeof(member) == "EnumItem" then
+		memberCache[cacheKey] = member
+		return member
 	end
-	memberCache[cacheKey] = found or false
-	return found
+	memberCache[cacheKey] = false
+	return nil
 end
 
 -- a Font value reports its family as an asset path, never as an enum name, and some
@@ -203,7 +205,7 @@ local function fontEnum(value)
 		table.insert(candidates, 1, fontFamilies[path] or path)
 	end
 	for _, candidate in ipairs(candidates) do
-		local found = enumMember(Enum.Font, candidate)
+		local found = enumMember("Font", Enum.Font, candidate)
 		if found ~= nil then return found end
 	end
 	return nil
@@ -536,7 +538,7 @@ local function pickerDown(self)
 	if special ~= nil then
 		return UserInputService:IsMouseButtonPressed(special)
 	end
-	local code = enumMember(Enum.KeyCode, self.Value)
+	local code = enumMember("KeyCode", Enum.KeyCode, self.Value)
 	return code ~= nil and UserInputService:IsKeyDown(code)
 end
 

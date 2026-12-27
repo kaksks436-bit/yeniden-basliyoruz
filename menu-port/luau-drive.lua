@@ -281,6 +281,15 @@ step("font resolution is total", function()
 	assert(okRaw == false and string.find(tostring(rawError), "valid member", 1, true) ~= nil,
 		"the mock must reproduce Roblox's raising enum index")
 	assert(Enum.Font.Gotham ~= nil, "a known member still indexes")
+	-- an EnumType is not an EnumItem: it has no Name/Value/EnumType property, and Roblox
+	-- treats such an index as a member lookup, so each of these raises
+	for _, property in ipairs({ "Name", "Value", "EnumType" }) do
+		local okProperty = pcall(function() return Enum.Font[property] end)
+		assert(okProperty == false, "mock: Enum.Font." .. property .. " must raise, not return a value")
+	end
+	assert(#Enum.Font:GetEnumItems() > 40, "GetEnumItems still enumerates the real members")
+	local okKey = pcall(function() return Enum.KeyCode.RightShift.EnumType == Enum.KeyCode end)
+	assert(okKey, "EnumItem.EnumType is a real property and stays readable")
 
 	local okScheme = pcall(function()
 		lib.Scheme = { Font = Font.fromEnum(Enum.Font.GothamMedium) }
