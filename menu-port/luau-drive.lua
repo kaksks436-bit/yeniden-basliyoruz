@@ -384,6 +384,105 @@ step("notify + consumer call sites", function()
 	end
 end)
 
+step("row layout is clean", function()
+	-- A professional menu is mostly arithmetic: nothing may reach under its control, and a
+	-- section must be tall enough to hold what it opens.  The colour picker used to open to
+	-- a fixed 128px with 160px of content, so its last rows painted over the next control.
+	local probe = tab:AddLeftGroupbox("Layout probe", "square")
+	local holder = probe.BoxHolder
+	assert(holder ~= nil, "the probe section needs its row holder")
+
+	local section, title
+	local node = holder
+	for _ = 1, 5 do
+		if node == nil then break end
+		title = node:FindFirstChild("GroupTitle")
+		if title ~= nil then section = node break end
+		node = node.Parent
+	end
+	assert(title ~= nil, "every section keeps a GroupTitle header")
+	assert(title:IsA("TextLabel"), "the header stays a label so theming can reach it")
+	assert(title.TextWrapped == false, "a section header that wraps shoves the first row down")
+	assert(title.TextTruncate == Enum.TextTruncate.AtEnd, "long titles must truncate")
+	assert(title.Size.Y.Offset >= 24, "the header needs a real row, got " .. title.Size.Y.Offset)
+	assert(title.AutomaticSize == Enum.AutomaticSize.None, "the header must not auto-size")
+	assert(section.BorderSizePixel == 0, "sections are flat cards, no 1px borders")
+
+	-- rows reserve a pixel column for their control instead of a scale slice
+	local function stackOf(frame)
+		return frame and frame:FindFirstChild("TextStack")
+	end
+	local switched = (probe:AddToggle({ Text = "Probe switch", Default = false }).UIElement)
+	local srow = switched.Frame
+	local sstack = stackOf(srow)
+	local switch = srow:FindFirstChildOfClass("TextButton")
+	assert(switch ~= nil, "the switch is a button")
+	assert(switch.Size.X.Offset == 40 and switch.Size.Y.Offset == 20,
+		"switch track is 40x20, got " .. switch.Size.X.Offset .. "x" .. switch.Size.Y.Offset)
+	local knob = nil
+	for _, child in ipairs(switch:GetChildren()) do
+		if child:IsA("Frame") then knob = child end
+	end
+	assert(knob ~= nil, "the switch needs a knob")
+	assert(knob.Size.X.Offset == 14 and knob.Size.Y.Offset == 14, "knob is 14px")
+	local free = srow.Size.X.Scale * 1000 - sstack.Size.X.Offset
+	assert(sstack.Size.X.Scale == 1, "the title block spans the row and gives pixels back")
+	assert(-sstack.Size.X.Offset >= 62, "the title must give up room for the switch, got " .. (-sstack.Size.X.Offset))
+	assert(sstack.AnchorPoint.Y == 0.5, "row titles sit centred, not top-aligned")
+	assert(sstack.Position.Y.Scale == 0.5, "row titles are anchored to the middle line")
+
+	local picked = probe:AddColorPicker({ Title = "Probe colour", Value = Color3.fromRGB(255, 0, 0) }).UIElement
+	local proot = picked.Frame
+	assert(proot.Size.Y.Offset == 30, "a closed picker is one row, got " .. proot.Size.Y.Offset)
+	picked:Open(true)
+	local open = proot.Size.Y.Offset
+	local editor = picked.Editor
+	assert(editor.Visible == true, "the editor opens")
+	local content = 0
+	for _, child in ipairs(editor:GetChildren()) do
+		if child:IsA("GuiObject") then content += child.Size.Y.Offset end
+	end
+	local editorPad = editor:FindFirstChildOfClass("UIPadding")
+	local chrome = (editorPad and (editorPad.PaddingTop.Offset + editorPad.PaddingBottom.Offset) or 0)
+	assert(editor.Size.Y.Offset >= content + chrome,
+		"the editor must hold its rows: " .. editor.Size.Y.Offset .. " vs " .. (content + chrome))
+	assert(open >= 34 + content + chrome,
+		"the row must grow to the editor it shows, got " .. open .. " for " .. (34 + content + chrome))
+	assert(open >= 164, "an opened picker needs ~166px, got " .. open)
+	local bar = picked.Channels.hue.Bar
+	assert(bar.Size.Y.Offset == 12, "channel tracks are 12px, got " .. bar.Size.Y.Offset)
+	picked.Channels.hue.Place(0)
+	assert(picked.Channels.hue.Knob.Position.X.Offset >= 0, "a knob at 0 may not hang off the left end")
+	picked.Channels.hue.Place(1)
+	assert(picked.Channels.hue.Knob.Position.X.Offset <= 0, "a knob at 1 may not hang off the right end")
+	picked:SetColor(Color3.fromRGB(0, 128, 255), 0.25)
+	local hex = editor:FindFirstChildOfClass("TextLabel")
+	assert(hex ~= nil and hex.Text:find("#0080ff", 1, true) ~= nil,
+		"the picker shows a hex readout, got " .. (hex and hex.Text or "nil"))
+	picked:Open(false)
+	assert(proot.Size.Y.Offset == 30, "closing must give the space back")
+
+	-- a slider keeps its thumb inside the track and its box clear of the title
+	local slid = probe:AddSlider({ Text = "Probe slider", Value = { Min = 0, Max = 10 } })
+	local sliderUI = slid.UIElement or slid
+	local srow2 = sliderUI.Frame
+	local stack2 = stackOf(srow2)
+	assert(-stack2.Size.X.Offset >= 86, "the slider title must clear its value box")
+	local setter = slid.SetValue or sliderUI.Set
+	assert(type(setter) == "function", "a slider is settable")
+	setter(slid, 5)
+	local track = nil
+	local valueBox = nil
+	for _, child in ipairs(srow2:GetChildren()) do
+		if child:IsA("TextBox") then valueBox = child end
+		if child:IsA("TextButton") then track = child end
+	end
+	assert(track ~= nil and valueBox ~= nil, "slider needs a track and a box")
+	assert(track.Size.X.Scale == 1 and track.Size.X.Offset <= -66,
+		"the track must stop before the value box, got " .. track.Size.X.Offset)
+	assert(valueBox.Size.X.Offset <= 56 and valueBox.Size.Y.Offset <= 22, "value box stays small")
+end)
+
 step("draggables", function()
 	local dragged = lib:AddDraggableLabel("Object Info")
 	dragged:SetVisible(false)
