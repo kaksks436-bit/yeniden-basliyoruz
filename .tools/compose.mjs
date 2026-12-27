@@ -34,7 +34,7 @@ function sourcesFromLoader(file) {
 const MODULES = {
   drive: ["Valkyrie"],
   integrate: ["Valkyrie", "Presentation", "Startup", "Neon", "ThemeManager", "SaveManager"],
-  boot: ["Valkyrie", "Library", "ThemeManager", "SaveManager", "Icons", "Presentation", "Startup", "Neon", "Main"],
+  boot: ["Valkyrie", "ThemeManager", "SaveManager", "Icons", "Presentation", "Startup", "Neon", "Main"],
 }[mode];
 
 const fromLoader = mode !== "drive";

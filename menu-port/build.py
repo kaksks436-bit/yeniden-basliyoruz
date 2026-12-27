@@ -21,6 +21,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCRIPT = os.path.join(ROOT, "script")
 OUTPUT = os.path.join(ROOT, "ana-script.lua")
+
+BANNER = (
+    "-- VALKYRIE: combat script running on the Valkyrie interface.\n"
+    "-- Interface build 1.1 (menu-port) -- icons fetched from\n"
+    "-- github.com/mstudio45/lucide-roblox-direct.\n"
+)
 UI = os.path.join(HERE, "valkyrie-ui.lua")
 LIB = os.path.join(HERE, "valkyrie-lib.lua")
 COMBINED = os.path.join(HERE, "valkyrie.lua")
@@ -37,6 +43,8 @@ TARGET_ACTIONS = True
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import onerror  # noqa: E402
+import redesign  # noqa: E402
+import rename  # noqa: E402
 import target_actions  # noqa: E402
 
 # --- dynamic enum lookups ----------------------------------------------------
@@ -209,6 +217,29 @@ def check(pattern, haystack, label, expected=1):
         raise SystemExit("expected %d %s match(es), found %d" % (expected, label, found))
 
 
+DEAD_MODULES = ("Library",)
+
+
+def drop_dead_modules(text):
+    """Delete embedded modules nothing requires any more."""
+    for name in DEAD_MODULES:
+        opener = "sources.%s = [====[" % name
+        if opener not in text:
+            continue
+        if 'requireModule("%s")' % name in text or '"%s"' % name in text:
+            raise SystemExit("prune: something still asks for the %s module" % name)
+        start = text.index(opener)
+        body = start + len(opener)
+        stop = text.index("]====]", body) + len("]====]")
+        # swallow the whole line, including the newline that separated it
+        while stop < len(text) and text[stop] == "\n":
+            stop += 1
+        line_start = text.rfind("\n", 0, start) + 1
+        print("prune: sources.%s removed (%d bytes of dead original code)" % (name, stop - line_start))
+        text = text[:line_start] + text[stop:]
+    return text
+
+
 def main():
     subprocess.run([sys.executable, os.path.join(HERE, "build-ui.py")], check=True, cwd=HERE)
 
@@ -237,6 +268,7 @@ def main():
         target_actions.report()
 
     merged = guard_font_lookups(merged)
+    merged = redesign.apply(merged, check)
     audit_font_usage(merged, "the merged script")
 
     if ON_ERROR_BOX:
@@ -249,9 +281,22 @@ def main():
             raise SystemExit("branding rule found nothing: " + old + " (" + note + ")")
         merged = merged.replace(old, new)
         print("rebrand: %-16s -> %-9s x%-3d %s" % (old, new, found, note))
+    # last pass: the file must not read like machine-restored output, and it must not
+    # carry the upstream project's name, version stamps or cache keys
+    merged = rename.apply(merged, check)
+
     leftovers = _re.findall(r"[Bb][Vv][Cc]", merged)
     if leftovers:
         raise SystemExit("branding incomplete, %d token(s) still contain bvc" % len(leftovers))
+
+    # The original interface module is no longer required by anything (Main takes
+    # "Valkyrie" now), so shipping its 480 KB of verbatim source would be the loudest
+    # possible tell.  Drop it, and refuse to if any module still asks for it.
+    merged = drop_dead_modules(merged)
+
+    # the original file opened with its own brand line; state plainly what this file
+    # is and credit the one third-party asset it really does fetch
+    merged = BANNER + merged[merged.index("\n") + 1:]
 
     io.open(OUTPUT, "w", encoding="utf-8").write(merged)
 

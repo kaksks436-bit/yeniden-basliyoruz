@@ -37,6 +37,56 @@ def extract(path, outdir):
     return names
 
 
+# ---------------------------------------------------------------- visible text
+# The deliverable must not carry the wording of the script it came from.  Checked only on
+# the modules that actually build the menu, so dead code cannot trip it.
+BANNED = [
+    "AddTab(\"Overview\"", "AddTab(\"Character\"", "AddTab(\"Target actions\"",
+    "AddTab(\"Defense\"", "AddTab(\"Bindings\"", "AddTab(\"Preferences\"",
+    "AddTab(\"Appearance\"",
+    'AddLeftGroupbox("Session activity"', 'AddRightGroupbox("About',
+    'AddLeftGroupbox("Protection switches"', 'AddLeftGroupbox("Movement values"',
+    'AddLeftGroupbox("Silent aim controls"', 'AddLeftGroupbox("Color studio"',
+    'AddLeftGroupbox("UI audio"', 'Name = "Configuration"',
+    'Text = "Noclip"', 'Text = "Silent Aim"', 'Text = "Triggerbot"', 'Text = "Server-hop"',
+    'Text = "Unload Script"', 'Text = "Auto Rejoin"', 'Text = "Player ESP"',
+    'Text = "Anti Grab"', 'Text = "Anti Kick"', 'Text = "Fling Method"',
+    'Tooltip = "Makes you', 'Tooltip = "Your exploit', 'Tooltip = "Anti Blob-kill',
+    'Current time: <b>', 'Toggles currently on: <b>', 'Kicked players: <b>',
+    'Elapsed time: <b>', 'PlaceholderText = "Search controls"',
+    'AddDivider("Highlight")', 'AddDivider("Server-Hop Timer")',
+]
+LIVE = ("Valkyrie", "Main", "Neon", "SaveManager", "Presentation", "Bootstrap")
+
+
+def surface(path, names):
+    text = io.open(path, encoding="utf-8").read()
+    pos = 0
+    visible = []
+    while True:
+        match = OPEN.search(text, pos)
+        if not match:
+            break
+        start = match.end()
+        end = text.find(CLOSE, start)
+        if end < 0:
+            break
+        if match.group(1) in LIVE:
+            visible.append(text[start:end])
+        pos = end + len(CLOSE)
+    body = "\n".join(visible)
+    hits = [needle for needle in BANNED if needle in body]
+    if hits:
+        raise SystemExit("surface check: %d original strings survived in the live modules: %s" % (
+            len(hits), ", ".join(hits[:6])))
+    tabs = len(re.findall(r'AddTab\("', body))
+    boxes = len(re.findall(r'Add(?:Left|Right)Groupbox\("[^"]*", "[a-z0-9-]+"\)', body))
+    labels = len(re.findall(r'Text = "[^"]+"', body))
+    print("surface check: no original wording left in %d live modules "
+          "(%d AddTab calls, %d titled sections, %d captions)" % (
+              len(names), tabs, boxes, labels))
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "ana-script.lua")
@@ -47,6 +97,7 @@ def main():
     workdir = tempfile.mkdtemp(prefix="valkyrie-check-")
     try:
         names = extract(target, workdir)
+        surface(target, names)
         argv = ["node", checker, target, os.path.basename(target)]
         for name in names:
             argv += [os.path.join(workdir, name + ".luau"), name]
