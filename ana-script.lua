@@ -175,8 +175,47 @@ local UI = (function()
     -- that drains over its lifetime.  Every row carries an explicit pixel height and every
     -- child is placed in pixels: a parent with AutomaticSize plus scale-sized children is a
     -- layout feedback loop that once turned a single toast into a full-screen column.
-    local NOTIFY_WIDTH, NOTIFY_MAX = 340, 6
-    local NOTIFY_ROW, NOTIFY_TAIL, NOTIFY_CHARS = 26, 13, 37
+    local NOTIFY_WIDTH, NOTIFY_MAX = 404, 6
+    local NOTIFY_ROW, NOTIFY_TAIL, NOTIFY_CHARS = 30, 14, 46
+    local NOTIFY_LINES, NOTIFY_TEXT_X = 4, 116
+    local NOTIFY_TEXT_W = NOTIFY_WIDTH - NOTIFY_TEXT_X - 16
+
+    -- UTF-8 aware measuring.  An emoji is one character and four bytes: counting bytes is
+    -- what used to cut a message mid-glyph and leave a box on the screen.
+    local function glyphStep(raw, index)
+        local byte = string.byte(raw, index)
+        if byte < 0x80 then return 1 end
+        if byte < 0xE0 then return 2 end
+        if byte < 0xF0 then return 3 end
+        return 4
+    end
+
+    local function countGlyphs(raw)
+        local total, index, length = 0, 1, #raw
+        while index <= length do
+            index = index + glyphStep(raw, index)
+            total = total + 1
+        end
+        return total
+    end
+
+    local function notifyLines(body)
+        return math.max(1, math.ceil(countGlyphs(body) / NOTIFY_CHARS))
+    end
+
+    -- the whole message fits, or it is cut at the last word boundary inside the budget
+    local function notifyClip(body)
+        local raw = tostring(body)
+        if notifyLines(raw) <= NOTIFY_LINES then return raw end
+        local budget, index, seen, lastSpace, length = NOTIFY_LINES * NOTIFY_CHARS, 1, 0, 1, #raw
+        while index <= length and seen < budget do
+            if string.byte(raw, index) == 32 then lastSpace = index end
+            index = index + glyphStep(raw, index)
+            seen = seen + 1
+        end
+        if lastSpace > 1 and lastSpace < index then index = lastSpace end
+        return string.sub(raw, 1, index - 1) .. " ..."
+    end
     local notifyLevels = {
         ok = Color3.fromRGB(74, 214, 138),
         warn = Color3.fromRGB(255, 196, 96),
@@ -216,8 +255,8 @@ local UI = (function()
         return value
     end
     local function notifyHeight(body)
-        if #body > NOTIFY_CHARS then return NOTIFY_ROW + NOTIFY_TAIL end
-        return NOTIFY_ROW
+        local lines = math.min(NOTIFY_LINES, notifyLines(body))
+        return math.max(NOTIFY_ROW, 6 + lines * NOTIFY_TAIL + 2)
     end
 
     local function relayout()
@@ -277,25 +316,20 @@ local UI = (function()
         local tagLabel = text(row, tag, 11, accent)
         tagLabel.Font = Enum.Font.GothamMedium
         tagLabel.TextXAlignment = Enum.TextXAlignment.Left
-        tagLabel.Position, tagLabel.Size, tagLabel.ZIndex = UDim2.fromOffset(12, 4), UDim2.fromOffset(94, 18), 22
+        tagLabel.TextYAlignment = Enum.TextYAlignment.Top
+        tagLabel.Position, tagLabel.Size, tagLabel.ZIndex = UDim2.fromOffset(12, 6), UDim2.fromOffset(98, 18), 22
         tagLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
-        local bodyLabel = text(row, string.upper(string.sub(body, 1, NOTIFY_CHARS)), 11, colors.silver)
+        local bodyLabel = text(row, notifyClip(body), 11, colors.silver)
         bodyLabel.Font = Enum.Font.GothamMedium
         bodyLabel.TextXAlignment = Enum.TextXAlignment.Left
-        bodyLabel.Position, bodyLabel.Size, bodyLabel.ZIndex = UDim2.fromOffset(110, 4), UDim2.fromOffset(216, 18), 22
-        bodyLabel.TextTruncate = Enum.TextTruncate.AtEnd
-
-        local tailLabel = nil
-        if height > NOTIFY_ROW then
-            tailLabel = text(row, string.sub(body, NOTIFY_CHARS + 1, NOTIFY_CHARS * 2), 11, colors.muted)
-            tailLabel.Font = Enum.Font.Gotham
-            tailLabel.TextXAlignment = Enum.TextXAlignment.Left
-            tailLabel.Position = UDim2.fromOffset(110, NOTIFY_ROW - 2)
-            tailLabel.Size = UDim2.fromOffset(216, NOTIFY_TAIL - 2)
-            tailLabel.ZIndex = 22
-            tailLabel.TextTruncate = Enum.TextTruncate.AtEnd
-        end
+        bodyLabel.TextYAlignment = Enum.TextYAlignment.Top
+        bodyLabel.TextWrapped = true
+        bodyLabel.TextTruncate = Enum.TextTruncate.None
+        bodyLabel.AutomaticSize = Enum.AutomaticSize.None
+        bodyLabel.Position = UDim2.fromOffset(NOTIFY_TEXT_X, 6)
+        bodyLabel.Size = UDim2.fromOffset(NOTIFY_TEXT_W, math.min(NOTIFY_LINES, notifyLines(body)) * NOTIFY_TAIL)
+        bodyLabel.ZIndex = 22
 
         local fuse = make("Frame", {
             Name = "Fuse", BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 23,
@@ -323,10 +357,10 @@ local UI = (function()
         local handle = { Frame = row, Level = level }
 
         local function repaint()
-            bodyLabel.Text = string.upper(string.sub(body, 1, NOTIFY_CHARS))
-            if tailLabel then
-                tailLabel.Text = string.sub(body, NOTIFY_CHARS + 1, NOTIFY_CHARS * 2)
-            end
+            bodyLabel.Text = notifyClip(body)
+            -- the label only takes the lines the message actually needs, so a short notice
+            -- never leaves an invisible five-line box hanging past its row
+            bodyLabel.Size = UDim2.fromOffset(NOTIFY_TEXT_W, math.min(NOTIFY_LINES, notifyLines(body)) * NOTIFY_TAIL)
         end
 
         -- reachable both as a method (note:ChangeDescription("txt")) and as a plain function:
@@ -336,16 +370,8 @@ local UI = (function()
             if entry.dismissed then return end
             body = notifyBody({ Content = value })
             local nextHeight = notifyHeight(body)
+            repaint()
             if nextHeight ~= entry.height then
-                if nextHeight > NOTIFY_ROW and not tailLabel then
-                    tailLabel = text(row, "", 11, colors.muted)
-                    tailLabel.Font = Enum.Font.Gotham
-                    tailLabel.TextXAlignment = Enum.TextXAlignment.Left
-                    tailLabel.Position = UDim2.fromOffset(110, NOTIFY_ROW - 2)
-                    tailLabel.Size = UDim2.fromOffset(216, NOTIFY_TAIL - 2)
-                    tailLabel.ZIndex = 22
-                    tailLabel.TextTruncate = Enum.TextTruncate.AtEnd
-                end
                 entry.height = nextHeight
                 row.Size = UDim2.fromOffset(NOTIFY_WIDTH, nextHeight)
                 stripe.Size = UDim2.fromOffset(3, nextHeight - 12)
@@ -485,7 +511,7 @@ local UI = (function()
         }, main)
         make("Frame", { BackgroundColor3 = Color3.fromRGB(45, 15, 18), BorderSizePixel = 0, Position = UDim2.new(1, -1, 0, 0), Size = UDim2.new(0, 1, 1, 0) }, sidebar)
         local search = make("TextBox", {
-            Name = "SearchBox", PlaceholderText = "find a switch", ClearTextOnFocus = false,
+            Name = "SearchBox", PlaceholderText = "Search controls", ClearTextOnFocus = false,
             BackgroundColor3 = colors.recess, BorderSizePixel = 0, Font = Enum.Font.Code,
             TextSize = 12, TextColor3 = colors.text, PlaceholderColor3 = colors.muted, Text = "",
             Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(1, -28, 0, 28),
@@ -692,8 +718,8 @@ local UI = (function()
                 groupTitle.AutomaticSize, groupTitle.TextWrapped = Enum.AutomaticSize.None, false
                 groupTitle.TextTruncate, groupTitle.TextYAlignment = Enum.TextTruncate.AtEnd, Enum.TextYAlignment.Center
                 local accent = make("Frame", {
-                    BackgroundColor3 = colors.accent, BorderSizePixel = 0,
-                    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0),
+                    BackgroundColor3 = colors.accent, BorderSizePixel = 0, ZIndex = 2,
+                    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -9, 0.5, 0),
                     Size = UDim2.fromOffset(3, 12),
                 }, groupTitle)
                 round(accent, 2)
@@ -926,6 +952,12 @@ local UI = (function()
                 choice.AnchorPoint, choice.Position, choice.Size = Vector2.new(1, 0.5), UDim2.new(1, -3, 0.5, 0), UDim2.new(0.49, 0, 0, 28)
                 choice.TextSize, choice.TextWrapped, choice.TextTruncate = 12, true, Enum.TextTruncate.None
                 choice.AutomaticSize = Enum.AutomaticSize.Y
+                local caret = make("Frame", {
+                    Name = "Caret", BackgroundColor3 = colors.muted, BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -9, 0.5, 0),
+                    Size = UDim2.fromOffset(3, 10), ZIndex = 3,
+                }, choice)
+                round(caret, 1)
                 local resizeHeader = fitRow(header, headerLayout, (config.Desc and config.Desc ~= "") and 44 or 34, 8, function()
                     return math.ceil(choice.AbsoluteSize.Y / math.max(scale.Scale, 0.001))
                 end)
@@ -995,7 +1027,9 @@ local UI = (function()
                 end
 
                 local function render()
-                    choice.Text = displayValue() .. "  ▾"
+                    -- that trailing glyph rendered as a hollow box ("Select []"), and the
+                    -- drawn caret above already says that this row opens a list
+                    choice.Text = displayValue()
                 end
 
                 local function visibleValues()
@@ -1396,36 +1430,53 @@ local UI = (function()
                 return control
             end
 
+            local PICKER_HEADER, PICKER_ROWS, PICKER_ROW_H, PICKER_GAP = 30, 4, 22, 6
+            local PICKER_READOUT, PICKER_PAD = 16, 12
+            local PICKER_LABEL, PICKER_KNOB, PICKER_TRACK = 58, 5, 14
+
             local function dragBar(parent, sequence, onValue, caption, orderValue)
-                -- one 18px row: caption column on the left, the track filling the rest
-                local holder = make("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 18) }, parent)
+                -- one row: a caption column wide enough for the whole word, then the track
+                local holder = make("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, PICKER_ROW_H) }, parent)
                 holder.LayoutOrder = (orderValue or 1) * 10
-                local tag = text(holder, caption, 10, colors.muted)
-                tag.Position, tag.Size, tag.ZIndex = UDim2.fromOffset(0, 0), UDim2.fromOffset(34, 18), 2
+                local tag = text(holder, caption, 10, colors.silver)
+                tag.Position, tag.Size, tag.ZIndex = UDim2.fromOffset(0, 0), UDim2.fromOffset(PICKER_LABEL, PICKER_ROW_H), 2
                 tag.TextXAlignment = Enum.TextXAlignment.Left
+                tag.TextYAlignment = Enum.TextYAlignment.Center
                 tag.TextTruncate = Enum.TextTruncate.AtEnd
                 local bar = button(holder, "")
-                bar.AnchorPoint, bar.Position, bar.Size = Vector2.new(0, 0.5), UDim2.new(0, 40, 0.5, 0), UDim2.new(1, -44, 0, 12)
-                bar.BackgroundColor3 = colors.window
-                round(bar, 6)
+                bar.AnchorPoint = Vector2.new(0, 0.5)
+                bar.Position = UDim2.new(0, PICKER_LABEL + 10, 0.5, 0)
+                -- the track stops short of the row's right edge: that gap is where the
+                -- indicator sits when the value is 1, so it never leaves the rounded end
+                bar.Size = UDim2.new(1, -(PICKER_LABEL + 10 + PICKER_KNOB + 8), 0, PICKER_TRACK)
+                -- a track is a colour ramp and nothing else.  Tinting it with the window
+                -- colour is what made Hue/Saturation/Value look like four black bars.
+                bar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+                round(bar, PICKER_TRACK / 2)
                 local barEdge = outline(bar)
                 barEdge.Color = colors.border
-                barEdge.Transparency = 0.5
+                barEdge.Transparency = 0.45
                 local gradient
                 if sequence then
                     gradient = make("UIGradient", { Rotation = 0 }, bar)
                     gradient.Color = sequence
                 end
                 local knob = make("Frame", {
-                    AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = colors.silver, BorderSizePixel = 0,
-                    Size = UDim2.fromOffset(4, 16), Position = UDim2.new(0, 2, 0.5, 0),
+                    AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Color3.fromRGB(248, 248, 252),
+                    BorderSizePixel = 0, ZIndex = 4,
+                    Size = UDim2.fromOffset(PICKER_KNOB, PICKER_ROW_H - 6), Position = UDim2.new(0, 0, 0.5, 0),
                 }, bar)
                 round(knob, 2)
                 local stroke = outline(knob)
-                stroke.Color = Color3.fromRGB(15, 15, 15)
+                stroke.Color = Color3.fromRGB(18, 18, 22)
+                local channel = { Bar = bar, Gradient = gradient, Knob = knob, Edge = barEdge, Value = 0 }
                 local function update(x)
                     if bar.AbsoluteSize.X > 0 then
-                        onValue(math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1))
+                        local ratio = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+                        -- the indicator is moved here, not in the value callback: dragging
+                        -- used to repaint the swatch and leave the white line where it was
+                        channel.Place(ratio)
+                        onValue(ratio)
                     end
                 end
                 bar.InputBegan:Connect(function(input)
@@ -1434,20 +1485,17 @@ local UI = (function()
                         update(input.Position.X)
                     end
                 end)
-                return {
-                    Bar = bar, Gradient = gradient, Knob = knob, Edge = barEdge,
-                    Update = function(x) update(x) end,
-                    -- the knob is nudged back by half its own width at both ends so it
-                    -- never hangs outside the rounded track
-                    Place = function(t)
-                        local ratio = math.clamp(t, 0, 1)
-                        knob.Position = UDim2.new(ratio, (0.5 - ratio) * 4, 0.5, 0)
-                    end,
-                }
+                -- one door for the indicator, so the pointer, the value setters and opening
+                -- the editor cannot disagree about where it stands
+                function channel.Place(t)
+                    local ratio = math.clamp(t, 0, 1)
+                    channel.Value = ratio
+                    knob.Position = UDim2.new(ratio, (0.5 - ratio) * PICKER_KNOB, 0.5, 0)
+                end
+                channel.Update = update
+                return channel
             end
 
-            local PICKER_HEADER, PICKER_ROWS, PICKER_ROW_H, PICKER_GAP = 30, 4, 18, 6
-            local PICKER_READOUT, PICKER_PAD = 16, 10
             local function pickerHeight()
                 return PICKER_HEADER + 4 + PICKER_ROWS * PICKER_ROW_H + (PICKER_ROWS - 1) * PICKER_GAP
                     + PICKER_READOUT + PICKER_PAD * 2 + 6
@@ -1495,16 +1543,26 @@ local UI = (function()
                 local function rampVib()
                     return ColorSequence.new(Color3.new(0, 0, 0), Color3.fromHSV(hue, sat, 1))
                 end
+                local function rampAlpha()
+                    return ColorSequence.new(Color3.fromRGB(250, 250, 252), Color3.fromHSV(hue, sat, vib))
+                end
                 local readout = text(editor, "#ffffff", 10, colors.muted)
                 readout.LayoutOrder = 90
                 readout.Size = UDim2.new(1, 0, 0, PICKER_READOUT)
                 readout.TextTruncate = Enum.TextTruncate.AtEnd
                 local function syncRamps()
-                    if control.Channels.sat and control.Channels.sat.Gradient then
-                        control.Channels.sat.Gradient.Color = rampSat()
-                    end
-                    if control.Channels.vib and control.Channels.vib.Gradient then
-                        control.Channels.vib.Gradient.Color = rampVib()
+                    -- every ramp depends on channels other than its own, so all three are
+                    -- rebuilt together: dragging Saturation used to leave Value stale
+                    local tracks = {
+                        { key = "sat", ramp = rampSat() },
+                        { key = "vib", ramp = rampVib() },
+                        { key = "alpha", ramp = rampAlpha() },
+                    }
+                    for _, track in ipairs(tracks) do
+                        local channel = control.Channels[track.key]
+                        if channel and channel.Gradient then
+                            channel.Gradient.Color = track.ramp
+                        end
                     end
                 end
                 local function emit()
@@ -1522,26 +1580,45 @@ local UI = (function()
                 function control:GetColor() return Color3.fromHSV(hue, sat, vib) end
                 function control:GetTransparency() return 1 - alpha end
                 control.Channels.hue = dragBar(editor, rainbow, function(t) hue = t; syncRamps(); emit() end, "Hue", 1)
-                control.Channels.sat = dragBar(editor, rampSat(), function(t) sat = t; syncRamps(); emit() end, "Sat", 2)
-                control.Channels.vib = dragBar(editor, rampVib(), function(t) vib = t; emit() end, "Val", 3)
-                control.Channels.alpha = dragBar(editor, ColorSequence.new(Color3.fromRGB(235, 225, 225), Color3.fromRGB(20, 20, 20)), function(t) alpha = t; emit() end, "Apl", 4)
+                control.Channels.sat = dragBar(editor, rampSat(), function(t) sat = t; syncRamps(); emit() end, "Saturation", 2)
+                control.Channels.vib = dragBar(editor, rampVib(), function(t) vib = t; syncRamps(); emit() end, "Value", 3)
+                control.Channels.alpha = dragBar(editor, rampAlpha(), function(t) alpha = t; emit() end, "Alpha", 4)
+
+                local function placeAll()
+                    for _, key in ipairs({ "hue", "sat", "vib", "alpha" }) do
+                        control.Channels[key].Place(({ hue = hue, sat = sat, vib = vib, alpha = alpha })[key])
+                    end
+                end
+                -- the alpha bar fades from clear to the picked colour instead of going
+                -- light-grey-to-black, which is why it reads as alpha
+                pcall(function()
+                    control.Channels.alpha.Gradient.Transparency = NumberSequence.new(
+                        NumberSequenceKeypoint.new(0, 0.7), NumberSequenceKeypoint.new(1, 0))
+                end)
+                syncRamps()
+                placeAll()
                 editor.Size = UDim2.new(1, -4, 0, pickerHeight() - PICKER_HEADER - 4)
 
                 function control:Open(state)
                     editor.Visible = state == nil and not editor.Visible or (state and true or false)
                     frame.Size = UDim2.new(1, 0, 0, editor.Visible and pickerHeight() or PICKER_HEADER)
+                    placeAll()
                     tab:Invalidate()
+                    -- AbsoluteContentSize settles a heartbeat after the child is resized, so
+                    -- a group measured synchronously here ends up one step short and clips
+                    -- the hex readout at the bottom of the card
+                    task.defer(function()
+                        placeAll()
+                        tab:Invalidate()
+                    end)
                 end
                 function control:SetColor(color, transparency)
                     if typeof(color) == "Color3" then
                         hue, sat, vib = color:ToHSV()
                     end
                     alpha = math.clamp(1 - (tonumber(transparency) or 0), 0, 1)
-                    control.Channels.hue.Place(hue)
-                    control.Channels.sat.Place(sat)
-                    control.Channels.vib.Place(vib)
-                    control.Channels.alpha.Place(alpha)
                     syncRamps()
+                    placeAll()
                     swatch.BackgroundColor3 = Color3.fromHSV(hue, sat, vib)
                     swatch.BackgroundTransparency = 1 - alpha
                     emit()
@@ -1556,7 +1633,8 @@ local UI = (function()
                     if control.Disabled then return end
                     control:Open()
                 end)
-                control:SetColor(config.Value or Color3.fromRGB(255, 255, 255), config.Transparency or 0)
+                control:SetColor(config.Value or config.Default or Color3.fromRGB(255, 255, 255), config.Transparency or 0)
+                control:Open(false)
                 return control
             end
 
@@ -5997,7 +6075,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     end
 
     ConfigurationBox:AddInput("SaveManager_ConfigName", {
-        Text = "Echo name"
+        Text = "Config name"
     })
 
     ConfigurationBox:AddButton("Create config", function()
@@ -6038,7 +6116,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     ConfigurationBox:AddDivider()
 
     ConfigurationBox:AddDropdown("SaveManager_ConfigList", {
-        Text = "Echo list",
+        Text = "Config list",
 
         Values = SaveManager:RefreshConfigList(),
         AllowNull = true,
@@ -6061,7 +6139,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
 
     ConfigurationBox:AddButton({
-        Text = "Restore echo",
+        Text = "Load config",
         DoubleClick = false,
 
         Func = function()
@@ -6095,7 +6173,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
     
     ConfigurationBox:AddButton({
-        Text = "Overwrite echo",
+        Text = "Overwrite config",
         DoubleClick = false,
 
         Func = function()
@@ -6129,7 +6207,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
 
     ConfigurationBox:AddButton({
-        Text = "Drop echo",
+        Text = "Delete config",
         DoubleClick = false,
 
         Func = function()
@@ -6166,7 +6244,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     ConfigurationBox:AddButton("Refresh list", RefreshList)
 
     ConfigurationBox:AddButton({
-        Text = "Boot echo",
+        Text = "Set as autoload",
         DoubleClick = false,
 
         Func = function()
@@ -6188,7 +6266,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     })
 
     ConfigurationBox:AddButton({
-        Text = "Clear boot echo",
+        Text = "Reset autoload",
         DoubleClick = false,
 
         Func = function()
@@ -6221,7 +6299,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
     ConfigurationBox:AddDivider()
 
     ConfigurationBox:AddInput("SaveManager_JSON", {
-        Text = "Echo data"
+        Text = "Config JSON"
     })
 
     ConfigurationBox:AddButton("Import config", function()
@@ -6772,12 +6850,12 @@ function Neon.Attach(library, window)
     end)
     function controller:BuildSettings(tab)
         self.buildingSettings=true
-        local themes=tab:AddLeftGroupbox("Tint", "paintbrush")
+        local themes=tab:AddLeftGroupbox("Color studio", "paintbrush")
         themes:AddDropdown("ValkyrieNeonTheme",{Text="Shell colour",Values={"Cyberpunk","Electric Blue","Purple Haze","Sunset","Toxic Neon","Ocean","Full RGB","Custom"},Default="Cyberpunk",Callback=function(v)state.theme=v;self:ApplyTheme()end})
         themes:AddLabel("Your accent"):AddColorPicker("ValkyrieNeonAccent",{Default=state.accent,Title="Your accent",Callback=function(v)state.accent=v;if state.theme=="Custom" then self:ApplyTheme()end end})
         themes:AddLabel("Your backdrop"):AddColorPicker("ValkyrieNeonBase",{Default=state.base,Title="Your backdrop",Callback=function(v)state.base=v;if state.theme=="Custom" then self:ApplyTheme()end end})
         themes:AddSlider("ValkyrieNeonGlow",{Text="Edge light",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.glow=v;self:RefreshMotion()end})
-        local background=tab:AddRightGroupbox("Backdrop", "cloud-fog")
+        local background=tab:AddRightGroupbox("Ambient background", "cloud-fog")
         local function toggle(group,id,text,key,default)
             group:AddToggle(id,{Text=text,Default=default,Callback=function(v)state[key]=v;self:RefreshMotion()end})
         end
@@ -6787,11 +6865,11 @@ function Neon.Attach(library, window)
         background:AddSlider("ValkyrieNeonIntensity",{Text="Backdrop strength",Default=35,Min=0,Max=100,Rounding=0,Callback=function(v)state.intensity=v;self:RefreshMotion()end})
         background:AddSlider("ValkyrieNeonDensity",{Text="Dust amount",Default=8,Min=0,Max=24,Rounding=0,Callback=function(v)state.density=v;self:RefreshMotion()end})
         background:AddSlider("ValkyrieNeonSpeed",{Text="Drift speed",Default=1,Min=.25,Max=2,Rounding=2,Callback=function(v)state.speed=v;self:RefreshMotion()end})
-        local interaction=tab:AddLeftGroupbox("Feel", "mouse")
+        local interaction=tab:AddLeftGroupbox("Motion & interaction", "mouse")
         toggle(interaction,"ValkyrieNeonReduced","Calm motion","reduced",false)
         interaction:AddDropdown("ValkyrieNeonClicks",{Text="Touch bloom",Values={"Minimal","Balanced","Intense"},Default="Balanced",Callback=function(v)state.clicks=v end})
         interaction:AddDropdown("ValkyrieNeonScale",{Text="Scale",Values={"75%","100%","125%"},Default="100%",Callback=function(v)library:SetDPIScale(tonumber(v:match("%d+")))end})
-        local audio=tab:AddRightGroupbox("Clicks", "speaker")
+        local audio=tab:AddRightGroupbox("UI audio", "speaker")
         toggle(audio,"ValkyrieNeonSounds","Touch sounds","sounds",false)
         audio:AddInput("ValkyrieNeonSoundId",{Text="Sound id (roblox only)",Default="",Placeholder="a numeric asset id",Callback=function(v)state.soundId=v end})
         audio:AddSlider("ValkyrieNeonVolume",{Text="Touch volume",Default=.15,Min=0,Max=1,Rounding=2,Callback=function(v)state.volume=v end})
@@ -6836,7 +6914,7 @@ do
 	local StarterGui, apply, locked, lib, lib2, lib3, options, toggles, Players, Lighting
 	local UserInputService, ReplicatedStorage, RunService, PhysicsService, HttpService, terrain, map, alwaysHereTweenedObjects, localPlayer, currentCamera
 	local fieldOfView, cFrame, mouse, slot, buffer, parent, screenGui, part2, textButton, part3
-	local registry, total, steps, bundle, dispatch, records, ledger, resolve, scope, context
+	local registry, steps, ticks, bundle, dispatch, records, ledger, resolve, scope, context
 	local system, collect, roster, profile, marker, handles
 
 	do
@@ -7054,8 +7132,8 @@ do
 						registry.Corner.CornerRadius = UDim.new(1, 0)
 						registry.Corner.Parent = registry.Frame
 						thread = nil
-						total = 97643101798871
-						steps = 1
+						steps = 97643101798871
+						ticks = 1
 						bundle = nil
 
 						dispatch = function(arg, params, request, response, carrier)
@@ -7067,18 +7145,18 @@ do
 								Title = params or "VALKYRIE",
 								Description = arg,
 								Time = response or 5,
-								SoundId = request or total,
+								SoundId = request or steps,
 								BigIcon = "bell",
-								Volume = steps,
+								Volume = ticks,
 								IconColor = Color3.new(1, 1, 1),
 							})
 						end
 
 						task.delay(5, function()
-							local ticks = math.floor(Stats2.Network.ServerStatsItem["Data Ping"]:GetValue())
+							local frames = math.floor(Stats2.Network.ServerStatsItem["Data Ping"]:GetValue())
 
-							if ticks > 300 and not locked then
-								dispatch("You have high ping, so you might have issues while using the script! Your current ping: " .. ticks .. "ms")
+							if frames > 300 and not locked then
+								dispatch("You have high ping, so you might have issues while using the script! Your current ping: " .. frames .. "ms")
 							end
 						end)
 
@@ -7860,13 +7938,13 @@ do
 							end
 
 							collect = function(arg)
-								local ticks = arg or 0
+								local frames = arg or 0
 								local heartbeat2 = RunService.Heartbeat
 								local now3 = tick()
 
 								repeat
 									heartbeat2:Wait()
-								until ticks <= tick() - now3
+								until frames <= tick() - now3
 
 								return true
 							end
@@ -8475,7 +8553,7 @@ do
 							if not arg or not arg:IsA("Model") or typeof(params) ~= "CFrame" then
 								return false
 							end
-							local ticks = params * arg:GetPivot():Inverse()
+							local frames = params * arg:GetPivot():Inverse()
 							request = request or arg:QueryDescendants("BasePart")
 							response = response or {}
 							table.clear(response)
@@ -8484,7 +8562,7 @@ do
 								local assemblyRootPart = ticket:IsDescendantOf(arg) and ticket.AssemblyRootPart
 
 								if assemblyRootPart and not ticket.Anchored and not assemblyRootPart.Anchored then
-									response[i] = ticks * ticket.CFrame
+									response[i] = frames * ticket.CFrame
 								end
 							end
 
@@ -8827,16 +8905,16 @@ do
 									obj[arg] = { Position = position, Time = now3, Linear = Vector3.zero }
 									return Vector3.zero
 								end
-								local ticks = now3 - ticket.Time
-								if ticks < 0.001 then
+								local frames = now3 - ticket.Time
+								if frames < 0.001 then
 									return ticket.Linear
 								end
-								local frames = (position - ticket.Position) / ticks
+								local spread = (position - ticket.Position) / frames
 
-								if ticks > 0.25 or frames.Magnitude > 300 then
+								if frames > 0.25 or spread.Magnitude > 300 then
 									ticket.Linear = Vector3.zero
 								else
-									ticket.Linear = ticket.Linear:Lerp(frames, 1 - math.exp(-ticks * 40))
+									ticket.Linear = ticket.Linear:Lerp(spread, 1 - math.exp(-frames * 40))
 
 									if ticket.Linear.Magnitude < 0.05 then
 										ticket.Linear = Vector3.zero
@@ -8855,8 +8933,8 @@ do
 						if not records.PositionPrediction then
 							return cFrame2
 						end
-						local ticks = math.clamp(localPlayer:GetNetworkPing(), 0, 0.35)
-						return cFrame2 + system.GetCustomVelocity(arg) * ticks
+						local frames = math.clamp(localPlayer:GetNetworkPing(), 0, 0.35)
+						return cFrame2 + system.GetCustomVelocity(arg) * frames
 					end
 
 					system.Grab = function(arg, params)
@@ -8864,11 +8942,11 @@ do
 						if not timer or not origin or origin.Health == 0 or not arg or not arg.Parent or not arg:IsA("BasePart") then
 							return
 						end
-						local ticks = (params or timer.CFrame) * CFrame.new(0, 1.593, 0)
+						local frames = (params or timer.CFrame) * CFrame.new(0, 1.593, 0)
 						local cframe = system.PredictCFrame(arg)
 
 						if not records.DirectGrab then
-							cframe = CFrame.new(ticks.Position, cframe.Position)
+							cframe = CFrame.new(frames.Position, cframe.Position)
 						end
 
 						context.SetNetworkOwner:FireServer(arg, cframe)
@@ -9102,11 +9180,11 @@ do
 							end
 
 							if catalog.LastSize then
-								local ticks = math.abs(lastSize - catalog.LastSize)
+								local frames = math.abs(lastSize - catalog.LastSize)
 
-								if ticks >= 25000 and not catalog.SizeChanged then
+								if frames >= 25000 and not catalog.SizeChanged then
 									catalog.SizeChanged = true
-									dispatch("Player: " .. ticket .. "\n" .. "Status: Packet size changed\n" .. "Method: " .. method .. "\n" .. "New Packet Size: " .. notice .. " MB\n" .. "Difference: " .. math.floor(ticks / 1024) .. " KB\n" .. "Preview: " .. preview, "Packet Size Changed", nil, 6)
+									dispatch("Player: " .. ticket .. "\n" .. "Status: Packet size changed\n" .. "Method: " .. method .. "\n" .. "New Packet Size: " .. notice .. " MB\n" .. "Difference: " .. math.floor(frames / 1024) .. " KB\n" .. "Preview: " .. preview, "Packet Size Changed", nil, 6)
 								end
 							end
 
@@ -9155,8 +9233,8 @@ do
 							bundle.LineData[arg] = catalog
 						end
 
-						local ticks = 2
-						local frames = 3
+						local frames = 2
+						local spread = 3
 						local now3 = tick()
 						local ticket = system.FormatPlayer(arg)
 
@@ -9170,7 +9248,7 @@ do
 							return
 						end
 						local position = params.Position
-						local spread = math.abs(position.X) + math.abs(position.Y) + math.abs(position.Z)
+						local span = math.abs(position.X) + math.abs(position.Y) + math.abs(position.Z)
 						local hidden = lastPart and lastPart:IsA("BasePart") and lastPart.CanQuery == false
 
 						if catalog.LastPart and catalog.LastPart ~= lastPart then
@@ -9188,7 +9266,7 @@ do
 						catalog.Count = catalog.Count + 1
 						catalog.LastTime = now3
 
-						if catalog.Count >= 20 and (spread > 10000 or catalog.PartSwitches >= 10 or hidden) and not catalog.IsLagging and now3 - catalog.NotificationCooldown >= frames then
+						if catalog.Count >= 20 and (span > 10000 or catalog.PartSwitches >= 10 or hidden) and not catalog.IsLagging and now3 - catalog.NotificationCooldown >= spread then
 							catalog.IsLagging = true
 							catalog.NotificationCooldown = now3
 							dispatch("Player: " .. ticket .. "\nStatus: Line lag started", "Line Lag Detected")
@@ -9209,13 +9287,13 @@ do
 									return
 								end
 
-								if tick() - (catalog.LastTime or 0) >= ticks then
+								if tick() - (catalog.LastTime or 0) >= frames then
 									catalog.IsLagging = false
 									catalog.Count = 0
 									catalog.PartSwitches = 0
 									local notificationCooldown = catalog.NotificationCooldown
 
-									if tick() - notificationCooldown >= frames then
+									if tick() - notificationCooldown >= spread then
 										catalog.NotificationCooldown = tick()
 										dispatch("Player: " .. ticket .. "\nStatus: Line lag stopped", "Line Lag Ended")
 									end
@@ -9306,12 +9384,12 @@ end
 							scope.Workers[arg] = catalog
 						end
 
-						local ticks = scope.Generations[response] or 0
+						local frames = scope.Generations[response] or 0
 						local ticket = catalog.Pending[request]
-						if ticket and ticket.Owner == response and ticket.Epoch == scope.Epoch and ticket.Generation == ticks then
+						if ticket and ticket.Owner == response and ticket.Epoch == scope.Epoch and ticket.Generation == frames then
 							return
 						end
-						local settings = { Callback = params, Player = request, Owner = response, Epoch = scope.Epoch, Generation = ticks }
+						local settings = { Callback = params, Player = request, Owner = response, Epoch = scope.Epoch, Generation = frames }
 						catalog.Tail = catalog.Tail + 1
 						catalog.Items[catalog.Tail] = settings
 						catalog.Pending[request] = settings
@@ -9426,8 +9504,8 @@ end
 							worldToViewportPoint = currentCamera.WorldToScreenPoint
 						end
 
-						local ticks = aimSettings.FOVRadius * aimSettings.FOVRadius
-						local frames = aimSettings.SADist * aimSettings.SADist
+						local frames = aimSettings.FOVRadius * aimSettings.FOVRadius
+						local spread = aimSettings.SADist * aimSettings.SADist
 						local aimRaycastFilter = bundle.AimRaycastFilter
 						local aimRaycastParams = system.AimRaycastParams
 						local huge = math.huge
@@ -9445,10 +9523,10 @@ end
 										local anchor, stream = worldToViewportPoint(currentCamera, origin.Position)
 
 										if stream then
-											local spread = anchor.X - x
-											local span = anchor.Y - y
+											local span = anchor.X - x
+											local rounds = anchor.Y - y
 
-											if spread * spread + span * span <= ticks then
+											if span * span + rounds * rounds <= frames then
 												local character2 = timer.Character
 												aimRaycastFilter[1] = character
 												aimRaycastFilter[2] = character2
@@ -9456,10 +9534,10 @@ end
 												local position3 = origin.Position
 
 												if not workspace:Raycast(position, position3 - position, aimRaycastParams) then
-													local rounds = position2 - position3
-													local shadow = rounds:Dot(rounds)
+													local bursts = position2 - position3
+													local shadow = bursts:Dot(bursts)
 
-													if shadow < huge and shadow <= frames then
+													if shadow < huge and shadow <= spread then
 														huge = shadow
 														ticket = timer
 													end
@@ -9498,10 +9576,10 @@ end
 						if not button or not button.Visible then
 							return
 						end
-						local ticks = button.AbsolutePosition + button.AbsoluteSize / 2
-						VirtualInputManager:SendTouchEvent(1, 0, ticks.X, ticks.Y)
+						local frames = button.AbsolutePosition + button.AbsoluteSize / 2
+						VirtualInputManager:SendTouchEvent(1, 0, frames.X, frames.Y)
 						RunService.RenderStepped:Wait()
-						VirtualInputManager:SendTouchEvent(1, 2, ticks.X, ticks.Y)
+						VirtualInputManager:SendTouchEvent(1, 2, frames.X, frames.Y)
 					end
 
 					system.TweenFOV = function(arg, params)
@@ -9510,8 +9588,8 @@ end
 							tween = nil
 						end
 
-						local ticks = math.clamp(arg, 1, 120)
-						tween = TweenService:Create(currentCamera, TweenInfo.new(params or 0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { FieldOfView = ticks })
+						local frames = math.clamp(arg, 1, 120)
+						tween = TweenService:Create(currentCamera, TweenInfo.new(params or 0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { FieldOfView = frames })
 						tween:Play()
 						return tween
 					end
@@ -9589,23 +9667,23 @@ end
 								local runtime = {}
 
 								for pass = 1, 24 do
-									local ticks = (pass - 1) / 24 * 3.1415926535897931 * 2
-									local frames = math.cos(ticks) * params
-									local spread = math.sin(ticks) * params
+									local frames = (pass - 1) / 24 * 3.1415926535897931 * 2
+									local spread = math.cos(frames) * params
+									local span = math.sin(frames) * params
 									local attachment = Instance.new("Attachment", mirror)
 									local vector
 
 									if i == 1 then
-										vector = Vector3.new(frames, spread, 0)
+										vector = Vector3.new(spread, span, 0)
 									elseif i == 2 then
-										vector = Vector3.new(frames, 0, spread)
+										vector = Vector3.new(spread, 0, span)
 									else
-										vector = Vector3.new(0, frames, spread)
+										vector = Vector3.new(0, spread, span)
 									end
 
 									attachment.Position = vector
 									runtime[pass] = attachment
-									catalog[#catalog + 1] = { attachment, i, ticks }
+									catalog[#catalog + 1] = { attachment, i, frames }
 								end
 
 								for pass = 1, 24 do
@@ -9661,17 +9739,17 @@ end
 								arg = arg or {}
 
 								for _, trace in pulse(arg) do
-									local ticks = math.cos(trace[3]) * request
-									local frames = math.sin(trace[3]) * request
+									local frames = math.cos(trace[3]) * request
+									local spread = math.sin(trace[3]) * request
 									local probe = trace[1]
 									local vector
 
 									if trace[2] == 1 then
-										vector = Vector3.new(ticks, frames, 0)
+										vector = Vector3.new(frames, spread, 0)
 									elseif trace[2] == 2 then
-										vector = Vector3.new(ticks, 0, frames)
+										vector = Vector3.new(frames, 0, spread)
 									else
-										vector = Vector3.new(0, ticks, frames)
+										vector = Vector3.new(0, frames, spread)
 									end
 
 									probe.Position = vector
@@ -9790,20 +9868,20 @@ end
 					end
 					local cFrame2 = currentCamera2.CFrame
 					local cameraType = currentCamera2.CameraType
-					local ticks = 0
+					local frames = 0
 					local position = timer.Position
 					local rotation = timer.CFrame.Rotation
 					local autoRotate = origin.AutoRotate
-					local frames
+					local spread
 
 					if triggerTrick == "720 Spin" then
-						frames = 2
+						spread = 2
 					else
-						frames = 1
+						spread = 1
 					end
 
-					local mirror = frames
-					local spread = 0.175 * mirror / math.clamp(aimSettings.TriggerTrickSpeed, 0.75, 2)
+					local mirror = spread
+					local span = 0.175 * mirror / math.clamp(aimSettings.TriggerTrickSpeed, 0.75, 2)
 
 					local ok, result = pcall(function()
 						aimSettings.TriggerSpinning = true
@@ -9812,7 +9890,7 @@ end
 						pulse.AutoRotate = false
 
 						repeat
-							ticks += RunService.RenderStepped:Wait()
+							frames += RunService.RenderStepped:Wait()
 							if locked or origin.Health <= 0 or not aimSettings.TriggerbotEnabled or not aimSettings.TriggerTricks or aimSettings.TriggerVersion ~= arg or localPlayer.Character ~= ticket or workspace:FindFirstChild("GrabParts") then
 								return false
 							end
@@ -9824,27 +9902,27 @@ end
 							if UserInputService:GetFocusedTextBox() or system.IsProtectedPlayer(params, true) or records.SilentAim and not system.IsSilentAimTarget(params) or (stream.Position - timer.Position).Magnitude > aimSettings.TriggerDist then
 								return false
 							end
-							local span = math.min(ticks / spread, 1)
-							local rounds = cFrame2.Position + timer.Position - position
-							if (stream.Position - rounds).Magnitude < 0.001 then
+							local rounds = math.min(frames / span, 1)
+							local bursts = cFrame2.Position + timer.Position - position
+							if (stream.Position - bursts).Magnitude < 0.001 then
 								return false
 							end
-							local trace = cFrame2.Rotation:Lerp(CFrame.lookAt(rounds, stream.Position).Rotation, span)
-							local bursts
+							local trace = cFrame2.Rotation:Lerp(CFrame.lookAt(bursts, stream.Position).Rotation, rounds)
+							local marks
 
 							if triggerTrick == "180 Flick" then
-								bursts = math.sin(span * 3.1415926535897931) * 3.1415926535897931
+								marks = math.sin(rounds * 3.1415926535897931) * 3.1415926535897931
 							else
-								bursts = span * 3.1415926535897931 * 2 * mirror
+								marks = rounds * 3.1415926535897931 * 2 * mirror
 							end
 
-							currentCamera2.CFrame = CFrame.new(rounds) * CFrame.Angles(0, bursts, 0) * trace
-							local marks = currentCamera2.CFrame.LookVector * Vector3.new(1, 0, 1)
+							currentCamera2.CFrame = CFrame.new(bursts) * CFrame.Angles(0, marks, 0) * trace
+							local peaks = currentCamera2.CFrame.LookVector * Vector3.new(1, 0, 1)
 
-							if marks.Magnitude > 0.001 then
-								timer.CFrame = CFrame.lookAt(timer.Position, timer.Position + marks)
+							if peaks.Magnitude > 0.001 then
+								timer.CFrame = CFrame.lookAt(timer.Position, timer.Position + peaks)
 							end
-						until ticks >= spread
+						until frames >= span
 
 						return true
 					end)
@@ -9924,8 +10002,8 @@ end
 					local frame2 = registry.Frame
 
 					if aimSettings.FOVEnabled then
-						local ticks = aimSettings.FOVRadius * 2
-						local udim2 = UDim2.fromOffset(ticks, ticks)
+						local frames = aimSettings.FOVRadius * 2
+						local udim2 = UDim2.fromOffset(frames, frames)
 						local udim22 = UDim2.fromOffset(vector2.X, vector2.Y)
 
 						if not frame2.Visible then
@@ -10103,8 +10181,8 @@ end
 						return
 					end
 					request = request or currentCamera2.CFrame.Position
-					local ticks = currentCamera2.ViewportSize / 2
-					local frames = ledger.SAIMRadius ^ 2
+					local frames = currentCamera2.ViewportSize / 2
+					local spread = ledger.SAIMRadius ^ 2
 					local ticket = nil
 
 					for _, timer in ipairs(bundle.PlayerList) do
@@ -10115,17 +10193,17 @@ end
 								local shadow, mirror = currentCamera2:WorldToViewportPoint(anchor.Position)
 
 								if mirror then
-									local spread = shadow.X - ticks.X
-									local span = shadow.Y - ticks.Y
-									local rounds = spread * spread + span * span
-									local bursts = anchor.Position - request
-									local magnitude = bursts.Magnitude
+									local span = shadow.X - frames.X
+									local rounds = shadow.Y - frames.Y
+									local bursts = span * span + rounds * rounds
+									local marks = anchor.Position - request
+									local magnitude = marks.Magnitude
 
-									if rounds <= frames and magnitude > 0.001 and magnitude <= arg + anchor.Size.Magnitude / 2 then
-										local hit = workspace:Raycast(request, bursts.Unit * math.min(arg, magnitude + anchor.Size.Magnitude / 2), params)
+									if bursts <= spread and magnitude > 0.001 and magnitude <= arg + anchor.Size.Magnitude / 2 then
+										local hit = workspace:Raycast(request, marks.Unit * math.min(arg, magnitude + anchor.Size.Magnitude / 2), params)
 
 										if hit and hit.Instance:IsDescendantOf(origin) then
-											frames = rounds
+											spread = bursts
 											ticket = hit
 										end
 									end
@@ -10528,34 +10606,34 @@ end
 						origin.PlatformStand = true
 					end
 
-					local ticks = 0
+					local frames = 0
 
 					if UserInputService:IsKeyDown(Enum.KeyCode.W) then
-						ticks = 1
+						frames = 1
 					end
 
 					if UserInputService:IsKeyDown(Enum.KeyCode.S) then
-						ticks -= 1
-					end
-
-					local frames = 0
-
-					if UserInputService:IsKeyDown(Enum.KeyCode.A) then
-						frames = -1
-					end
-
-					if UserInputService:IsKeyDown(Enum.KeyCode.D) then
-						frames += 1
+						frames -= 1
 					end
 
 					local spread = 0
 
+					if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+						spread = -1
+					end
+
+					if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+						spread += 1
+					end
+
+					local span = 0
+
 					if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-						spread = 2
+						span = 2
 					end
 
 					if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-						spread -= 2
+						span -= 2
 					end
 
 					if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
@@ -10570,43 +10648,43 @@ end
 
 						record = ControlModule
 						local moveVector = record:GetMoveVector()
-						frames += moveVector.X
-						ticks -= moveVector.Z
+						spread += moveVector.X
+						frames -= moveVector.Z
 
 						if origin.Jump then
-							spread += 2
+							span += 2
 						end
 					end
 
-					local span = currentCamera.CFrame.RightVector * frames + currentCamera.CFrame.LookVector * ticks + Vector3.new(0, spread, 0)
+					local rounds = currentCamera.CFrame.RightVector * spread + currentCamera.CFrame.LookVector * frames + Vector3.new(0, span, 0)
 
-					if span.Magnitude > 1 then
-						span = span.Unit
+					if rounds.Magnitude > 1 then
+						rounds = rounds.Unit
 					end
 
 					local anchor = bodyVelocity
 					local velocity = bodyVelocity.Velocity
 					local lerp = velocity.Lerp
-					local rounds = span * ledger.FlightSpeed * 50
-					local bursts
+					local bursts = rounds * ledger.FlightSpeed * 50
+					local marks
 
-					if span.Magnitude > 0 then
-						bursts = 0.22
+					if rounds.Magnitude > 0 then
+						marks = 0.22
 					else
-						bursts = 0.12
+						marks = 0.12
 					end
 
-					anchor.Velocity = lerp(velocity, rounds, bursts)
+					anchor.Velocity = lerp(velocity, bursts, marks)
 					bodyGyro.CFrame = currentCamera.CFrame
 				end
 
 				do
 					local ticket = nil
 					local hidden = nil
-					local ticks = nil
-					local num = nil
 					local frames = nil
-					local spread = 0
+					local num = nil
+					local spread = nil
+					local span = 0
 					system.DesyncSupported = type(sethiddenproperty) == "function" and type(setfflag) == "function" and type(getfflag) == "function"
 
 					local function commit(arg)
@@ -10622,7 +10700,7 @@ end
 					end
 
 					local function refresh()
-						spread += 1
+						span += 1
 
 						if ticket and ticket.Parent then
 							pcall(sethiddenproperty, ticket, "PhysicsRepRootPart", nil)
@@ -10630,7 +10708,7 @@ end
 
 						ticket = nil
 						hidden = false
-						ticks = 0
+						frames = 0
 					end
 
 					local function measure()
@@ -10648,8 +10726,8 @@ end
 						end
 						local now3 = os.clock()
 
-						if frames <= now3 then
-							frames = now3 + 1
+						if spread <= now3 then
+							spread = now3 + 1
 							local ok, result = pcall(getfflag, "S2PhysicsSenderRate")
 							if (not ok or tonumber(result) ~= 1000) and not commit(1000) then
 								return measure()
@@ -10677,14 +10755,14 @@ end
 						if origin ~= ticket then
 							refresh()
 							ticket = origin
-							ticks = now3 + 0.14
+							frames = now3 + 0.14
 						end
 
 						if hidden then
 							return
 						end
 
-						if now3 < ticks then
+						if now3 < frames then
 							if not pcall(sethiddenproperty, ticket, "PhysicsRepRootPart", ticket) then
 								return measure()
 							end
@@ -10693,12 +10771,12 @@ end
 
 						hidden = true
 						local stream = ticket
-						local shadow = spread
+						local shadow = span
 						if not pcall(sethiddenproperty, stream, "PhysicsRepRootPart", nil) then
 							return measure()
 						end
 						task.wait(0.1)
-						if shadow ~= spread or locked or not records.Desync or stream ~= ticket then
+						if shadow ~= span or locked or not records.Desync or stream ~= ticket then
 							return
 						end
 
@@ -10710,7 +10788,7 @@ end
 							return measure()
 						end
 						hidden = false
-						ticks = os.clock() + 0.14
+						frames = os.clock() + 0.14
 					end
 
 					system.SetDesync = function(arg)
@@ -10731,7 +10809,7 @@ end
 							if num == nil then
 								return measure()
 							end
-							frames = os.clock() + 1
+							spread = os.clock() + 1
 							if not commit(1000) then
 								return measure()
 							end
@@ -10798,20 +10876,20 @@ end
 							end
 
 							local cframe = CFrame.Angles
-							local ticks
+							local frames
 
 							if lookFigures.Figure == "Upside Down" then
-								ticks = 3.1415926535897931
+								frames = 3.1415926535897931
 							else
-								ticks = 1.5707963267948966
+								frames = 1.5707963267948966
 							end
 
 							local timer = lookFigures.Saved[2]
-							local frames = cframe(0, 0, ticks) * timer
+							local spread = cframe(0, 0, frames) * timer
 							local origin
 
 							if lookFigures.Preview then
-								origin = frames
+								origin = spread
 							else
 								origin = lookFigures.Saved[2]
 							end
@@ -10828,18 +10906,18 @@ end
 							local cycle = lookFigures.Cycle % 20 + 1
 							lookFigures.Clock = lookFigures.Clock % 0.05
 							anchor.Cycle = cycle
-							look:FireServer(lookFigures.Saved[1], frames, lookFigures.Saved[3], "high")
+							look:FireServer(lookFigures.Saved[1], spread, lookFigures.Saved[3], "high")
 
 							if lookFigures.Cycle % 5 == 0 then
-								look:FireServer(lookFigures.Saved[1], frames, lookFigures.Saved[3], "medium")
+								look:FireServer(lookFigures.Saved[1], spread, lookFigures.Saved[3], "medium")
 							end
 
 							if lookFigures.Cycle % 10 == 0 then
-								look:FireServer(lookFigures.Saved[1], frames, lookFigures.Saved[3], "low")
+								look:FireServer(lookFigures.Saved[1], spread, lookFigures.Saved[3], "low")
 							end
 
 							if lookFigures.Cycle == 20 then
-								look:FireServer(lookFigures.Saved[1], frames, lookFigures.Saved[3], "lowest")
+								look:FireServer(lookFigures.Saved[1], spread, lookFigures.Saved[3], "lowest")
 							end
 						end
 
@@ -10916,30 +10994,30 @@ end
 
 							local now3 = tick()
 							local connection = nil
-							local ticks = tick() + 0.033333333333333333
-							local frames = 0
+							local frames = tick() + 0.033333333333333333
+							local spread = 0
 
 							connection = RunService.RenderStepped:Connect(function(deltaTime)
 								local now4 = tick()
 
-								if now4 >= ticks then
+								if now4 >= frames then
 									context.Struggle:FireServer()
-									ticks = now4 + 0.033333333333333333
+									frames = now4 + 0.033333333333333333
 								end
 
-								if ticket and not hidden and not forced and now4 >= frames then
+								if ticket and not hidden and not forced and now4 >= spread then
 									local ragdollRemote = context.RagdollRemote
 									local fireServer = ragdollRemote.FireServer
-									local spread
+									local span
 
 									if sit then
-										spread = 0.11
+										span = 0.11
 									else
-										spread = 0
+										span = 0
 									end
 
-									fireServer(ragdollRemote, ticket, spread)
-									frames = now4 + 0.033333333333333333
+									fireServer(ragdollRemote, ticket, span)
+									spread = now4 + 0.033333333333333333
 								end
 
 								if hidden and tick() - now3 > 2 then
@@ -11105,13 +11183,13 @@ end
 
 						local function broadcast()
 							local character = localPlayer.Character
-							local ticks = 0
+							local frames = 0
 							local record = nil
 							local ticket, timer, origin, gucciType, ragdolled, object, anchor, seat
 
 							while records.GucciAntiGrab do
 								local exitTo = nil
-								local vehicle, root, forced, schedule, steady, now3, cFrame2, frames, connection, ready, guarded, now4, verified, parent2, stream, bodyPosition, random, parent3, seatPart, armed, occupant, playerFromCharacter
+								local vehicle, root, forced, schedule, steady, now3, cFrame2, spread, connection, ready, guarded, now4, verified, parent2, stream, bodyPosition, random, parent3, seatPart, armed, occupant, playerFromCharacter
 
 								while true do
 									task.wait()
@@ -11120,7 +11198,7 @@ end
 
 									if ticket ~= character then
 										character = ticket
-										ticks = os.clock() + 1
+										frames = os.clock() + 1
 									end
 
 									if catalog and (catalog.Type ~= gucciType or not catalog.Vehicle.Parent or not catalog.Seat.Parent or catalog.Char ~= ticket) then
@@ -11222,14 +11300,14 @@ end
 
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
-																frames = nil
+																spread = nil
 																anchor.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
 																	if not schedule() then
 																		connection:Disconnect()
-																	elseif frames and os.clock() >= frames then
+																	elseif spread and os.clock() >= spread then
 																		anchor.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
@@ -11270,9 +11348,9 @@ end
 																	else
 																		origin.Sit = false
 																		now4 = os.clock()
-																		frames = now4 + 0.15
+																		spread = now4 + 0.15
 
-																		if now4 < ticks then
+																		if now4 < frames then
 																			system.Teleport(timer, cFrame2)
 																		end
 
@@ -11402,14 +11480,14 @@ end
 
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
-																frames = nil
+																spread = nil
 																anchor.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
 																	if not schedule() then
 																		connection:Disconnect()
-																	elseif frames and os.clock() >= frames then
+																	elseif spread and os.clock() >= spread then
 																		anchor.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
@@ -11450,9 +11528,9 @@ end
 																	else
 																		origin.Sit = false
 																		now4 = os.clock()
-																		frames = now4 + 0.15
+																		spread = now4 + 0.15
 
-																		if now4 < ticks then
+																		if now4 < frames then
 																			system.Teleport(timer, cFrame2)
 																		end
 
@@ -11605,14 +11683,14 @@ end
 
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
-																frames = nil
+																spread = nil
 																anchor.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
 																	if not schedule() then
 																		connection:Disconnect()
-																	elseif frames and os.clock() >= frames then
+																	elseif spread and os.clock() >= spread then
 																		anchor.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
@@ -11653,9 +11731,9 @@ end
 																	else
 																		origin.Sit = false
 																		now4 = os.clock()
-																		frames = now4 + 0.15
+																		spread = now4 + 0.15
 
-																		if now4 < ticks then
+																		if now4 < frames then
 																			system.Teleport(timer, cFrame2)
 																		end
 
@@ -11785,14 +11863,14 @@ end
 
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
-																frames = nil
+																spread = nil
 																anchor.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
 																	if not schedule() then
 																		connection:Disconnect()
-																	elseif frames and os.clock() >= frames then
+																	elseif spread and os.clock() >= spread then
 																		anchor.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
@@ -11833,9 +11911,9 @@ end
 																	else
 																		origin.Sit = false
 																		now4 = os.clock()
-																		frames = now4 + 0.15
+																		spread = now4 + 0.15
 
-																		if now4 < ticks then
+																		if now4 < frames then
 																			system.Teleport(timer, cFrame2)
 																		end
 
@@ -11981,14 +12059,14 @@ end
 
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
-																frames = nil
+																spread = nil
 																anchor.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
 																	if not schedule() then
 																		connection:Disconnect()
-																	elseif frames and os.clock() >= frames then
+																	elseif spread and os.clock() >= spread then
 																		anchor.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
@@ -12029,9 +12107,9 @@ end
 																	else
 																		origin.Sit = false
 																		now4 = os.clock()
-																		frames = now4 + 0.15
+																		spread = now4 + 0.15
 
-																		if now4 < ticks then
+																		if now4 < frames then
 																			system.Teleport(timer, cFrame2)
 																		end
 
@@ -12161,14 +12239,14 @@ end
 
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
-																frames = nil
+																spread = nil
 																anchor.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
 																	if not schedule() then
 																		connection:Disconnect()
-																	elseif frames and os.clock() >= frames then
+																	elseif spread and os.clock() >= spread then
 																		anchor.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
@@ -12209,9 +12287,9 @@ end
 																	else
 																		origin.Sit = false
 																		now4 = os.clock()
-																		frames = now4 + 0.15
+																		spread = now4 + 0.15
 
-																		if now4 < ticks then
+																		if now4 < frames then
 																			system.Teleport(timer, cFrame2)
 																		end
 
@@ -12341,14 +12419,14 @@ end
 
 											now3 = os.clock()
 											cFrame2 = timer.CFrame
-											frames = nil
+											spread = nil
 											anchor.Ragdoll = true
 											connection = nil
 
 											connection = RunService.Heartbeat:Connect(function()
 												if not schedule() then
 													connection:Disconnect()
-												elseif frames and os.clock() >= frames then
+												elseif spread and os.clock() >= spread then
 													anchor.Ragdoll = false
 													context.RagdollRemote:FireServer(timer, 0.15)
 													connection:Disconnect()
@@ -12400,9 +12478,9 @@ end
 												else
 													origin.Sit = false
 													now4 = os.clock()
-													frames = now4 + 0.15
+													spread = now4 + 0.15
 
-													if now4 < ticks then
+													if now4 < frames then
 														system.Teleport(timer, cFrame2)
 													end
 
@@ -13044,7 +13122,7 @@ end
 											system.CreatePCLDESP(k)
 										end
 
-										local position, huge, huge2, record, ticks, ticket, timer, origin, forced, pcldesp, updatePCLDESP
+										local position, huge, huge2, record, frames, ticket, timer, origin, forced, pcldesp, updatePCLDESP
 
 										if runtime.Player then
 											if runtime.Player.Parent == Players then
@@ -13061,8 +13139,8 @@ end
 												record = nil
 
 												for i, player in ipairs(players) do
-													ticks = position - positions[i]
-													ticket = ticks:Dot(ticks)
+													frames = position - positions[i]
+													ticket = frames:Dot(frames)
 
 													if ticket < huge then
 														huge2 = huge
@@ -13110,8 +13188,8 @@ end
 											record = nil
 
 											for i, player in ipairs(players) do
-												ticks = position - positions[i]
-												ticket = ticks:Dot(ticks)
+												frames = position - positions[i]
+												ticket = frames:Dot(frames)
 
 												if ticket < huge then
 													huge2 = huge
@@ -13543,12 +13621,12 @@ end
 										runtime.LastUpdate = tick()
 									elseif arg.CFrame ~= runtime.Target then
 										local now4 = tick()
-										local ticks = now4 - runtime.LastUpdate
+										local frames = now4 - runtime.LastUpdate
 										runtime.From = clone.CFrame
 										runtime.Target = arg.CFrame
 										runtime.StartedAt = now4
 										runtime.LastUpdate = now4
-										runtime.Duration = math.clamp(ticks * 1.05, 0.08, 0.5)
+										runtime.Duration = math.clamp(frames * 1.05, 0.08, 0.5)
 										runtime.Moving = true
 										settings[runtime] = true
 										system.SetSmoothPCLDConnection()
@@ -13600,7 +13678,7 @@ end
 								end
 								local boxHandleAdornment = Instance.new("BoxHandleAdornment")
 								local runtime = {}
-								local ticks = adornee.Size * 0.5
+								local frames = adornee.Size * 0.5
 
 								local function prepare(params, request)
 									local lineHandleAdornment = Instance.new("LineHandleAdornment")
@@ -13622,20 +13700,20 @@ end
 								for i = -1, 1, 2 do
 									for pass = -1, 1, 2 do
 										local vector = Vector3.new
-										local x = ticks.X
-										local frames = i * ticks.Y
-										local spread = pass * ticks.Z
-										prepare(Vector3.new(-ticks.X, i * ticks.Y, pass * ticks.Z), vector(x, frames, spread))
+										local x = frames.X
+										local spread = i * frames.Y
+										local span = pass * frames.Z
+										prepare(Vector3.new(-frames.X, i * frames.Y, pass * frames.Z), vector(x, spread, span))
 										local vector2 = Vector3.new
-										local span = i * ticks.X
-										local y = ticks.Y
-										local rounds = pass * ticks.Z
-										prepare(Vector3.new(i * ticks.X, -ticks.Y, pass * ticks.Z), vector2(span, y, rounds))
+										local rounds = i * frames.X
+										local y = frames.Y
+										local bursts = pass * frames.Z
+										prepare(Vector3.new(i * frames.X, -frames.Y, pass * frames.Z), vector2(rounds, y, bursts))
 										local vector3 = Vector3.new
-										local bursts = i * ticks.X
-										local marks = pass * ticks.Y
-										local z = ticks.Z
-										prepare(Vector3.new(i * ticks.X, pass * ticks.Y, -ticks.Z), vector3(bursts, marks, z))
+										local marks = i * frames.X
+										local peaks = pass * frames.Y
+										local z = frames.Z
+										prepare(Vector3.new(i * frames.X, pass * frames.Y, -frames.Z), vector3(marks, peaks, z))
 									end
 								end
 
@@ -13812,7 +13890,7 @@ end
 							textLabel.TextStrokeTransparency = 0
 							textLabel.TextXAlignment = Enum.TextXAlignment.Center
 							textLabel.TextYAlignment = Enum.TextYAlignment.Center
-							textLabel.Text = "booted: " .. system.FormatPlayer(params, true)
+							textLabel.Text = "Kicked: " .. system.FormatPlayer(params, true)
 							textLabel.Parent = billboardGui
 
 							local runtime = {
@@ -13889,10 +13967,10 @@ end
 
 							for k in pairs(settings) do
 								if k.Moving and k.Part.Parent and k.Clone.Parent then
-									local ticks = math.clamp((now3 - k.StartedAt) / k.Duration, 0, 1)
-									k.Clone.CFrame = k.From:Lerp(k.Target, ticks)
+									local frames = math.clamp((now3 - k.StartedAt) / k.Duration, 0, 1)
+									k.Clone.CFrame = k.From:Lerp(k.Target, frames)
 
-									if ticks >= 1 then
+									if frames >= 1 then
 										k.Moving = false
 										settings[k] = nil
 									end
@@ -14522,7 +14600,7 @@ end
 
 		do
 			do
-				local anchorSettings, objectStates, objectGroups, catalog, ticks, vector, vector2, commit, refresh, measure
+				local anchorSettings, objectStates, objectGroups, catalog, frames, vector, vector2, commit, refresh, measure
 				local broadcast, schedule, prepare, release, inspect, adjust
 
 				do
@@ -14637,8 +14715,8 @@ end
 								end
 
 								do
-									local frames = 2147483648
-									local spread = 1e9
+									local spread = 2147483648
+									local span = 1e9
 
 									convert = function(arg)
 										local function compose(params)
@@ -14646,7 +14724,7 @@ end
 												return false
 											end
 											local position = params.Position
-											return math.abs(math.abs(position.X) - frames) > spread and math.abs(math.abs(position.Z) - frames) > spread
+											return math.abs(math.abs(position.X) - spread) > span and math.abs(math.abs(position.Z) - spread) > span
 										end
 
 										return compose(arg.Part0) and compose(arg.Part1)
@@ -14818,14 +14896,14 @@ end
 						if bundle.FailedToys[arg] then
 							return
 						end
-						local frames = tonumber(request) or 0
+						local spread = tonumber(request) or 0
 
 						if bundle.States.Spawning or #bundle.SpawnQueue > 0 then
-							if frames <= 0 then
+							if spread <= 0 then
 								return
 							end
 							bundle.SpawnOrder = bundle.SpawnOrder + 1
-							local settings = { Priority = frames, Order = bundle.SpawnOrder }
+							local settings = { Priority = spread, Order = bundle.SpawnOrder }
 							table.insert(bundle.SpawnQueue, settings)
 
 							table.sort(bundle.SpawnQueue, function(carrier, receiver)
@@ -14882,7 +14960,7 @@ end
 							cframe = record.CFrame + Vector3.new(0, 15, 0)
 						end
 
-						local spread = CFrame.new((params or cframe).Position) + Vector3.new(0, 0, 20)
+						local span = CFrame.new((params or cframe).Position) + Vector3.new(0, 0, 20)
 						local rotation
 
 						if workspace:FindFirstChild("RotateOrientPart") then
@@ -14927,7 +15005,7 @@ end
 						local now3 = tick()
 
 						task.spawn(function()
-							context.SpawnToy:InvokeServer(arg, spread, ticket)
+							context.SpawnToy:InvokeServer(arg, span, ticket)
 						end)
 
 						while true do
@@ -14935,7 +15013,7 @@ end
 
 							if hidden then
 								task.spawn(function()
-									context.SpawnToy:InvokeServer(arg, spread, ticket)
+									context.SpawnToy:InvokeServer(arg, span, ticket)
 								end)
 							end
 
@@ -15126,47 +15204,37 @@ end
 						end
 						local flight = records.Flight
 						local now3 = os.clock()
-						local frames = math.min(now3 - (coconutForms.WingClock or now3), 0.1)
+						local spread = math.min(now3 - (coconutForms.WingClock or now3), 0.1)
 						coconutForms.WingClock = now3
 						local wingSpeed = coconutForms.WingSpeed
-						local spread
-
-						if flight then
-							spread = 7.5
-						else
-							spread = 1.4
-						end
-
-						coconutForms.WingSpeed = wingSpeed + (spread - coconutForms.WingSpeed) * math.min(frames * 5, 1)
-						coconutForms.WingPhase = coconutForms.WingPhase + frames * coconutForms.WingSpeed
-						local wingPhase = coconutForms.WingStart and coconutForms.WingPhase
 						local span
 
-						if not wingPhase then
-							span = nil
-						elseif flight then
-							span = -0.08 + math.sin(wingPhase) * 0.52 + math.sin(wingPhase * 2 - 0.6) * 0.07
+						if flight then
+							span = 7.5
 						else
-							span = -0.3 + math.sin(wingPhase) * 0.06
+							span = 1.4
+						end
+
+						coconutForms.WingSpeed = wingSpeed + (span - coconutForms.WingSpeed) * math.min(spread * 5, 1)
+						coconutForms.WingPhase = coconutForms.WingPhase + spread * coconutForms.WingSpeed
+						local wingPhase = coconutForms.WingStart and coconutForms.WingPhase
+						local rounds
+
+						if not wingPhase then
+							rounds = nil
+						elseif flight then
+							rounds = -0.08 + math.sin(wingPhase) * 0.52 + math.sin(wingPhase * 2 - 0.6) * 0.07
+						else
+							rounds = -0.3 + math.sin(wingPhase) * 0.06
 						end
 
 						local cFrame2 = (payload:FindFirstChild("Torso") or record).CFrame
-						local rounds = nil
 						local bursts = nil
+						local marks = nil
 
 						if wingPhase then
-							local marks = cFrame2 * CFrame.new(0, 0.5, 0.55)
+							local peaks = cFrame2 * CFrame.new(0, 0.5, 0.55)
 							local cframe = CFrame.Angles
-							local peaks
-
-							if flight then
-								peaks = -0.12
-							else
-								peaks = 0
-							end
-
-							rounds = marks * cframe(peaks, 0, -span)
-							local cframe2 = CFrame.Angles
 							local deltas
 
 							if flight then
@@ -15175,131 +15243,141 @@ end
 								deltas = 0
 							end
 
-							bursts = marks * cframe2(deltas, 0, span)
+							bursts = peaks * cframe(deltas, 0, -rounds)
+							local cframe2 = CFrame.Angles
+							local samples
+
+							if flight then
+								samples = -0.12
+							else
+								samples = 0
+							end
+
+							marks = peaks * cframe2(samples, 0, rounds)
 
 							for i = 1, 6 do
 								local wingRipple = coconutForms.WingRipple
 								local sin = math.sin
-								local samples = i - 1
-								local waves
-
-								if flight then
-									waves = 0.22
-								else
-									waves = 0.35
-								end
-
-								local timer = sin(wingPhase - samples * waves)
+								local waves = i - 1
 								local beats
 
 								if flight then
-									beats = 0.18
+									beats = 0.22
 								else
-									beats = 0.035
+									beats = 0.35
 								end
 
-								wingRipple[i] = timer * beats
+								local timer = sin(wingPhase - waves * beats)
+								local laps
+
+								if flight then
+									laps = 0.18
+								else
+									laps = 0.035
+								end
+
+								wingRipple[i] = timer * laps
 							end
 						end
 
-						local marks = 0
+						local peaks = 0
 						local vector3 = Vector3.zero
 
 						if coconutForms.CapeStart then
 							local timer = system.GetCustomVelocity(record)
 
 							if not flight and ticket.MoveDirection.Magnitude > 0.01 then
-								local peaks = ticket.MoveDirection * ticket.WalkSpeed
-								timer = timer:Lerp(Vector3.new(peaks.X, timer.Y, peaks.Z), 0.45)
+								local deltas = ticket.MoveDirection * ticket.WalkSpeed
+								timer = timer:Lerp(Vector3.new(deltas.X, timer.Y, deltas.Z), 0.45)
 							end
 
 							local origin = cFrame2:VectorToObjectSpace(timer)
 							local magnitude = Vector3.new(origin.X, 0, origin.Z).Magnitude
-							local peaks = math.sin(now3 * 0.72) + math.sin(now3 * 1.31 + 0.8) * 0.45
-							marks = origin.Magnitude
-							local vector4 = Vector3.new(peaks * 0.18, 0.08 + math.sin(now3 * 0.58 + 1.4) * 0.06, 0.38 + peaks * 0.14)
+							local deltas = math.sin(now3 * 0.72) + math.sin(now3 * 1.31 + 0.8) * 0.45
+							peaks = origin.Magnitude
+							local vector4 = Vector3.new(deltas * 0.18, 0.08 + math.sin(now3 * 0.58 + 1.4) * 0.06, 0.38 + deltas * 0.14)
 							local vector5 = Vector3.new
-							local deltas = math.clamp(-origin.X * 0.05, -2.25, 2.25)
+							local samples = math.clamp(-origin.X * 0.05, -2.25, 2.25)
 							local clamp = math.clamp
-							local samples
+							local waves
 
 							if flight then
-								samples = 0.045
+								waves = 0.045
 							else
-								samples = 0.018
+								waves = 0.018
 							end
 
-							local waves = magnitude * samples - origin.Y * 0.025
-							local beats
+							local beats = magnitude * waves - origin.Y * 0.025
+							local laps
 
 							if flight then
-								beats = 0.55
+								laps = 0.55
 							else
-								beats = 0
+								laps = 0
 							end
 
-							local laps = waves + beats
-							local drift
+							local drift = beats + laps
+							local reach
 
 							if flight then
-								drift = 2.8
+								reach = 2.8
 							else
-								drift = 1.3
+								reach = 1.3
 							end
 
-							local anchor = clamp(laps, -0.9, drift)
+							local anchor = clamp(drift, -0.9, reach)
 							local clamp2 = math.clamp
-							local reach = -origin.Z * 0.06 + magnitude * 0.015
-							local chain
+							local chain = -origin.Z * 0.06 + magnitude * 0.015
+							local trail
 
 							if flight then
-								chain = 0.8
+								trail = 0.8
 							else
-								chain = 0
+								trail = 0
 							end
 
-							local trail = reach + chain
-							local bulk
+							local bulk = chain + trail
+							local coil
 
 							if flight then
-								bulk = 5
+								coil = 5
 							else
-								bulk = 3.5
+								coil = 3.5
 							end
 
-							vector3 = vector4 + vector5(deltas, anchor, clamp2(trail, -0.15, bulk))
+							vector3 = vector4 + vector5(samples, anchor, clamp2(bulk, -0.15, coil))
 						end
 
-						coconutForms.CapeSpeed = coconutForms.CapeSpeed + (marks - coconutForms.CapeSpeed) * math.min(frames * 8, 1)
+						coconutForms.CapeSpeed = coconutForms.CapeSpeed + (peaks - coconutForms.CapeSpeed) * math.min(spread * 8, 1)
 
 						if coconutForms.CapeStart then
-							coconutForms.CapePhase = coconutForms.CapePhase + frames * (2.2 + math.min(coconutForms.CapeSpeed * 0.055, 5))
+							coconutForms.CapePhase = coconutForms.CapePhase + spread * (2.2 + math.min(coconutForms.CapeSpeed * 0.055, 5))
 						end
 
 						local capeWind = coconutForms.CapeWind
 						local lerp = capeWind.Lerp
 						local min = math.min
-						local peaks
+						local deltas
 
 						if flight then
-							peaks = 12
+							deltas = 12
 						else
-							peaks = 10
+							deltas = 10
 						end
 
-						coconutForms.CapeWind = lerp(capeWind, vector3, min(frames * peaks, 1))
-						local deltas = coconutForms.Counts.Cape / 3
-						local samples = 0.09 + math.min(coconutForms.CapeSpeed * 0.004, 0.28)
-						local waves
+						coconutForms.CapeWind = lerp(capeWind, vector3, min(spread * deltas, 1))
+						local samples = coconutForms.Counts.Cape / 3
+						local waves = 0.09 + math.min(coconutForms.CapeSpeed * 0.004, 0.28)
+						local beats
 
 						if flight then
-							waves = 0.1
+							beats = 0.1
 						else
-							waves = 0
+							beats = 0
 						end
 
-						local beats = samples + waves
-						local laps = now3 * 1.17
+						local laps = waves + beats
+						local drift = now3 * 1.17
 
 						for i = #coconutForms.Models, 1, -1 do
 							local timer = coconutForms.Models[i]
@@ -15315,68 +15393,68 @@ end
 								coconutForms.Parts[timer] = nil
 								table.remove(coconutForms.Models, i)
 							elseif system.IsPartOwner(root) then
-								local drift = coconutForms.Offsets[i]
+								local reach = coconutForms.Offsets[i]
 								local origin
 
 								if wingPhase and i >= coconutForms.WingStart and i < coconutForms.WingStart + 12 then
-									local reach = i - coconutForms.WingStart
-									local chain
+									local chain = i - coconutForms.WingStart
+									local trail
 
-									if reach < 6 then
-										chain = -1
+									if chain < 6 then
+										trail = -1
 									else
-										chain = 1
+										trail = 1
 									end
 
-									local trail = reach % 6 + 1
-									local bulk = (trail - 1) * coconutForms.WingSpacing
-									local anchor = coconutForms.WingRipple[trail]
+									local bulk = chain % 6 + 1
+									local coil = (bulk - 1) * coconutForms.WingSpacing
+									local anchor = coconutForms.WingRipple[bulk]
 
-									if chain ~= -1 then
-										origin = bursts
+									if trail ~= -1 then
+										origin = marks
 									else
-										origin = rounds
+										origin = bursts
 									end
 
 									local cframe = CFrame.new
-									local coil = chain * (0.55 + bulk)
-									local drum = bulk / 1.1
-									local ferry
+									local drum = trail * (0.55 + coil)
+									local ferry = coil / 1.1
+									local gully
 
 									if flight then
-										ferry = 0.1
+										gully = 0.1
 									else
-										ferry = 0.16
+										gully = 0.16
 									end
 
-									local stream = cframe(coil, 0.05 - drum * ferry + anchor, bulk / 1.1 * 0.06 + anchor * 0.35)
+									local stream = cframe(drum, 0.05 - ferry * gully + anchor, coil / 1.1 * 0.06 + anchor * 0.35)
 									local cframe2 = CFrame.Angles
-									local gully = anchor * 0.6
-									local total3
+									local total3 = anchor * 0.6
+									local total4
 
 									if flight then
-										total3 = -0.1
+										total4 = -0.1
 									else
-										total3 = -0.18
+										total4 = -0.18
 									end
 
-									drift = stream * cframe2(gully, chain * total3, chain * (anchor * 0.8 - 0.1))
-								elseif coconutForms.CapeStart and i >= coconutForms.CapeStart + deltas and i < coconutForms.CapeStart + coconutForms.Counts.Cape then
-									local reach = i - coconutForms.CapeStart
-									local chain = reach % deltas - (deltas - 1) / 2
-									local trail = math.floor(reach / deltas)
-									local bulk = trail / 2
-									local coil = coconutForms.CapeWind * bulk
-									local drum = (math.sin(coconutForms.CapePhase - trail * 0.9 + chain * 0.48) + math.sin(laps + trail * 0.55 - chain * 0.75) * 0.45) * beats * bulk
+									reach = stream * cframe2(total3, trail * total4, trail * (anchor * 0.8 - 0.1))
+								elseif coconutForms.CapeStart and i >= coconutForms.CapeStart + samples and i < coconutForms.CapeStart + coconutForms.Counts.Cape then
+									local chain = i - coconutForms.CapeStart
+									local trail = chain % samples - (samples - 1) / 2
+									local bulk = math.floor(chain / samples)
+									local coil = bulk / 2
+									local drum = coconutForms.CapeWind * coil
+									local ferry = (math.sin(coconutForms.CapePhase - bulk * 0.9 + trail * 0.48) + math.sin(drift + bulk * 0.55 - trail * 0.75) * 0.45) * laps * coil
 									local clamp = math.clamp
-									local ferry = -coil.X * 0.14 + chain * drum * 0.06
-									drift = CFrame.new(chain * (1.3 + trail * 0.12) + coil.X, 0.55 - trail * 1.65 + coil.Y + drum * 0.28, 0.55 + bulk * 0.65 + coil.Z + drum + math.abs(chain) * 0.08 * bulk) * CFrame.Angles(0.1 + bulk * 0.18 + math.clamp(-coil.Y * 0.16 + drum * 0.3, -0.65, 0.65), math.clamp(chain * drum * 0.08, -0.18, 0.18), clamp(ferry, -0.5, 0.5))
+									local gully = -drum.X * 0.14 + trail * ferry * 0.06
+									reach = CFrame.new(trail * (1.3 + bulk * 0.12) + drum.X, 0.55 - bulk * 1.65 + drum.Y + ferry * 0.28, 0.55 + coil * 0.65 + drum.Z + ferry + math.abs(trail) * 0.08 * coil) * CFrame.Angles(0.1 + coil * 0.18 + math.clamp(-drum.Y * 0.16 + ferry * 0.3, -0.65, 0.65), math.clamp(trail * ferry * 0.08, -0.18, 0.18), clamp(gully, -0.5, 0.5))
 									origin = cFrame2
 								else
 									origin = cFrame2
 								end
 
-								local cFrame3 = origin * drift
+								local cFrame3 = origin * reach
 
 								if root.CFrame ~= cFrame3 then
 									root.CFrame = cFrame3
@@ -15418,26 +15496,26 @@ end
 						for _, payload in coconutForms.Order, nil, nil do
 							if selected[payload] and #offsets + coconutForms.Counts[payload] <= coconutForms.Limit then
 								if payload == "Boobs" then
-									local frames = #offsets + 1
-									local spread = #offsets + 2
+									local spread = #offsets + 1
+									local span = #offsets + 2
 									local cframe = CFrame.new(-0.6, 0.5, -0.9)
 									local cframe2 = CFrame.new(0.6, 0.5, -0.9)
-									offsets[frames] = cframe
-									offsets[spread] = cframe2
+									offsets[spread] = cframe
+									offsets[span] = cframe2
 								elseif payload == "Ass" then
-									local frames = #offsets + 1
-									local spread = #offsets + 2
+									local spread = #offsets + 1
+									local span = #offsets + 2
 									local cframe = CFrame.new(-0.55, -1, 0.75)
 									local cframe2 = CFrame.new(0.55, -1, 0.75)
-									offsets[frames] = cframe
-									offsets[spread] = cframe2
+									offsets[spread] = cframe
+									offsets[span] = cframe2
 								elseif payload == "Penis" then
-									local frames = #offsets + 1
-									local spread = #offsets + 2
+									local spread = #offsets + 1
+									local span = #offsets + 2
 									local cframe = CFrame.new(-0.55, -1.2, -0.8)
 									local cframe2 = CFrame.new(0.55, -1.2, -0.8)
-									offsets[frames] = cframe
-									offsets[spread] = cframe2
+									offsets[spread] = cframe
+									offsets[span] = cframe2
 
 									for i = 1, coconutForms.ShaftLength do
 										offsets[#offsets + 1] = CFrame.new(0, -1.2, -0.8 - i * coconutForms.ShaftSpacing)
@@ -15450,40 +15528,40 @@ end
 									end
 								elseif payload == "Cape" then
 									coconutForms.CapeStart = #offsets + 1
-									local frames = coconutForms.Counts.Cape / 3
+									local spread = coconutForms.Counts.Cape / 3
 
 									for i = 0, coconutForms.Counts.Cape - 1 do
-										local spread = i % frames - (frames - 1) / 2
-										local span = #offsets + 1
-										local rounds
+										local span = i % spread - (spread - 1) / 2
+										local rounds = #offsets + 1
+										local bursts
 
-										if i < frames then
-											rounds = CFrame.new(spread * 1.3, 0.55, 0.55) * CFrame.Angles(0.1, 0, 0)
+										if i < spread then
+											bursts = CFrame.new(span * 1.3, 0.55, 0.55) * CFrame.Angles(0.1, 0, 0)
 										else
-											rounds = CFrame.identity
+											bursts = CFrame.identity
 										end
 
-										offsets[span] = rounds
+										offsets[rounds] = bursts
 									end
 								elseif payload == "67" then
-									local frames
+									local spread
 
 									if coconutForms.Display67 == "Show to Front" then
-										frames = -1
+										spread = -1
 									else
-										frames = 1
+										spread = 1
 									end
 
 									for k, record in coconutForms.Points67, nil, nil do
-										local spread
+										local span
 
 										if k <= 7 then
-											spread = -1
+											span = -1
 										else
-											spread = 1
+											span = 1
 										end
 
-										offsets[#offsets + 1] = CFrame.new((record.X + spread * coconutForms.Spacing67 * 0.5) * frames, record.Y, 0.75)
+										offsets[#offsets + 1] = CFrame.new((record.X + span * coconutForms.Spacing67 * 0.5) * spread, record.Y, 0.75)
 									end
 								end
 							end
@@ -15539,23 +15617,23 @@ end
 
 					system.SetCoconutShaftLength = function(arg)
 						local coconutForms = bundle.CoconutForms
-						local frames = 11
+						local spread = 11
 
 						if coconutForms.Selected.Penis then
-							local spread = 0
+							local span = 0
 
 							for k, payload in coconutForms.Selected, nil, nil do
 								payload = payload and k ~= "Penis"
 
 								if payload then
-									spread += coconutForms.Counts[k]
+									span += coconutForms.Counts[k]
 								end
 							end
 
-							frames = math.max(1, coconutForms.Limit - spread - 2)
+							spread = math.max(1, coconutForms.Limit - span - 2)
 						end
 
-						local shaftLength = math.min(arg, frames)
+						local shaftLength = math.min(arg, spread)
 						local counts = coconutForms.Counts
 						coconutForms.ShaftLength = shaftLength
 						counts.Penis = shaftLength + 2
@@ -15857,7 +15935,7 @@ end
 									break
 								end
 
-								lib.Labels.BarrierStatus:SetText("bulkhead: 🔴")
+								lib.Labels.BarrierStatus:SetText("Current barrier status: 🔴")
 							end)
 
 							return true
@@ -16069,7 +16147,7 @@ end
 					objectStates = bundle.ObjectStates
 					objectGroups = bundle.ObjectGroups
 					catalog = {}
-					ticks = 0
+					frames = 0
 					vector = Vector3.new(0, 0.002, 0)
 					vector2 = Vector3.new(0, 0.05, 0)
 
@@ -16273,7 +16351,7 @@ end
 							local assemblyRootPart = arg.Root.AssemblyRootPart or arg.Root
 							local payload = ipairs
 							local parts = arg.Parts or {}
-							local frames = nil
+							local spread = nil
 
 							for _, part4 in payload(parts) do
 								local canCollide = part4.Parent and part4.CanCollide
@@ -16283,16 +16361,16 @@ end
 								end
 
 								if canCollide then
-									local spread = part4.Size * 0.5
+									local span = part4.Size * 0.5
 									local cFrame2 = part4.CFrame
-									local x = spread.X
-									local y = spread.Y
-									local z = spread.Z
-									frames = math.min(frames or math.huge, cFrame2.Position.Y - math.abs(cFrame2.RightVector.Y) * x + math.abs(cFrame2.UpVector.Y) * y + math.abs(cFrame2.LookVector.Y) * z)
+									local x = span.X
+									local y = span.Y
+									local z = span.Z
+									spread = math.min(spread or math.huge, cFrame2.Position.Y - math.abs(cFrame2.RightVector.Y) * x + math.abs(cFrame2.UpVector.Y) * y + math.abs(cFrame2.LookVector.Y) * z)
 								end
 							end
 
-							return frames
+							return spread
 						end
 
 						prepare = function(arg, params)
@@ -16674,10 +16752,10 @@ end
 
 							if arg.Group then
 								local group = arg.Group
-								local frames = arg.CFrame * group.Members[arg]:Inverse()
+								local spread = arg.CFrame * group.Members[arg]:Inverse()
 
 								for k, member in pairs(group.Members) do
-									k.CFrame = frames * member
+									k.CFrame = spread * member
 								end
 
 								local payload = prepare(group, arg)
@@ -16848,10 +16926,10 @@ end
 										cFrame2 = leader.Root.CFrame
 									end
 
-									local frames = cFrame2 * objectGroup.Members[leader]:Inverse()
+									local spread = cFrame2 * objectGroup.Members[leader]:Inverse()
 
 									for k, member in pairs(objectGroup.Members) do
-										k.CFrame = frames * member
+										k.CFrame = spread * member
 									end
 								end
 
@@ -16977,7 +17055,7 @@ end
 														mark.Massless = massless
 													end
 
-													local frames = objectState.CFrame * node.Offset
+													local spread = objectState.CFrame * node.Offset
 													local hidden = objectState.Anchored == true
 
 													if hidden then
@@ -16997,17 +17075,17 @@ end
 
 													if heldRoot and heldRoot.Parent then
 														local ticket = group.Members[objectState]
-														local spread = group.Members[driver]:Inverse() * ticket * node.Offset
+														local span = group.Members[driver]:Inverse() * ticket * node.Offset
 
 														if heldRoot == driver.HeldRoot then
-															spread = driver.HeldOffset:Inverse() * spread
+															span = driver.HeldOffset:Inverse() * span
 														end
 
-														schedule(node, heldRoot, spread)
+														schedule(node, heldRoot, span)
 													else
 														schedule(node)
-														node.Position.Position = frames.Position
-														node.Orientation.CFrame = frames.Rotation
+														node.Position.Position = spread.Position
+														node.Orientation.CFrame = spread.Rotation
 													end
 
 													node.Position.Enabled = record
@@ -17023,7 +17101,7 @@ end
 															vector3 = -vector
 														end
 
-														mark.CFrame = frames + vector3
+														mark.CFrame = spread + vector3
 														local vector4
 
 														if forced then
@@ -17150,12 +17228,12 @@ end
 					end
 
 					system.CreateObjectGroup = function()
-						ticks += 1
-						local objectGroup = "Group " .. ticks
+						frames += 1
+						local objectGroup = "Group " .. frames
 
 						objectGroups[objectGroup] = {
 							Name = objectGroup,
-							Index = ticks,
+							Index = frames,
 							Members = {},
 							Anchored = false,
 							Noclip = false,
@@ -17236,15 +17314,15 @@ end
 
 						record.Leader = record.Leader or ticket
 						local leader2 = record.Leader
-						local frames
+						local spread
 
 						if record.Members[leader2] then
-							frames = leader2.Root.CFrame * record.Members[leader2]:Inverse()
+							spread = leader2.Root.CFrame * record.Members[leader2]:Inverse()
 						else
-							frames = ticket.Root.CFrame
+							spread = ticket.Root.CFrame
 						end
 
-						record.Members[ticket] = frames:ToObjectSpace(ticket.Root.CFrame)
+						record.Members[ticket] = spread:ToObjectSpace(ticket.Root.CFrame)
 						ticket.Group = record
 
 						if not record.Driver then
@@ -17575,7 +17653,7 @@ end
 									local now3 = os.clock()
 									local BasePart = toy:QueryDescendants("BasePart")
 									local settings = {}
-									local frames = 1
+									local spread = 1
 
 									while true do
 										local hidden = locked or flingState.Toy ~= toy or flingState.Method ~= method
@@ -17585,10 +17663,10 @@ end
 										end
 
 										if not hidden then
-											frames = -frames
-											system.PivotTo(toy, system.PredictCFrame(origin) * CFrame.new(frames * 0.75, 0, 0), BasePart, settings)
-											part4.AssemblyLinearVelocity = Vector3.new(frames * 250, 120, -frames * 250)
-											part4.AssemblyAngularVelocity = Vector3.new(frames * 1500, 1500, -frames * 1500)
+											spread = -spread
+											system.PivotTo(toy, system.PredictCFrame(origin) * CFrame.new(spread * 0.75, 0, 0), BasePart, settings)
+											part4.AssemblyLinearVelocity = Vector3.new(spread * 250, 120, -spread * 250)
+											part4.AssemblyAngularVelocity = Vector3.new(spread * 1500, 1500, -spread * 1500)
 											RunService.Heartbeat:Wait()
 											if not (os.clock() - now3 >= 0.2) then
 												continue
@@ -17981,53 +18059,53 @@ end
 							roster.GetPath = function(arg, params, request)
 								local settings = {}
 								local runtime = {}
-								local frames
+								local spread
 
 								if request then
-									frames = #arg
+									spread = #arg
 								else
-									frames = #arg - 1
+									spread = #arg - 1
 								end
 
-								local spread = 0
+								local span = 0
 
-								for i = 1, frames do
+								for i = 1, spread do
 									local magnitude = (arg[i % #arg + 1] - arg[i]).Magnitude
 									runtime[i] = magnitude
-									spread += magnitude
+									span += magnitude
 								end
 
-								if spread == 0 then
+								if span == 0 then
 									return table.create(params, arg[1] or Vector3.zero)
 								end
 
 								for i = 1, params do
-									local span = i - 1
-									local rounds
+									local rounds = i - 1
+									local bursts
 
 									if request then
-										rounds = params
+										bursts = params
 									else
-										rounds = math.max(params - 1, 1)
+										bursts = math.max(params - 1, 1)
 									end
 
-									local bursts = span / rounds * spread
-									local marks = 1
+									local marks = rounds / bursts * span
+									local peaks = 1
 
-									while marks < frames and bursts > runtime[marks] do
-										bursts -= runtime[marks]
-										marks += 1
+									while peaks < spread and marks > runtime[peaks] do
+										marks -= runtime[peaks]
+										peaks += 1
 									end
 
-									local peaks
+									local deltas
 
-									if runtime[marks] > 0 then
-										peaks = math.clamp(bursts / runtime[marks], 0, 1)
+									if runtime[peaks] > 0 then
+										deltas = math.clamp(marks / runtime[peaks], 0, 1)
 									else
-										peaks = 0
+										deltas = 0
 									end
 
-									settings[i] = arg[marks]:Lerp(arg[marks % #arg + 1], peaks)
+									settings[i] = arg[peaks]:Lerp(arg[peaks % #arg + 1], deltas)
 								end
 
 								return settings
@@ -18055,18 +18133,18 @@ end
 								if type(circle.Generate) == "table" then
 									payload = roster.GetPath(circle.Generate, count, circle.Closed)
 								else
-									local frames
+									local spread
 
 									if circle.Closed ~= nil then
-										frames = math.max(192, count * 4)
+										spread = math.max(192, count * 4)
 									else
-										frames = count
+										spread = count
 									end
 
-									local record = table.create(frames)
+									local record = table.create(spread)
 
-									for i = 1, frames do
-										record[i] = circle.Generate(i, frames, rows, rotations)
+									for i = 1, spread do
+										record[i] = circle.Generate(i, spread, rows, rotations)
 									end
 
 									if circle.Closed == nil then
@@ -18085,19 +18163,19 @@ end
 							end
 
 							roster.GetRow = function(arg, params, request)
-								local frames = math.floor(params / request)
-								local spread = params % request
-								local span = (frames + 1) * spread
-								if arg <= span then
-									return math.floor((arg - 1) / (frames + 1)), (arg - 1) % (frames + 1), frames + 1
+								local spread = math.floor(params / request)
+								local span = params % request
+								local rounds = (spread + 1) * span
+								if arg <= rounds then
+									return math.floor((arg - 1) / (spread + 1)), (arg - 1) % (spread + 1), spread + 1
 								end
-								local rounds = arg - span - 1
-								return spread + math.floor(rounds / frames), rounds % frames, frames
+								local bursts = arg - rounds - 1
+								return span + math.floor(bursts / spread), bursts % spread, spread
 							end
 
 							roster.GetOffset = function(arg)
-								local frames = (toysAuraSettings.Radius or 20) * (toysAuraSettings.Spacing or 1)
-								return Vector3.new(arg.X * frames, arg.Y * (toysAuraSettings.Height or toysAuraSettings.Radius or 20), arg.Z * frames)
+								local spread = (toysAuraSettings.Radius or 20) * (toysAuraSettings.Spacing or 1)
+								return Vector3.new(arg.X * spread, arg.Y * (toysAuraSettings.Height or toysAuraSettings.Radius or 20), arg.Z * spread)
 							end
 
 							roster.GetCenter = function(arg)
@@ -18208,21 +18286,21 @@ end
 							end
 
 							roster.AddShape("Line", function(arg, params)
-								local frames
+								local spread
 
 								if params == 1 then
-									frames = 0.5
+									spread = 0.5
 								else
-									frames = (arg - 1) / (params - 1)
+									spread = (arg - 1) / (params - 1)
 								end
 
-								return Vector3.new(-1 + 2 * frames, 0, 0)
+								return Vector3.new(-1 + 2 * spread, 0, 0)
 							end)
 
 							roster.AddShape("Circle", function(arg, params)
-								local frames = (arg - 1) / params * 3.1415926535897931 * 2
+								local spread = (arg - 1) / params * 3.1415926535897931 * 2
 								local sin = math.sin
-								return Vector3.new(math.cos(frames), 0, sin(frames))
+								return Vector3.new(math.cos(spread), 0, sin(spread))
 							end)
 
 							for _, payload in {
@@ -18235,9 +18313,9 @@ end
 								local settings = {}
 
 								for i = 1, payload[2] do
-									local frames = (i - 1) / payload[2] * 3.1415926535897931 * 2 - 1.5707963267948966
+									local spread = (i - 1) / payload[2] * 3.1415926535897931 * 2 - 1.5707963267948966
 									local sin = math.sin
-									settings[i] = Vector3.new(math.cos(frames), 0, sin(frames))
+									settings[i] = Vector3.new(math.cos(spread), 0, sin(spread))
 								end
 
 								roster.AddShape(payload[1], settings, true)
@@ -18254,16 +18332,16 @@ end
 								local settings = {}
 
 								for i = 1, 10 do
-									local frames
+									local spread
 
 									if i % 2 == 1 then
-										frames = 1
+										spread = 1
 									else
-										frames = 0.42
+										spread = 0.42
 									end
 
-									local spread = (i - 1) / 10 * 3.1415926535897931 * 2 - 1.5707963267948966
-									settings[i] = Vector3.new(math.cos(spread) * frames, 0, math.sin(spread) * frames)
+									local span = (i - 1) / 10 * 3.1415926535897931 * 2 - 1.5707963267948966
+									settings[i] = Vector3.new(math.cos(span) * spread, 0, math.sin(span) * spread)
 								end
 
 								roster.AddShape("Star", settings, true)
@@ -18271,61 +18349,61 @@ end
 						end
 
 						roster.AddShape("Heart", function(arg, params)
-							local frames = (arg - 1) / params * 3.1415926535897931 * 2
-							return Vector3.new(16 * math.sin(frames) ^ 3 / 17, 0, -(13 * math.cos(frames) - 5 * math.cos(2 * frames) - 2 * math.cos(3 * frames) - math.cos(4 * frames)) / 17)
+							local spread = (arg - 1) / params * 3.1415926535897931 * 2
+							return Vector3.new(16 * math.sin(spread) ^ 3 / 17, 0, -(13 * math.cos(spread) - 5 * math.cos(2 * spread) - 2 * math.cos(3 * spread) - math.cos(4 * spread)) / 17)
 						end, true)
 
 						roster.AddShape("Penis", function(arg, params)
-							local frames = (arg - 1) / math.max(params - 1, 1)
-							if frames < 0.22 then
-								local spread = frames / 0.22 * 3.1415926535897931 * 2
-								return Vector3.new(-0.38 + math.cos(spread) * 0.34, -0.86 + math.sin(spread) * 0.18, math.sin(spread) * 0.28)
+							local spread = (arg - 1) / math.max(params - 1, 1)
+							if spread < 0.22 then
+								local span = spread / 0.22 * 3.1415926535897931 * 2
+								return Vector3.new(-0.38 + math.cos(span) * 0.34, -0.86 + math.sin(span) * 0.18, math.sin(span) * 0.28)
 							end
 
-							if frames < 0.44 then
-								local spread = (frames - 0.22) / 0.22 * 3.1415926535897931 * 2
-								return Vector3.new(0.38 + math.cos(spread) * 0.34, -0.86 + math.sin(spread) * 0.18, math.sin(spread) * 0.28)
+							if spread < 0.44 then
+								local span = (spread - 0.22) / 0.22 * 3.1415926535897931 * 2
+								return Vector3.new(0.38 + math.cos(span) * 0.34, -0.86 + math.sin(span) * 0.18, math.sin(span) * 0.28)
 							end
 
-							if frames < 0.8 then
-								local spread = (frames - 0.44) / 0.36
-								local span = spread * 3.1415926535897931 * 2 * 3
-								local rounds = 0.34 - spread * 0.07 + math.sin(spread * 3.1415926535897931) * 0.04
-								return Vector3.new(math.cos(span) * rounds, -0.48 + spread * 1.28, math.sin(span) * rounds)
+							if spread < 0.8 then
+								local span = (spread - 0.44) / 0.36
+								local rounds = span * 3.1415926535897931 * 2 * 3
+								local bursts = 0.34 - span * 0.07 + math.sin(span * 3.1415926535897931) * 0.04
+								return Vector3.new(math.cos(rounds) * bursts, -0.48 + span * 1.28, math.sin(rounds) * bursts)
 							end
 
-							local spread = (frames - 0.8) / 0.2
-							local span = spread * 3.1415926535897931 * 2
-							local rounds = 0.26 + math.sin(spread * 3.1415926535897931) * 0.16
-							return Vector3.new(math.cos(span) * rounds, 0.78 + spread * 0.34, math.sin(span) * rounds)
+							local span = (spread - 0.8) / 0.2
+							local rounds = span * 3.1415926535897931 * 2
+							local bursts = 0.26 + math.sin(span * 3.1415926535897931) * 0.16
+							return Vector3.new(math.cos(rounds) * bursts, 0.78 + span * 0.34, math.sin(rounds) * bursts)
 						end)
 
 						roster.AddShape("Flower", function(arg, params)
-							local frames = (arg - 1) / params * 3.1415926535897931 * 2
-							local spread = 0.62 + math.cos(frames * 6) * 0.32
-							return Vector3.new(math.cos(frames) * spread, 0, math.sin(frames) * spread)
+							local spread = (arg - 1) / params * 3.1415926535897931 * 2
+							local span = 0.62 + math.cos(spread * 6) * 0.32
+							return Vector3.new(math.cos(spread) * span, 0, math.sin(spread) * span)
 						end, true)
 
 						roster.AddShape("Clover", function(arg, params)
-							local frames = (arg - 1) / params * 3.1415926535897931 * 2
-							local spread = 0.35 + math.abs(math.sin(frames * 2)) * 0.65
-							return Vector3.new(math.cos(frames) * spread, 0, math.sin(frames) * spread)
+							local spread = (arg - 1) / params * 3.1415926535897931 * 2
+							local span = 0.35 + math.abs(math.sin(spread * 2)) * 0.65
+							return Vector3.new(math.cos(spread) * span, 0, math.sin(spread) * span)
 						end, true)
 
 						roster.AddShape("Infinity", function(arg, params)
-							local frames = (arg - 1) / params * 3.1415926535897931 * 2
-							return Vector3.new(math.sin(frames), 0, math.sin(frames) * math.cos(frames))
+							local spread = (arg - 1) / params * 3.1415926535897931 * 2
+							return Vector3.new(math.sin(spread), 0, math.sin(spread) * math.cos(spread))
 						end, true)
 
 						roster.AddShape("Spiral", function(arg, params, request, response)
-							local frames = (arg - 1) / math.max(params - 1, 1)
-							local spread = frames * 3.1415926535897931 * 2 * response
-							return Vector3.new(math.cos(spread) * frames, 0, math.sin(spread) * frames)
+							local spread = (arg - 1) / math.max(params - 1, 1)
+							local span = spread * 3.1415926535897931 * 2 * response
+							return Vector3.new(math.cos(span) * spread, 0, math.sin(span) * spread)
 						end, false)
 
 						roster.AddShape("Wave", function(arg, params, request, response)
-							local frames = (arg - 1) / math.max(params - 1, 1)
-							return Vector3.new(-1 + 2 * frames, math.sin(frames * 3.1415926535897931 * 2 * response) * 0.5, 0)
+							local spread = (arg - 1) / math.max(params - 1, 1)
+							return Vector3.new(-1 + 2 * spread, math.sin(spread * 3.1415926535897931 * 2 * response) * 0.5, 0)
 						end, false)
 
 						roster.AddShape("Cross", {
@@ -18354,25 +18432,25 @@ end
 						}, true)
 
 						roster.AddShape("Crown", function(arg, params)
-							local frames = (arg - 1) / params * 3.1415926535897931 * 2
+							local spread = (arg - 1) / params * 3.1415926535897931 * 2
 							local vector3 = Vector3.new
-							local spread = 0.15 + (0.5 + 0.5 * math.cos(frames * 5)) ^ 1.5 * 0.75
+							local span = 0.15 + (0.5 + 0.5 * math.cos(spread * 5)) ^ 1.5 * 0.75
 							local sin = math.sin
-							return vector3(math.cos(frames), spread, sin(frames))
+							return vector3(math.cos(spread), span, sin(spread))
 						end, true)
 
 						roster.AddShape("Sphere", function(arg, params)
-							local frames = 1 - 2 * (arg - 0.5) / params
-							local payload = math.sqrt(math.max(0, 1 - frames * frames))
-							local spread = 2.3999632297286531 * arg
-							return Vector3.new(math.cos(spread) * payload, frames, math.sin(spread) * payload)
+							local spread = 1 - 2 * (arg - 0.5) / params
+							local payload = math.sqrt(math.max(0, 1 - spread * spread))
+							local span = 2.3999632297286531 * arg
+							return Vector3.new(math.cos(span) * payload, spread, math.sin(span) * payload)
 						end)
 
 						roster.AddShape("Dome", function(arg, params)
-							local frames = (arg - 0.5) / params
-							local payload = math.sqrt(1 - frames * frames)
-							local spread = 2.3999632297286531 * arg
-							return Vector3.new(math.cos(spread) * payload, frames, math.sin(spread) * payload)
+							local spread = (arg - 0.5) / params
+							local payload = math.sqrt(1 - spread * spread)
+							local span = 2.3999632297286531 * arg
+							return Vector3.new(math.cos(span) * payload, spread, math.sin(span) * payload)
 						end)
 
 						roster.AddShape("Box", {
@@ -18409,98 +18487,98 @@ end
 						}, false)
 
 						roster.AddShape("Cone", function(arg, params, request, response)
-							local frames = (arg - 1) / math.max(params - 1, 1)
-							local spread = frames * 3.1415926535897931 * 2 * response
-							local span = 1 - frames
-							return Vector3.new(math.cos(spread) * span, -1 + 2 * frames, math.sin(spread) * span)
+							local spread = (arg - 1) / math.max(params - 1, 1)
+							local span = spread * 3.1415926535897931 * 2 * response
+							local rounds = 1 - spread
+							return Vector3.new(math.cos(span) * rounds, -1 + 2 * spread, math.sin(span) * rounds)
 						end, false)
 
 						roster.AddShape("Cylinder", function(arg, params, request)
-							local frames = math.min(request, math.max(1, math.floor(params / 3)))
-							local payload, record, ticket = roster.GetRow(arg, params, frames)
-							local spread
+							local spread = math.min(request, math.max(1, math.floor(params / 3)))
+							local payload, record, ticket = roster.GetRow(arg, params, spread)
+							local span
 
-							if frames == 1 then
-								spread = 0
+							if spread == 1 then
+								span = 0
 							else
-								spread = -1 + 2 * payload / (frames - 1)
+								span = -1 + 2 * payload / (spread - 1)
 							end
 
-							local span = record / ticket * 3.1415926535897931 * 2
+							local rounds = record / ticket * 3.1415926535897931 * 2
 							local sin = math.sin
-							return Vector3.new(math.cos(span), spread, sin(span))
+							return Vector3.new(math.cos(rounds), span, sin(rounds))
 						end)
 
 						roster.AddShape("Helix", function(arg, params, request, response)
-							local frames = (arg - 1) / math.max(params - 1, 1)
-							local spread = frames * 3.1415926535897931 * 2 * response
-							local span = -1 + 2 * frames
+							local spread = (arg - 1) / math.max(params - 1, 1)
+							local span = spread * 3.1415926535897931 * 2 * response
+							local rounds = -1 + 2 * spread
 							local sin = math.sin
-							return Vector3.new(math.cos(spread), span, sin(spread))
+							return Vector3.new(math.cos(span), rounds, sin(span))
 						end)
 
 						roster.AddShape("Double Helix", function(arg, params, request, response)
-							local frames = math.ceil(params / 2)
-							local hidden = arg > frames
+							local spread = math.ceil(params / 2)
+							local hidden = arg > spread
 
 							if hidden then
-								arg -= frames
+								arg -= spread
 							end
 
 							if hidden then
-								frames = params - frames
+								spread = params - spread
 							end
 
-							local spread = (arg - 1) / math.max(frames - 1, 1)
-							local span = spread * 3.1415926535897931 * 2 * response
-							local rounds
+							local span = (arg - 1) / math.max(spread - 1, 1)
+							local rounds = span * 3.1415926535897931 * 2 * response
+							local bursts
 
 							if hidden then
-								rounds = 3.1415926535897931
+								bursts = 3.1415926535897931
 							else
-								rounds = 0
+								bursts = 0
 							end
 
-							local bursts = span + rounds
-							local marks = -1 + 2 * spread
+							local marks = rounds + bursts
+							local peaks = -1 + 2 * span
 							local sin = math.sin
-							return Vector3.new(math.cos(bursts), marks, sin(bursts))
+							return Vector3.new(math.cos(marks), peaks, sin(marks))
 						end)
 
 						roster.AddShape("Torus", function(arg, params, request, response)
-							local frames = (arg - 1) / params * 3.1415926535897931 * 2
-							local spread = frames * math.max(1, math.floor(response))
-							local span = 0.72 + 0.28 * math.cos(spread)
-							return Vector3.new(span * math.cos(frames), 0.28 * math.sin(spread), span * math.sin(frames))
+							local spread = (arg - 1) / params * 3.1415926535897931 * 2
+							local span = spread * math.max(1, math.floor(response))
+							local rounds = 0.72 + 0.28 * math.cos(span)
+							return Vector3.new(rounds * math.cos(spread), 0.28 * math.sin(span), rounds * math.sin(spread))
 						end, true)
 
 						roster.AddShape("Galaxy", function(arg, params, request, response)
-							local frames = math.min(params, math.clamp(request, 2, 8))
-							local spread = (arg - 1) % frames
-							local payload = math.sqrt((math.floor((arg - 1) / frames) + 0.5) / (math.floor((params - spread - 1) / frames) + 1))
-							local span = payload * 3.1415926535897931 * 2 * response + spread / frames * 3.1415926535897931 * 2
-							return Vector3.new(math.cos(span) * payload, math.sin(payload * 3.1415926535897931 * 4 + spread) * 0.12, math.sin(span) * payload)
+							local spread = math.min(params, math.clamp(request, 2, 8))
+							local span = (arg - 1) % spread
+							local payload = math.sqrt((math.floor((arg - 1) / spread) + 0.5) / (math.floor((params - span - 1) / spread) + 1))
+							local rounds = payload * 3.1415926535897931 * 2 * response + span / spread * 3.1415926535897931 * 2
+							return Vector3.new(math.cos(rounds) * payload, math.sin(payload * 3.1415926535897931 * 4 + span) * 0.12, math.sin(rounds) * payload)
 						end)
 
 						roster.AddShape("Grid", function(arg, params, request)
 							local payload, record, ticket = roster.GetRow(arg, params, request)
-							local frames
-
-							if ticket == 1 then
-								frames = 0
-							else
-								frames = -1 + 2 * record / (ticket - 1)
-							end
-
 							local spread
 
-							if request == 1 then
+							if ticket == 1 then
 								spread = 0
 							else
-								spread = -1 + 2 * payload / (request - 1)
+								spread = -1 + 2 * record / (ticket - 1)
 							end
 
-							return Vector3.new(frames, 0, spread)
+							local span
+
+							if request == 1 then
+								span = 0
+							else
+								span = -1 + 2 * payload / (request - 1)
+							end
+
+							return Vector3.new(spread, 0, span)
 						end)
 
 						roster.AddShape("Wall", function(arg, params, request)
@@ -18509,19 +18587,19 @@ end
 						end)
 
 						roster.AddShape("Ring Stack", function(arg, params, request)
-							local frames = math.min(request, math.max(1, math.floor(params / 3)))
-							local payload, record, ticket = roster.GetRow(arg, params, frames)
-							local spread
+							local spread = math.min(request, math.max(1, math.floor(params / 3)))
+							local payload, record, ticket = roster.GetRow(arg, params, spread)
+							local span
 
-							if frames == 1 then
-								spread = 0
+							if spread == 1 then
+								span = 0
 							else
-								spread = -1 + 2 * payload / (frames - 1)
+								span = -1 + 2 * payload / (spread - 1)
 							end
 
-							local span = record / ticket * 3.1415926535897931 * 2
-							local rounds = 1 - math.abs(spread) * 0.18
-							return Vector3.new(math.cos(span) * rounds, spread, math.sin(span) * rounds)
+							local rounds = record / ticket * 3.1415926535897931 * 2
+							local bursts = 1 - math.abs(span) * 0.18
+							return Vector3.new(math.cos(rounds) * bursts, span, math.sin(rounds) * bursts)
 						end)
 
 						do
@@ -18549,15 +18627,15 @@ end
 								table.clear(valid)
 								table.clear(roots)
 								roster.UpdateCharacterRoots()
-								local frames = 1
+								local spread = 1
 
-								while frames <= #toysAuraSettings.Models do
-									local timer = toysAuraSettings.Models[frames]
+								while spread <= #toysAuraSettings.Models do
+									local timer = toysAuraSettings.Models[spread]
 									local parent2 = timer.Parent and roster.GetRoot(timer)
 
 									if bundle.ObjectStates[timer] then
 										roster.ClearMovers(timer)
-										frames += 1
+										spread += 1
 										continue
 									end
 
@@ -18582,22 +18660,22 @@ end
 										return
 									end
 
-									if toysAuraSettings.Models[frames] == timer then
+									if toysAuraSettings.Models[spread] == timer then
 										if bundle.ObjectStates[timer] then
 											roster.ClearMovers(timer)
-											frames += 1
+											spread += 1
 										elseif steady then
 											valid[#valid + 1] = timer
 											roots[#roots + 1] = parent2
-											frames += 1
+											spread += 1
 										else
-											roster.RemoveModel(timer, false, frames)
+											roster.RemoveModel(timer, false, spread)
 										end
 									end
 								end
 
-								local spread = #valid
-								if spread == 0 then
+								local span = #valid
+								if span == 0 then
 									return
 								end
 
@@ -18608,7 +18686,7 @@ end
 
 								if toysAuraSettings.AutoMove then
 									settings.MovePhase = settings.MovePhase + (toysAuraSettings.MoveSpeed or 1) * arg
-									settings.MovePhase = settings.MovePhase % spread
+									settings.MovePhase = settings.MovePhase % span
 								else
 									settings.MovePhase = 0
 								end
@@ -18625,9 +18703,9 @@ end
 									timer *= CFrame.new(0, math.sin(settings.BobPhase) * (toysAuraSettings.BobHeight or 0), 0)
 								end
 
-								local origin = roster.GetShape(spread)
-								local span = #origin
-								if span == 0 then
+								local origin = roster.GetShape(span)
+								local rounds = #origin
+								if rounds == 0 then
 									return
 								end
 								local cframe = CFrame.identity
@@ -18636,24 +18714,24 @@ end
 									cframe = CFrame.Angles(0, settings.ShapePhase, 0)
 								end
 
-								for i = 1, spread do
-									local rounds
+								for i = 1, span do
+									local bursts
 
-									if toysAuraSettings.AutoMove and span > 1 then
-										local bursts = i + settings.MovePhase
-										local marks = math.floor(bursts)
-										rounds = origin[(marks - 1) % span + 1]:Lerp(origin[(marks + 1 - 1) % span + 1], bursts - marks)
+									if toysAuraSettings.AutoMove and rounds > 1 then
+										local marks = i + settings.MovePhase
+										local peaks = math.floor(marks)
+										bursts = origin[(peaks - 1) % rounds + 1]:Lerp(origin[(peaks + 1 - 1) % rounds + 1], marks - peaks)
 									else
-										rounds = origin[(i - 1) % span + 1]
+										bursts = origin[(i - 1) % rounds + 1]
 									end
 
 									if toysAuraSettings.AutoRotate then
-										rounds = cframe * rounds
+										bursts = cframe * bursts
 									end
 
 									local faceCenter = toysAuraSettings.FaceCenter
 									local position = timer.Position
-									roster.UpdatePhysics(valid[i], roots[i], timer * CFrame.new(roster.GetOffset(rounds)), faceCenter, position)
+									roster.UpdatePhysics(valid[i], roots[i], timer * CFrame.new(roster.GetOffset(bursts)), faceCenter, position)
 								end
 							end
 
@@ -18859,7 +18937,7 @@ end
 					if not system.IsNetworkOwner(record) and not system.SNO(record) then
 						return
 					end
-					local ticks = origin.CFrame * CFrame.new(0, 0, -5)
+					local frames = origin.CFrame * CFrame.new(0, 0, -5)
 					local BasePart = payload:QueryDescendants("BasePart")
 					local catalog = {}
 
@@ -18871,7 +18949,7 @@ end
 						end
 
 						if not (forced or ticket.Health <= 0) then
-							system.PivotTo(payload, ticks * record.CFrame:Inverse() * payload:GetPivot(), BasePart, catalog)
+							system.PivotTo(payload, frames * record.CFrame:Inverse() * payload:GetPivot(), BasePart, catalog)
 
 							for _, stream in BasePart, nil, nil do
 								system.ResetVelocity(stream)
@@ -19611,10 +19689,10 @@ end
 				local cFrame3 = cFrame2 - cFrame2.Position
 				anchor.Position = position
 				stream.CFrame = cFrame3
-				local ticks = #settings + 1
-				local frames = #settings + 2
-				settings[ticks] = anchor
-				settings[frames] = stream
+				local frames = #settings + 1
+				local spread = #settings + 2
+				settings[frames] = anchor
+				settings[spread] = stream
 			end
 
 			task.wait(0.35)
@@ -19649,7 +19727,7 @@ end
 				end
 			end
 
-			local ticks = os.clock() + 2
+			local frames = os.clock() + 2
 
 			while true do
 				for _, origin in ipairs(catalog) do
@@ -19660,7 +19738,7 @@ end
 				end
 
 				RunService.Heartbeat:Wait()
-				if not (ticks <= os.clock()) then
+				if not (frames <= os.clock()) then
 					continue
 				end
 				break
@@ -19746,12 +19824,12 @@ end
 							end
 
 							if system.SNO(anchor) then
-								local ticks = i / #catalog * 3.1415926535897931 * 2
+								local frames = i / #catalog * 3.1415926535897931 * 2
 								local shadow = settings
-								local frames = #settings + 1
+								local spread = #settings + 1
 								local mirror = runtime
-								local cframe = CFrame.new(position + Vector3.new(math.cos(ticks) * 15, 15, math.sin(ticks) * 15))
-								shadow[frames] = anchor
+								local cframe = CFrame.new(position + Vector3.new(math.cos(frames) * 15, 15, math.sin(frames) * 15))
+								shadow[spread] = anchor
 								mirror[anchor] = cframe
 								system.Teleport(anchor, runtime[anchor])
 							end
@@ -19764,17 +19842,17 @@ end
 				end
 
 				for i, timer in ipairs(settings) do
-					local ticks = i / #settings * 3.1415926535897931 * 2
-					runtime[timer] = CFrame.new(position + Vector3.new(math.cos(ticks) * 15, 15, math.sin(ticks) * 15))
+					local frames = i / #settings * 3.1415926535897931 * 2
+					runtime[timer] = CFrame.new(position + Vector3.new(math.cos(frames) * 15, 15, math.sin(frames) * 15))
 				end
 
 				RunService.Heartbeat:Wait()
 			end)
 
 			task.spawn(function()
-				local ticks = os.clock() + 3
+				local frames = os.clock() + 3
 
-				while not locked and os.clock() < ticks do
+				while not locked and os.clock() < frames do
 					RunService.Heartbeat:Wait()
 				end
 
@@ -19977,10 +20055,10 @@ end
 					anchor.Sit = false
 				end)
 
-				local ticks = record.CFrame * CFrame.new(options.BlobKickX.Value, options.BlobKickY.Value, options.BlobKickZ.Value)
-				system.Teleport(origin, ticks)
+				local frames = record.CFrame * CFrame.new(options.BlobKickX.Value, options.BlobKickY.Value, options.BlobKickZ.Value)
+				system.Teleport(origin, frames)
 				local shadow, mirror = system.CreateAlign(origin, true)
-				shadow.Position = ticks.Position
+				shadow.Position = frames.Position
 
 				task.delay(0.2, function()
 					system.Grab(origin)
@@ -20114,9 +20192,9 @@ end
 			if params and not params[arg.Id] then
 				return false
 			end
-			local ticks = math.min(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers)
-			local frames = math.max(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers)
-			if arg.Playing < ticks or arg.Playing > frames then
+			local frames = math.min(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers)
+			local spread = math.max(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers)
+			if arg.Playing < frames or arg.Playing > spread then
 				return false
 			end
 
@@ -20170,9 +20248,9 @@ end
 				end
 			end
 
-			local ticks = tonumber(result.CachedAt) or 0
-			local frames = os.time() - ticks
-			return catalog, ticks, frames >= 0 and frames <= 120, settings
+			local frames = tonumber(result.CachedAt) or 0
+			local spread = os.time() - frames
+			return catalog, frames, spread >= 0 and spread <= 120, settings
 		end
 
 		system.SaveServerHopCache = function(arg, params)
@@ -20465,10 +20543,10 @@ end
 		end
 
 		system.FetchServerHopServersPage = function(arg, params)
-			local ticks = math.min(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers)
+			local frames = math.min(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers)
 			local phrase
 
-			if ledger.ServerHopSort == "Highest Players" or ticks >= Players.MaxPlayers / 2 then
+			if ledger.ServerHopSort == "Highest Players" or frames >= Players.MaxPlayers / 2 then
 				phrase = "Desc"
 			else
 				phrase = "Asc"
@@ -20646,9 +20724,9 @@ end
 				Title = "VALKYRIE",
 				Description = "Attempting to serverhop..",
 				Persist = true,
-				SoundId = total,
+				SoundId = steps,
 				BigIcon = "bell",
-				Volume = steps,
+				Volume = ticks,
 				IconColor = Color3.new(1, 1, 1),
 			})
 
@@ -20689,8 +20767,8 @@ end
 
 				local settings = {}
 				local origin = nil
-				local ticks = 0
 				local frames = 0
+				local spread = 0
 				local runtime = {}
 				local network = {}
 				local serverHop2 = bundle.ServerHop
@@ -20715,7 +20793,7 @@ end
 						local stream = bundle.ServerHop.CachedRegions[phrase]
 
 						if not stream then
-							if frames > 0 then
+							if spread > 0 then
 								task.wait(1)
 							end
 
@@ -20728,7 +20806,7 @@ end
 							if not commit() then
 								return {}
 							end
-							frames += 1
+							spread += 1
 							if not stream then
 								return {}
 							end
@@ -20737,7 +20815,7 @@ end
 
 						if not runtime[phrase] then
 							runtime[phrase] = true
-							ticks += 1
+							frames += 1
 						end
 
 						local shadow = system.FilterServerHopServers(request, stream)
@@ -20819,7 +20897,7 @@ end
 						anchor("Roblox didn't return any public servers. Try again in a few seconds." .. phrase)
 					else
 						local serverHopRegion = ledger.ServerHopRegion
-						dispatch(("Checked %d servers across %d datacenters, but none matched %d-%d players in %s."):format(#catalog, ticks, math.min(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers), math.max(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers), serverHopRegion))
+						dispatch(("Checked %d servers across %d datacenters, but none matched %d-%d players in %s."):format(#catalog, frames, math.min(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers), math.max(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers), serverHopRegion))
 					end
 
 					if now3 then
@@ -21080,7 +21158,7 @@ end
 
 			if hidden then
 				arg:AddLabel("Add To List"):AddKeyPicker(params .. "DropdownST", {
-					Text = "Add to guests",
+					Text = "Add To List",
 					Mode = "Press",
 					NoUI = true,
 					Callback = function()
@@ -21457,9 +21535,9 @@ end
 			local hidden = processPlayer == system.ProcessPlayer
 
 			arg:AddToggle(params, {
-				Text = "Loop " .. phrase,
+				Text = "Loop Apply Method " .. phrase,
 				Default = false,
-				Tooltip = "keeps running the chosen moves on " .. signature .. " players",
+				Tooltip = "Keeps applying selected methods to " .. signature .. " players",
 				Callback = function(binding)
 					system.SetRuntimeToggle(request, binding)
 					scope.LoopTokens[request] = (scope.LoopTokens[request] or 0) + 1
@@ -21513,7 +21591,7 @@ end
 			local hidden = processPlayer == system.ProcessPlayer
 
 			arg:AddButton({
-				Text = "Run " .. phrase,
+				Text = "Apply Method " .. phrase,
 				Func = function()
 					task.spawn(function()
 						if request and ledger.BlobMethod == "Kick" then
@@ -21535,7 +21613,7 @@ end
 
 		system.AddRainbowToggle = function(arg, params, request, response)
 			local value = nil
-			local ticks = 0
+			local frames = 0
 			local hidden = false
 
 			arg:AddToggle(params, {
@@ -21546,7 +21624,7 @@ end
 						return
 					end
 					hidden = carrier
-					ticks += 1
+					frames += 1
 
 					if not carrier then
 						if value and options[response] then
@@ -21558,10 +21636,10 @@ end
 					end
 
 					value = options[response] and options[response].Value
-					local payload = ticks
+					local payload = frames
 
 					task.spawn(function()
-						while ticks == payload and toggles[params] and toggles[params].Value do
+						while frames == payload and toggles[params] and toggles[params].Value do
 							if options[response] then
 								options[response]:SetValue(Color3.fromHSV(os.clock() / 5 % 1, 1, 1))
 							end
@@ -21829,7 +21907,7 @@ end
 				end
 				local payload, record = system.Char()
 				local position = record and record.Position
-				local ticks = ledger.AuraDistance * ledger.AuraDistance
+				local frames = ledger.AuraDistance * ledger.AuraDistance
 
 				for _, ticket in pairs(bundle.PlayerList) do
 					if not (records.ExcludeTarget and (bundle.SelectedPlayers[ticket] or bundle.SelectedPlayersAC[ticket] or bundle.SelectedPlayersBlob[ticket])) then
@@ -21837,9 +21915,9 @@ end
 							local timer, origin, anchor = system.Char(ticket)
 
 							if position and origin and anchor and anchor.Health ~= 0 then
-								local frames = position - origin.Position
+								local spread = position - origin.Position
 
-								if frames:Dot(frames) <= ticks then
+								if spread:Dot(spread) <= frames then
 									if bundle.Auras["Kick [Slow]"] then
 										if not origin:FindFirstChild("KickBP") then
 											local bodyPosition = Instance.new("BodyPosition")
@@ -22013,7 +22091,7 @@ end
 					refreshInventories(timer)
 					roster.UpdateCharacterRoots()
 					local toyAuraDistance = ledger.ToyAuraDistance
-					local ticks = toyAuraDistance * toyAuraDistance
+					local frames = toyAuraDistance * toyAuraDistance
 
 					for k, candidate in pairs(roster.Candidates) do
 						if not (k.Parent and candidate.Parent) then
@@ -22021,9 +22099,9 @@ end
 							bundle.ToyAuraRoots[k] = nil
 						else
 							local origin = roster.GetRoot(k)
-							local frames = origin and origin.Position - record.Position
+							local spread = origin and origin.Position - record.Position
 
-							if not (not frames or frames:Dot(frames) > ticks) then
+							if not (not spread or spread:Dot(spread) > frames) then
 								if hidden and (not ownInventoryOnly or candidate == slot) then
 									roster.AddModel(k, true, 0.25, origin)
 								end
@@ -22229,12 +22307,12 @@ end
 
 							name = notice
 							local payload = system.GetInventory(playerFromCharacter)
-							local ticks
+							local frames
 
 							if payload then
-								ticks = #payload:GetChildren()
+								frames = #payload:GetChildren()
 							else
-								ticks = 0
+								frames = 0
 							end
 
 							local catalog = {}
@@ -22274,7 +22352,7 @@ Escape Timer: %*]]
 								value = "N/A"
 							end
 
-							signature = format(whisper, name, ticks, phrase, value)
+							signature = format(whisper, name, frames, phrase, value)
 						else
 							local notice = Players:FindFirstChild(string.sub(parent3.Name, 1, -14)) or "World"
 
@@ -22300,12 +22378,12 @@ Part you are touching: %*]]):format(parent2.Name, notice, part1.Name)
 								while true do
 									if playerFromCharacter then
 										local payload = system.GetInventory(playerFromCharacter)
-										local ticks
+										local frames
 
 										if payload then
-											ticks = #payload:GetChildren()
+											frames = #payload:GetChildren()
 										else
-											ticks = 0
+											frames = 0
 										end
 
 										local setText = thread.SetText
@@ -22328,7 +22406,7 @@ Escape Timer: %*]]
 											value = "N/A"
 										end
 
-										local origin = format(notice, ticket, ticks, timer, value)
+										local origin = format(notice, ticket, frames, timer, value)
 										setText(record, origin)
 									end
 
@@ -22576,8 +22654,8 @@ Escape Timer: %*]]
 				if not records.LagServer and not system.WaitForRuntimeToggle("LagServer") then
 					return
 				end
-				local ticks = -2 ^ (20 + ledger.LagLines)
-				local cframe = CFrame.new(ticks, 0, ticks)
+				local frames = -2 ^ (20 + ledger.LagLines)
+				local cframe = CFrame.new(frames, 0, frames)
 				context.CreateGrabLine:FireServer(spawnLocation, cframe)
 			end
 		end)
@@ -22910,7 +22988,7 @@ Escape Timer: %*]]
 
 		do
 			local function commit()
-				local ticks = os.clock() + 0.35
+				local frames = os.clock() + 0.35
 
 				repeat
 					local payload = system.DetectPCLD(localPlayer)
@@ -22918,7 +22996,7 @@ Escape Timer: %*]]
 						return payload
 					end
 					task.wait(0.05)
-				until locked or not records.AntiKick or os.clock() >= ticks
+				until locked or not records.AntiKick or os.clock() >= frames
 			end
 
 			local function refresh(arg)
@@ -23564,7 +23642,7 @@ Escape Timer: %*]]
 			local gameCorrectionsNotify = ReplicatedStorage.GameCorrectionEvents.GameCorrectionsNotify
 
 			if gameCorrectionsNotify then
-				local ticks = 0
+				local frames = 0
 
 				gameCorrectionsNotify.OnClientEvent:Connect(function(arg)
 					if locked then
@@ -23574,8 +23652,8 @@ Escape Timer: %*]]
 					if arg == "Flying" then
 						local now3 = tick()
 
-						if now3 - ticks > 1 then
-							ticks = now3
+						if now3 - frames > 1 then
+							frames = now3
 							ledger.KickFlags = 1
 						else
 							ledger.KickFlags = ledger.KickFlags + 1
@@ -23994,10 +24072,10 @@ Escape Timer: %*]]
 				playerGui2 = playerGui2 and playerGui2:FindFirstChild("ControlsGui")
 				local escape = playerGui2 and playerGui2:FindFirstChild("PCFrame") and playerGui2.PCFrame:FindFirstChild("Escape")
 				local fasterEscape = ledger.FasterEscape
-				local ticks = tick() + fasterEscape + 1
+				local frames = tick() + fasterEscape + 1
 
 				while isHeld.Value and not locked and task.wait() do
-					local value = math.floor(ticks - tick())
+					local value = math.floor(frames - tick())
 
 					if value <= 0 then
 						heldTimer.Value = 0
@@ -24377,9 +24455,9 @@ Escape Timer: %*]]
 										end
 									end
 
-									local ticks = record.Position - torso3.Position
+									local frames = record.Position - torso3.Position
 
-									if ticks:Dot(ticks) < 900 or system.SNO(torso3) then
+									if frames:Dot(frames) < 900 or system.SNO(torso3) then
 										system.Grab(torso3)
 										local ragdolled = shadow:FindFirstChild("Ragdolled")
 
@@ -24630,9 +24708,9 @@ Escape Timer: %*]]
 			end
 
 			local function measure(arg, params, request)
-				local ticks = 6.2831853071795862 / request * (params - 1)
+				local frames = 6.2831853071795862 / request * (params - 1)
 				local nkOffset = ledger.NKOffset
-				return arg.Position + Vector3.new(math.cos(ticks) * 10, nkOffset, math.sin(ticks) * 10)
+				return arg.Position + Vector3.new(math.cos(frames) * 10, nkOffset, math.sin(frames) * 10)
 			end
 
 			while task.wait() do
@@ -24915,19 +24993,19 @@ Escape Timer: %*]]
 		end)
 
 		handles = {}
-		handles.Mark = marker:AddTab("Mark", "crosshair", "what you do to other players")
-		handles.Grip = marker:AddTab("Grip", "hand-helping", "hold, orbit, drag and pin")
-		handles.Ward = marker:AddTab("Ward", "shield-ellipsis", "stay untouched")
-		handles.Core = marker:AddTab("Core", "person-standing", "your own frame")
-		handles.Fold = marker:AddTab("Fold", "footprints", "move through the map")
-		handles.Focus = marker:AddTab("Focus", "aperture", "lock, ring and pull")
-		handles.Props = marker:AddTab("Props", "toy-brick", "objects, cues and sets")
-		handles.Bloom = marker:AddTab("Bloom", "flower-2", "look, effects and noise")
-		handles.Scene = marker:AddTab("Scene", "mountain", "world, sky and camera")
-		handles.Puppet = marker:AddTab("Puppet", "accessibility", "the blobman rig")
-		handles.Loop = marker:AddTab("Loop", "recycle", "things that repeat for you")
-		handles.Keys = marker:AddTab("Keys", "key-round", "what each key does")
-		handles.Vault = marker:AddTab("Vault", "vault", "guests, shell, signals and exit")
+		handles.Mark = marker:AddTab("Targets", "crosshair", "what you do to other players")
+		handles.Grip = marker:AddTab("Grab", "hand-helping", "hold, orbit, drag and pin")
+		handles.Ward = marker:AddTab("Defense", "shield-ellipsis", "stay untouched")
+		handles.Core = marker:AddTab("Character", "person-standing", "your own frame")
+		handles.Fold = marker:AddTab("Movement", "footprints", "move through the map")
+		handles.Focus = marker:AddTab("Aim", "aperture", "lock, ring and pull")
+		handles.Props = marker:AddTab("Objects", "toy-brick", "objects, cues and sets")
+		handles.Bloom = marker:AddTab("Effects", "flower-2", "look, effects and noise")
+		handles.Scene = marker:AddTab("World", "mountain", "world, sky and camera")
+		handles.Puppet = marker:AddTab("Blobman", "accessibility", "the blobman rig")
+		handles.Loop = marker:AddTab("Automation", "recycle", "things that repeat for you")
+		handles.Keys = marker:AddTab("Bindings", "key-round", "what each key does")
+		handles.Vault = marker:AddTab("System", "vault", "guests, shell, signals and exit")
 
 		local valkyrieBuiltSections = 0
 		for _, page in pairs(handles) do
@@ -24972,10 +25050,10 @@ Escape Timer: %*]]
 
 
 		do
-			local Script = handles.Home:AddRightGroupbox("Exit", "power-off")
+			local Script = handles.Home:AddRightGroupbox("Session controls", "power-off")
 
 			Script:AddButton({
-				Text = "Dissolve",
+				Text = "Unload Script",
 				Func = function()
 					lib:Unload()
 				end,
@@ -24983,7 +25061,7 @@ Escape Timer: %*]]
 			})
 
 			Script:AddButton({
-				Text = "Return",
+				Text = "Rejoin",
 				Func = function()
 					system.Rejoin(records.RejoinWithAntiLag ~= false, records.RejoinWithScript)
 				end,
@@ -24991,7 +25069,7 @@ Escape Timer: %*]]
 			})
 
 			bundle.ServerHop.Button = Script:AddButton({
-				Text = "Slip",
+				Text = "Server-hop",
 				Func = function()
 					if bundle.ServerHop.Busy or bundle.ServerHop.Pending or bundle.ServerHop.Retrying then
 						system.CancelServerHop()
@@ -25002,19 +25080,19 @@ Escape Timer: %*]]
 				DoubleClick = true,
 			})
 
-			Script:AddDivider("Choices")
+			Script:AddDivider("Options")
 
 			Script:AddToggle("AutoRj", {
-				Text = "Auto return",
-				Tooltip = "returns the moment you are booted",
+				Text = "Auto Rejoin",
+				Tooltip = "Rejoins immediately as soon as you get kicked",
 				Callback = function(autoRejoin)
 					records.AutoRejoin = autoRejoin
 				end,
 			})
 
 			Script:AddToggle("RejoinWithAntiLag", {
-				Text = "Join lag-guarded",
-				Tooltip = "arms the lag guard for the next fold",
+				Text = "Join with Anti-Lag",
+				Tooltip = "Queues anti-lag on next teleport (server-hop or rejoin)",
 				Default = true,
 				Callback = function(rejoinWithAntiLag)
 					records.RejoinWithAntiLag = rejoinWithAntiLag
@@ -25022,8 +25100,8 @@ Escape Timer: %*]]
 			})
 
 			Script:AddToggle("RejoinWithScript", {
-				Text = "Join with the script",
-				Tooltip = "reloads the script after a slip or a return",
+				Text = "Join with script",
+				Tooltip = "Executes the script for you after teleporting (server-hop or rejoin)",
 				Callback = function(rejoinWithScript)
 					if not reloadPath and rejoinWithScript then
 						records.RejoinWithScript = false
@@ -25040,15 +25118,15 @@ Escape Timer: %*]]
 				end,
 			})
 
-			Script:AddDivider("Slip settings")
+			Script:AddDivider("Server-Hop Settings")
 
 			Script:AddDropdown("ServerHopRegion", {
 				Values = bundle.ServerHop.RegionNames,
 				Default = 1,
 				Multi = false,
 				Searchable = true,
-				Text = "Region",
-				Tooltip = "picks the nearest datacenter in the region; Automatic widens outwards first",
+				Text = "Preferred Region",
+				Tooltip = "Chooses the closest datacenter inside the selected continent; Automatic chooses the closest continent first",
 				Callback = function(serverHopRegion)
 					ledger.ServerHopRegion = serverHopRegion
 				end,
@@ -25071,7 +25149,7 @@ Escape Timer: %*]]
 			})
 
 			Script:AddSlider("ServerHopMinPlayers", {
-				Text = "Least players",
+				Text = "Minimum Players",
 				Default = 0,
 				Min = 0,
 				Max = Players.MaxPlayers,
@@ -25083,7 +25161,7 @@ Escape Timer: %*]]
 			})
 
 			Script:AddSlider("ServerHopMaxPlayers", {
-				Text = "Most players",
+				Text = "Maximum Players",
 				Default = Players.MaxPlayers,
 				Min = 0,
 				Max = Players.MaxPlayers,
@@ -25094,10 +25172,10 @@ Escape Timer: %*]]
 				end,
 			})
 
-			Script:AddDivider("Slip timer")
+			Script:AddDivider("Server-Hop Timer")
 
 			Script:AddSlider("AutoServerHopTime", {
-				Text = "Slip after",
+				Text = "Server-hop after",
 				Default = 30,
 				Min = 1,
 				Max = 360,
@@ -25114,8 +25192,8 @@ Escape Timer: %*]]
 			})
 
 			Script:AddToggle("AutoServerHop", {
-				Text = "Auto slip",
-				Tooltip = "slips to a new server on the timer",
+				Text = "Auto Server-Hop",
+				Tooltip = "Automatically server-hops after the selected time",
 				Callback = function(autoServerHop)
 					records.AutoServerHop = autoServerHop
 					system.ScheduleAutoServerHop()
@@ -25124,10 +25202,10 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Values = handles.Player:AddLeftGroupbox("Pace", "hourglass")
+			local Values = handles.Player:AddLeftGroupbox("Movement values", "hourglass")
 
 			Values:AddSlider("WalkspeedS", {
-				Text = "Pace",
+				Text = "Movement values",
 				Default = 16,
 				Min = 5,
 				Max = 1000,
@@ -25137,7 +25215,7 @@ Escape Timer: %*]]
 			})
 
 			Values:AddSlider("JumpPowerS", {
-				Text = "Spring",
+				Text = "Jump Power",
 				Default = 24,
 				Min = 24,
 				Max = 1000,
@@ -25147,7 +25225,7 @@ Escape Timer: %*]]
 			})
 
 			Values:AddSlider("FlightSpeedS", {
-				Text = "Lift speed",
+				Text = "Flight Speed",
 				Default = 1,
 				Min = 1,
 				Max = 20,
@@ -25157,7 +25235,7 @@ Escape Timer: %*]]
 			})
 
 			Values:AddSlider("SpinS", {
-				Text = "Spin speed",
+				Text = "Spin Speed",
 				Default = 15,
 				Min = 5,
 				Max = 1000,
@@ -25168,10 +25246,10 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Character = handles.Player:AddRightGroupbox("Frame", "layers")
+			local Character = handles.Player:AddRightGroupbox("Character behavior", "layers")
 
 			Character:AddToggle("FlyT", {
-				Text = "Lift",
+				Text = "Flight",
 				Default = false,
 				Callback = function(flight)
 					records.Flight = flight
@@ -25181,10 +25259,10 @@ Escape Timer: %*]]
 						system.StopFly()
 					end
 				end,
-			}):AddKeyPicker("FlightKey", { Text = "Lift", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+			}):AddKeyPicker("FlightKey", { Text = "Flight", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 			Character:AddToggle("WalkspeedT", {
-				Text = "Pace",
+				Text = "Movement values",
 				Default = false,
 				Callback = function(walkSpeed)
 					records.WalkSpeed = walkSpeed
@@ -25198,19 +25276,19 @@ Escape Timer: %*]]
 						end
 					end
 				end,
-			}):AddKeyPicker("WSKey", { Text = "Pace", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+			}):AddKeyPicker("WSKey", { Text = "Movement values", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 			Character:AddToggle("JumpPowerT", {
-				Text = "Spring",
+				Text = "Jump Power",
 				Default = false,
 				Callback = function(jumpPower)
 					records.JumpPower = jumpPower
 					system.WakeRuntimeGate("MovementPhysics")
 				end,
-			}):AddKeyPicker("JPKey", { Text = "Spring", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("JPKey", { Text = "Jump Power", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Character:AddToggle("SpinT", {
-				Text = "Spin",
+				Text = "Character Spin",
 				Default = false,
 				Callback = function()
 					local bodyAngularVelocity = Instance.new("BodyAngularVelocity")
@@ -25240,12 +25318,12 @@ Escape Timer: %*]]
 						end
 					end)
 				end,
-			}):AddKeyPicker("CSKey", { Text = "Spin", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("CSKey", { Text = "Character Spin", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Character:AddDivider()
 
 			Character:AddToggle("NoclipT", {
-				Text = "Phase",
+				Text = "Noclip",
 				Default = false,
 				Callback = function(noclip)
 					records.Noclip = noclip
@@ -25259,15 +25337,15 @@ Escape Timer: %*]]
 						end
 					end
 				end,
-			}):AddKeyPicker("NCKey", { Text = "Phase", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+			}):AddKeyPicker("NCKey", { Text = "Noclip", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 			Character:AddToggle("InfJumpT", {
-				Text = "Endless spring",
+				Text = "Inf Jump",
 				Default = false,
 				Callback = function(infJump)
 					records.InfJump = infJump
 				end,
-			}):AddKeyPicker("IJKey", { Text = "Endless spring", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("IJKey", { Text = "Inf Jump", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Character:AddToggle("JerkOffT", {
 				Text = "Snap",
@@ -25312,15 +25390,15 @@ Escape Timer: %*]]
 			Character:AddDivider()
 
 			Character:AddToggle("DesyncT", {
-				Text = "Position drift",
+				Text = "Position Desync",
 				Default = false,
-				Tooltip = "you hold still for other players, not for the server",
+				Tooltip = "Basically invisibility (makes your character stay still for other players, but not for the server)",
 				Disabled = not system.DesyncSupported,
 				Risky = true,
-				DisabledTooltip = "your executor is missing this",
+				DisabledTooltip = "Your exploit does not support this feature",
 				Callback = system.SetDesync,
 			}):AddKeyPicker("DesyncKey", {
-				Text = "Position drift",
+				Text = "Position Desync",
 				Default = nil,
 				Mode = "Toggle",
 				NoUI = false,
@@ -25331,20 +25409,20 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Teleporting = handles.Travel:AddLeftGroupbox("Folds", "git-commit-horizontal")
+			local Teleporting = handles.Travel:AddLeftGroupbox("Locations & travel", "git-commit-horizontal")
 
 			Teleporting:AddDropdown("TeleportToDropdown", {
 				Values = bundle.TeleportLocations,
 				Default = 1,
 				Multi = false,
-				Text = "Spot",
+				Text = "Location",
 				Callback = function(teleportLocation)
 					ledger.TeleportLocation = teleportLocation
 				end,
 			})
 
 			Teleporting:AddToggle("MakeSpawnLoc", {
-				Text = "Anchor spawn",
+				Text = "Make Spawn Location",
 				Default = false,
 				Callback = function(arg)
 					if not arg then
@@ -25372,7 +25450,7 @@ Escape Timer: %*]]
 			})
 
 			Teleporting:AddToggle("LoopTPToLoc", {
-				Text = "Loop fold to spot",
+				Text = "Loop TP to Location",
 				Default = false,
 				Callback = function(loopTpLocation)
 					records.LoopTpLocation = loopTpLocation
@@ -25391,11 +25469,11 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Players2 = handles.Travel:AddRightGroupbox("Anchors", "compass")
+			local Players2 = handles.Travel:AddRightGroupbox("Player destinations", "compass")
 			system.CreatePlayerDropdown(Players2, "TeleportTargets", bundle.SelectedTeleportPlayers, false, false)
 
 			Players2:AddToggle("LoopSpectatePlayer", {
-				Text = "Watch player",
+				Text = "Spectate Player",
 				Default = false,
 				Callback = function()
 					task.spawn(function()
@@ -25417,10 +25495,10 @@ Escape Timer: %*]]
 						end
 					end)
 				end,
-			}):AddKeyPicker("SpectateKey", { Text = "Watch player", Mode = "Toggle", NoUI = true, SyncToggleState = true })
+			}):AddKeyPicker("SpectateKey", { Text = "Spectate Player", Mode = "Toggle", NoUI = true, SyncToggleState = true })
 
 			Players2:AddToggle("LoopTPToPlayer", {
-				Text = "Loop fold to player",
+				Text = "Loop TP to Player",
 				Default = false,
 				Callback = function()
 					while toggles.LoopTPToPlayer.Value and task.wait() do
@@ -25437,7 +25515,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local payload = handles.Player:AddRightGroupbox("Poses", "vector-square")
+			local payload = handles.Player:AddRightGroupbox("Character poses", "vector-square")
 
 			payload:AddDropdown("LookFigure", {
 				Text = "Figure",
@@ -25453,10 +25531,10 @@ Escape Timer: %*]]
 				end,
 			})
 
-			payload:AddToggle("LookFigures", { Text = "On", Default = false, Callback = system.SetLookFigures })
+			payload:AddToggle("LookFigures", { Text = "Enabled", Default = false, Callback = system.SetLookFigures })
 
 			payload:AddToggle("LookFiguresPreview", {
-				Text = "Show locally",
+				Text = "Show Locally",
 				Default = true,
 				Callback = function(preview)
 					bundle.LookFigures.Preview = preview
@@ -25469,7 +25547,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Animations = handles.Player:AddLeftGroupbox("Clips", "rotate-cw")
+			local Animations = handles.Player:AddLeftGroupbox("Animation controls", "rotate-cw")
 
 			local catalog = {
 				Struggle = "rbxassetid://7047322890",
@@ -25516,10 +25594,10 @@ Escape Timer: %*]]
 				Default = 1,
 				Multi = false,
 				Searchable = true,
-				Text = "Clip to play",
+				Text = "Animation to Play",
 			})
 
-			local AnimS = Animations:AddSlider("AnimS", { Text = "Clip speed", Default = 1, Min = 0, Max = 100 })
+			local AnimS = Animations:AddSlider("AnimS", { Text = "Animation Speed", Default = 1, Min = 0, Max = 100 })
 			local payload = nil
 			local phrase = "Struggle"
 
@@ -25568,7 +25646,7 @@ Escape Timer: %*]]
 			end
 
 			Animations:AddToggle("AnimationToggle", {
-				Text = "Clip on",
+				Text = "Toggle Animation",
 				Default = false,
 				Callback = function(arg)
 					if not arg then
@@ -25605,7 +25683,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Line = handles.Combat:AddRightGroupbox("Threads", "grip-vertical")
+		local Line = handles.Combat:AddRightGroupbox("Line tools", "grip-vertical")
 
 		Line:AddSlider("ExtSpeedSlider", {
 			Text = "Extend speed",
@@ -25620,7 +25698,7 @@ Escape Timer: %*]]
 		})
 
 		Line:AddToggle("ExtLineToggle", {
-			Text = "Extend thread",
+			Text = "Toggle Extend Line",
 			Default = false,
 			Callback = function(moreLineExtend)
 				records.MoreLineExtend = moreLineExtend
@@ -25642,7 +25720,7 @@ Escape Timer: %*]]
 		})
 
 		Line:AddToggle("SupStrength", {
-			Text = "Strong hold",
+			Text = "Super Strength",
 			Default = false,
 			Callback = function(superStrength)
 				records.SuperStrength = superStrength
@@ -25655,9 +25733,9 @@ Escape Timer: %*]]
 		local Lines = cursor:AddTab("Lines", "waypoints")
 
 		Lines:AddToggle("LineLagToggle", {
-			Text = "Server drag (thread)",
+			Text = "Line-Lag Server",
 			Default = false,
-			DisabledTooltip = "another switch is steering this one",
+			DisabledTooltip = "This function is currently being managed by another function.",
 			Callback = function(arg)
 				system.SetRuntimeToggle("LagServer", arg)
 
@@ -25667,7 +25745,7 @@ Escape Timer: %*]]
 				end
 			end,
 		}):AddKeyPicker("LineLagKey", {
-			Text = "Server drag (thread)",
+			Text = "Line-Lag Server",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -25675,7 +25753,7 @@ Escape Timer: %*]]
 		})
 
 		Lines:AddSlider("LineLagSSlider", {
-			Text = "Drag strength",
+			Text = "Lag Strength",
 			Default = 11,
 			Min = 1,
 			Max = 11,
@@ -25689,8 +25767,8 @@ Escape Timer: %*]]
 		Lines:AddDivider()
 
 		Lines:AddToggle("CrazyLineToggle", {
-			Text = "Wild thread",
-			Tooltip = "threads the whole server; your own thread stays hidden",
+			Text = "Crazy Line",
+			Tooltip = "Spams lines on everybody on the server (you don't see it)",
 			Default = false,
 			Callback = function()
 				task.spawn(function()
@@ -25723,10 +25801,10 @@ Escape Timer: %*]]
 		local Packets = cursor:AddTab("Packets", "package-open")
 
 		Packets:AddToggle("PacketLagToggle", {
-			Text = "Server drag (packet)",
+			Text = "Packet-Lag Server",
 			Default = false,
 			Risky = true,
-			Tooltip = "leave this alone unless you know why you want it",
+			Tooltip = "Only use if you know what you're doing!",
 			Callback = function(packetLagServer)
 				records.PacketLagServer = packetLagServer
 				local packet = context.Packet
@@ -25736,14 +25814,14 @@ Escape Timer: %*]]
 
 				task.spawn(function()
 					while records.PacketLagServer do
-						local ticks = #ledger.PacketPrefix
-						packet:FireServer(ledger.PacketPrefix .. string.rep("0", math.floor(ledger.Packets * 1000000) - ticks))
+						local frames = #ledger.PacketPrefix
+						packet:FireServer(ledger.PacketPrefix .. string.rep("0", math.floor(ledger.Packets * 1000000) - frames))
 						collect(ledger.PacketDelay)
 					end
 				end)
 			end,
 		}):AddKeyPicker("PacketLagKey", {
-			Text = "Server drag (packet)",
+			Text = "Packet-Lag Server",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -25752,23 +25830,23 @@ Escape Timer: %*]]
 		})
 
 		Packets:AddButton({
-			Text = "Send single packet",
+			Text = "Send One Packet",
 			Risky = true,
-			Tooltip = "leave this alone unless you know why you want it",
+			Tooltip = "Only use if you know what you're doing!",
 			Func = function()
 				local packet = context.Packet
 				if not packet then
 					return
 				end
-				local ticks = #ledger.PacketPrefix
-				packet:FireServer(ledger.PacketPrefix .. string.rep("0", math.floor(ledger.Packets * 1000000) - ticks))
+				local frames = #ledger.PacketPrefix
+				packet:FireServer(ledger.PacketPrefix .. string.rep("0", math.floor(ledger.Packets * 1000000) - frames))
 			end,
-		}):AddKeyPicker("OnePacketKey", { Text = "Send once", Default = nil, Mode = "Press", NoUI = true })
+		}):AddKeyPicker("OnePacketKey", { Text = "Packet Once", Default = nil, Mode = "Press", NoUI = true })
 
 		Packets:AddDivider()
 
 		Packets:AddSlider("PacketLagSlider", {
-			Text = "Packet size",
+			Text = "Packet Size",
 			Default = 0.35,
 			Min = 0.05,
 			Max = 9.8,
@@ -25781,7 +25859,7 @@ Escape Timer: %*]]
 		})
 
 		Packets:AddSlider("PacketLagSlider2", {
-			Text = "Send delay",
+			Text = "Sending Delay",
 			Default = 0.1,
 			Min = 0,
 			Max = 5,
@@ -25794,8 +25872,8 @@ Escape Timer: %*]]
 		})
 
 		Packets:AddInput("CustomPacketPrefix", {
-			Text = "Sigil prefix",
-			Tooltip = "shows up in packet detectors that print the prefix",
+			Text = "Custom Prefix",
+			Tooltip = "If exploiters have a packet detector, this prefix will show up for them if the detector shows the text",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				ledger.PacketPrefix = tostring(arg)
@@ -25806,8 +25884,8 @@ Escape Timer: %*]]
 		local thread = nil
 
 		thread = Lobotomy:AddButton({
-			Text = "Collapse (Lobotomy)",
-			Tooltip = "needs the gucci hold guard on; breaks server holds, casinos and the rest",
+			Text = "Break Server (Lobotomy)",
+			Tooltip = "This requires GUCCI Anti-Grab to be on! Breaks the server's grabs, casinos, etc.",
 			Func = function()
 				if not records.GucciAntiGrab then
 					return dispatch("Turn on GUCCI Anti-Grab in the Shield Tab for this to work!", "Lobotomy")
@@ -25855,7 +25933,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Grabs = handles.Combat:AddLeftGroupbox("Hold", "hand-metal")
+		local Grabs = handles.Combat:AddLeftGroupbox("Grab controls", "hand-metal")
 
 		Grabs:AddDropdown("GrabsDropdown", {
 			Values = {
@@ -25875,15 +25953,15 @@ Escape Timer: %*]]
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Holds",
-			Tooltip = "what happens to whatever your thread holds",
+			Text = "Grabs",
+			Tooltip = "What will you do to the things that you grab with a line",
 			Callback = function(grabs)
 				bundle.Grabs = grabs
 			end,
 		})
 
 		Grabs:AddToggle("ToggleGrabs", {
-			Text = "Holds on",
+			Text = "Toggle Grabs",
 			Default = false,
 			Callback = function(grab)
 				records.Grab = grab
@@ -25900,8 +25978,8 @@ Escape Timer: %*]]
 			AllowNull = false,
 			Multi = false,
 			Searchable = true,
-			Text = "Free hold",
-			Tooltip = "which props to free from them",
+			Text = "Unstick Grab",
+			Tooltip = "What toys to unstick from the player",
 			Callback = function(unstickGrab)
 				ledger.UnstickGrab = unstickGrab
 			end,
@@ -25909,7 +25987,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auras = handles.Combat:AddRightGroupbox("Halo", "circle-dot")
+		local Auras = handles.Combat:AddRightGroupbox("Player auras", "circle-dot")
 
 		Auras:AddDropdown("AurasDropdown", {
 			Values = {
@@ -25932,15 +26010,15 @@ Escape Timer: %*]]
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Halos",
-			Tooltip = "what happens to players inside the halo",
+			Text = "Auras",
+			Tooltip = "What will you do to the PLAYERS that are near you at the selected distance",
 			Callback = function(auras)
 				bundle.Auras = auras
 			end,
 		})
 
 		Auras:AddSlider("AuraSlider", {
-			Text = "Halo distance",
+			Text = "Aura Distance",
 			Default = 25,
 			Min = 5,
 			Max = 31,
@@ -25953,7 +26031,7 @@ Escape Timer: %*]]
 		})
 
 		Auras:AddToggle("ToggleAuras", {
-			Text = "Halos on",
+			Text = "Toggle Auras",
 			Default = false,
 			Callback = function(arg)
 				system.SetRuntimeToggle("Aura", arg)
@@ -25962,7 +26040,7 @@ Escape Timer: %*]]
 		})
 
 		Auras:AddToggle("AuraVisualizer", {
-			Text = "Show halo radius",
+			Text = "Show Aura Radius",
 			Default = false,
 			Callback = function(auraVisualizer)
 				records.AuraVisualizer = auraVisualizer
@@ -25978,7 +26056,7 @@ Escape Timer: %*]]
 		})
 
 		Auras:AddToggle("ExcludeT", {
-			Text = "Skip targets",
+			Text = "Exclude Targets",
 			Default = true,
 			Callback = function(excludeTarget)
 				records.ExcludeTarget = excludeTarget
@@ -25987,15 +26065,15 @@ Escape Timer: %*]]
 
 		local cursor = Auras:AddDependencyBox()
 		cursor:SetupDependencies({ { options.AurasDropdown, "Delete Limbs" } })
-		cursor:AddDivider("Limb removal")
+		cursor:AddDivider("Delete Limb Settings")
 
 		cursor:AddDropdown("BLAuraDropdown", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to remove",
-			Tooltip = "limbs the halo removes",
+			Text = "Limbs to delete",
+			Tooltip = "What limbs will you delete in the delete limbs aura",
 			Callback = function(targetedLimbAura)
 				ledger.TargetedLimbAura = targetedLimbAura
 			end,
@@ -26003,15 +26081,15 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Prop halo", "shell")
+		local cursor = handles.Toys:AddRightGroupbox("Object auras", "shell")
 
 		cursor:AddDropdown("TAurasDropdown", {
 			Values = { "Destroy", "Fling", "Teleport to Spawn", "Bounce", "Anchor" },
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Halos",
-			Tooltip = "what happens to props inside the halo",
+			Text = "Auras",
+			Tooltip = "What will you do to the TOYS that are near you",
 			Callback = function(toyAuras)
 				bundle.ToyAuras = toyAuras
 				system.WakeRuntimeGate("ToyAuraEffects")
@@ -26019,7 +26097,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("ToyAuraDistance", {
-			Text = "Halo distance",
+			Text = "Aura Distance",
 			Default = ledger.ToyAuraDistance,
 			Min = 5,
 			Max = 31,
@@ -26032,7 +26110,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddToggle("ToggleTAuras", {
-			Text = "Prop halos on",
+			Text = "Toggle Toy Auras",
 			Default = false,
 			Callback = function(toyAuras)
 				records.ToyAuras = toyAuras
@@ -26042,7 +26120,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddToggle("ToyAuraVisualizer", {
-			Text = "Show prop halo radius",
+			Text = "Show Toy Aura Radius",
 			Default = false,
 			Callback = function(toyAuraVisualizer)
 				records.ToyAuraVisualizer = toyAuraVisualizer
@@ -26059,12 +26137,12 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Antis = handles.Invincibility:AddLeftGroupbox("Wards", "shield-check")
+		local Antis = handles.Invincibility:AddLeftGroupbox("Protection switches", "shield-check")
 
 		Antis:AddToggle("AntiGrab", {
-			Text = "Grab guard",
+			Text = "Anti Grab",
 			Default = false,
-			Tooltip = "the plain hold guard",
+			Tooltip = "The most default anti-grab",
 			Callback = function(antiGrab)
 				records.AntiGrab = antiGrab
 				system.AntiGrab()
@@ -26072,14 +26150,14 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("GucciAntiGrab", {
-			Text = "Gucci: grab guard",
+			Text = "[GUCCI] Anti Grab",
 			Default = false,
-			Tooltip = "nothing can lay a hand on you",
+			Tooltip = "Can't be touched.",
 			Callback = function(arg)
 				system.SetGucciAntiGrab(arg)
 			end,
 		}):AddKeyPicker("GucciK", {
-			Text = "Gucci: grab guard",
+			Text = "[GUCCI] Anti Grab",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -26087,23 +26165,23 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiBlobman", {
-			Text = "Puppet guard",
+			Text = "Anti Blobman",
 			Default = false,
-			Tooltip = "the puppet rig cannot take you",
+			Tooltip = "People can't grab you using Blobman",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiBlobman", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiInputLag", {
-			Text = "Ownership guard",
+			Text = "Anti Network Ownership",
 			Default = false,
-			Tooltip = "puppet kills, follows and grabs",
+			Tooltip = "Anti Blob-kill, etc.",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiInputLag", arg)
 			end,
 		}):AddKeyPicker("AntiNetK", {
-			Text = "Ownership guard",
+			Text = "Anti Network Ownership",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -26111,36 +26189,36 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiExplosion", {
-			Text = "Burst guard",
+			Text = "Anti Explosion",
 			Default = false,
-			Tooltip = "bursts do nothing to you",
+			Tooltip = "Makes you not able to be exploded",
 			Callback = function(antiExplosion)
 				records.AntiExplosion = antiExplosion
 			end,
 		})
 
 		Antis:AddToggle("AntiBurn", {
-			Text = "Burn guard",
+			Text = "Anti Burn",
 			Default = false,
-			Tooltip = "fire does nothing to you",
+			Tooltip = "Makes you not able to be burnt",
 			Callback = function(antiBurn)
 				records.AntiBurn = antiBurn
 			end,
 		})
 
 		Antis:AddToggle("AntiVoid", {
-			Text = "Void guard",
+			Text = "Anti Void",
 			Default = false,
-			Tooltip = "catches you and lifts you back if you fall too far",
+			Tooltip = "Teleports you up if you go far down into the void",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiVoid", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiKick", {
-			Text = "Kick guard",
+			Text = "Anti Kick",
 			Default = false,
-			Tooltip = "the plain shuriken boot guard",
+			Tooltip = "Default shuriken anti-kick",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiKick", arg)
 				system.WakeRuntimeGate("PCLDTracking")
@@ -26148,18 +26226,18 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiKick2", {
-			Text = "Break PCLD: kick guard",
+			Text = "[Break PCLD] Anti Kick",
 			Default = false,
-			Tooltip = "no boot lands on you",
+			Tooltip = "Unable to get kicked at all",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiKick2", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiSticky", {
-			Text = "Sticky guard",
+			Text = "Anti Sticky",
 			Default = false,
-			Tooltip = "sticky props cannot keep you",
+			Tooltip = "Protects your character from sticky toys",
 			Callback = function(antiSticky)
 				records.AntiSticky = antiSticky
 
@@ -26196,9 +26274,9 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiSnowball", {
-			Text = "Snowball guard",
+			Text = "Anti Snowball",
 			Default = false,
-			Tooltip = "snowballs bounce off",
+			Tooltip = "Prevents you from getting snowballed",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiSnowball", arg)
 
@@ -26213,18 +26291,18 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiBanana", {
-			Text = "Banana guard",
+			Text = "Anti Banana",
 			Default = false,
-			Tooltip = "bananas fall off you",
+			Tooltip = "Bananas won't touch you",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiBanana", arg)
 			end,
 		})
 
 		Antis:AddToggle("AntiPaint", {
-			Text = "Paint guard",
+			Text = "Anti Paint",
 			Default = false,
-			Tooltip = "paint slides off",
+			Tooltip = "You won't get painted",
 			Callback = function(antiPaint)
 				records.AntiPaint = antiPaint
 
@@ -26268,9 +26346,9 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiPoison", {
-			Text = "Poison guard",
+			Text = "Anti Poison",
 			Default = false,
-			Tooltip = "poison parts do nothing",
+			Tooltip = "Poison parts won't kill you",
 			Callback = function(arg)
 				local hole = map:FindFirstChild("Hole")
 				local poisonBigHole = hole and hole:FindFirstChild("PoisonBigHole")
@@ -26294,9 +26372,9 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AntiLag", {
-			Text = "Lag guard",
+			Text = "Anti Lag",
 			Default = false,
-			Tooltip = "blocks thread and sticky drag",
+			Tooltip = "Anti Line-Lag & Sticky-Lag",
 			Callback = function(arg)
 				local enabled = not arg
 				if enabled and bundle.LookFigures.Enabled then
@@ -26327,21 +26405,21 @@ Escape Timer: %*]]
 					end)
 				end
 			end,
-		}):AddKeyPicker("AntiLagK", { Text = "Lag guard", Default = nil, Mode = "Toggle", NoUI = false, SyncToggleState = true })
+		}):AddKeyPicker("AntiLagK", { Text = "Anti Lag", Default = nil, Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 		Antis:AddToggle("AutoAntiLag", {
-			Text = "Auto lag guard",
+			Text = "Auto Anti Lag",
 			Default = true,
-			Tooltip = "turns the lag guard on by itself when frames drop",
+			Tooltip = "Enables anti-lag for you if too low fps",
 			Callback = function(autoAntiLag)
 				records.AutoAntiLag = autoAntiLag
 			end,
 		})
 
 		Antis:AddToggle("AntiInvis", {
-			Text = "See invisible",
+			Text = "Anti Invis",
 			Default = false,
-			Tooltip = "invisible players show up",
+			Tooltip = "Makes any invisible players visible",
 			Callback = function()
 				task.spawn(function()
 					while toggles.AntiInvis and toggles.AntiInvis.Value do
@@ -26371,18 +26449,18 @@ Escape Timer: %*]]
 		})
 
 		Antis:AddToggle("AutoReset", {
-			Text = "Auto reset",
+			Text = "Auto Reset",
 			Default = true,
-			Tooltip = "watches for the boot frame and resets through it",
+			Tooltip = "Checks for kick frame and resets when needed",
 			Callback = function(autoReset)
 				records.AutoReset = autoReset
 			end,
 		})
 
 		Antis:AddToggle("LoopTP", {
-			Text = "Loop fold",
+			Text = "Loop TP",
 			Default = false,
-			Tooltip = "small folds without end, so holds never land",
+			Tooltip = "Teleports you infinitely so you're unable to be grabbed",
 			Callback = function(loopTP)
 				records.LoopTP = loopTP
 
@@ -26418,13 +26496,13 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Miscellaneous = handles.Invincibility:AddRightGroupbox("Mend", "life-buoy")
+		local Miscellaneous = handles.Invincibility:AddRightGroupbox("Recovery & safeguards", "life-buoy")
 
 		Miscellaneous:AddToggle("DisblVoid", {
-			Text = "Void off",
+			Text = "Disable Void",
 			Default = true,
-			Tooltip = "the void cannot finish you",
-			DisabledTooltip = "another switch is steering this one",
+			Tooltip = "Makes you not get killed in void",
+			DisabledTooltip = "This function is currently being managed by another function.",
 			Callback = function(destroyVoid)
 				records.DestroyVoid = destroyVoid
 
@@ -26437,9 +26515,9 @@ Escape Timer: %*]]
 		})
 
 		Miscellaneous:AddToggle("WaterWalk", {
-			Text = "Walk on water",
+			Text = "Water Walk",
 			Default = false,
-			Tooltip = "step across the surface",
+			Tooltip = "Walk on water",
 			Callback = function(arg)
 				for _, child in pairs(alwaysHereTweenedObjects.Ocean.Object.ObjectModel:GetChildren()) do
 					local catalog = bundle.WaterPartStates[child]
@@ -26476,7 +26554,7 @@ Escape Timer: %*]]
 		})
 
 		Miscellaneous:AddToggle("DeleteBarriers", {
-			Text = "Phase bulkhead",
+			Text = "Noclip Barrier",
 			Default = false,
 			Callback = function(arg)
 				local plots = workspace:FindFirstChild("Plots")
@@ -26499,7 +26577,7 @@ Escape Timer: %*]]
 		})
 
 		Miscellaneous:AddToggle("OtherInvCollisions", {
-			Text = "Anti-fling [props phase]",
+			Text = "Anti-Fling [Objects Noclip]",
 			Default = false,
 			Callback = function(arg)
 				if arg then
@@ -26528,7 +26606,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		local LastGrabbedLabel = Miscellaneous:AddLabel("LastGrabbedLabel", { Text = "last hold: nobody", DoesWrap = true })
+		local LastGrabbedLabel = Miscellaneous:AddLabel("LastGrabbedLabel", { Text = "Last person who grabbed you: nobody", DoesWrap = true })
 
 		system.UpdateLastGrabbedLabel = function()
 			LastGrabbedLabel:SetVisible(ledger.WhoGrabbed ~= nil)
@@ -26542,23 +26620,23 @@ Escape Timer: %*]]
 	system.UpdateLastGrabbedLabel()
 
 	do
-		local cursor = handles.Invincibility:AddRightGroupbox("Riposte", "siren")
+		local cursor = handles.Invincibility:AddRightGroupbox("Response actions", "siren")
 
 		cursor:AddDropdown("CADropdown", {
 			Values = { "Grab", "Kill", "Void", "Delete Limbs", "Fling", "Teleport to Spawn", "Anchor" },
 			Default = "Kill",
 			Multi = false,
 			Text = "Consequences",
-			Tooltip = "what the riposte answers with",
+			Tooltip = "What will you do when someone touches you and you have Counter-attack on",
 			Callback = function(counterMethod)
 				ledger.CounterMethod = counterMethod
 			end,
 		})
 
 		cursor:AddToggle("CAToggle", {
-			Text = "Counter",
+			Text = "Counter Attack",
 			Default = false,
-			Tooltip = "whoever touches you gets this",
+			Tooltip = "People who touch you will have the selected consequences",
 			Callback = function(counterAttack)
 				records.CounterAttack = counterAttack
 			end,
@@ -26566,15 +26644,15 @@ Escape Timer: %*]]
 
 		local thread = cursor:AddDependencyBox()
 		thread:SetupDependencies({ { options.CADropdown, "Delete Limbs" } })
-		thread:AddDivider("Limb removal")
+		thread:AddDivider("Delete Limb Settings")
 
 		thread:AddDropdown("deleteLimbsCounterBoxDropdown", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to remove",
-			Tooltip = "which limbs go",
+			Text = "Limbs to delete",
+			Tooltip = "What limbs will you delete",
 			Callback = function(targetedLimbCA)
 				ledger.TargetedLimbCA = targetedLimbCA
 			end,
@@ -26582,10 +26660,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = handles.Invincibility:AddLeftGroupbox("Tuning", "wrench")
+		local Config = handles.Invincibility:AddLeftGroupbox("Protection tuning", "wrench")
 
 		Config:AddSlider("AntiLagSens", {
-			Text = "Lag guard sensitivity",
+			Text = "Auto Anti-Lag Sensitivity",
 			Default = 3,
 			Min = 1,
 			Max = 20,
@@ -26595,25 +26673,25 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Config:AddDivider("Auto reset")
+		Config:AddDivider("Auto Reset")
 
 		Config:AddToggle("AutoLeave", {
-			Text = "Auto exit",
+			Text = "Auto Leave",
 			Default = true,
-			Tooltip = "exits after four boot flags instead of resetting forever",
+			Tooltip = "Leaves after four detected kick flags instead of continuing to reset",
 			Callback = function(autoLeave)
 				records.AutoLeave = autoLeave
 			end,
 		})
 
-		Config:AddDivider("Hold guards")
+		Config:AddDivider("Anti-Grabs")
 
 		Config:AddDropdown("AGTDropdown", {
 			Values = { "Normal", "No Ragdoll", "Anti-Kill", "Escapes Anything, but buggy" },
 			Default = 1,
 			Multi = false,
-			Text = "Guard style",
-			Tooltip = "which plain hold guard to use",
+			Text = "Anti-Grab Type",
+			Tooltip = "Type of default Anti-Grab",
 			Callback = function(agType)
 				ledger.AGType = agType
 			end,
@@ -26624,7 +26702,7 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Text = "GUCCI Type",
-			Tooltip = "what you sit on while the gucci guard runs",
+			Tooltip = "What vehicle will you sit on during Gucci Anti Grab",
 			Callback = function(arg)
 				if arg == "Blobman" then
 					ledger.GucciType = "CreatureBlobman"
@@ -26638,7 +26716,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Config:AddDivider("Ownership guard")
+		Config:AddDivider("Anti Network Ownership")
 
 		Config:AddDropdown("AITDropdown", {
 			Values = {
@@ -26674,15 +26752,15 @@ Escape Timer: %*]]
 			},
 			Default = 1,
 			Multi = false,
-			Text = "Kind",
-			Tooltip = "what you hold while the ownership guard runs",
+			Text = "Type",
+			Tooltip = "What interactable item will you use when doing anti-Net Owner",
 			Callback = function(antiInputType)
 				ledger.AntiInputType = antiInputType
 			end,
 		})
 
 		Config:AddSlider("AntiInpLagDel", {
-			Text = "Hold and release delay",
+			Text = "Grab & Drop Delay",
 			Default = 0.05,
 			Min = 0,
 			Max = 0.3,
@@ -26696,7 +26774,7 @@ Escape Timer: %*]]
 		Config:AddLabel("Below 0.05 can cause high ping")
 
 		Config:AddSlider("ItemTransAK", {
-			Text = "Item transparency",
+			Text = "Item Transparency",
 			Default = ledger.AILTransparency,
 			Min = 0,
 			Max = 1,
@@ -26706,13 +26784,13 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Config:AddDivider("Boot guards")
+		Config:AddDivider("Anti-Kick")
 		local antiKickSettings = bundle.AntiKickSettings
 
 		local AntiKickHL = Config:AddToggle("AntiKickHL", {
-			Text = "Glow",
+			Text = "Highlight",
 			Default = antiKickSettings.Highlight,
-			Tooltip = "makes the shuriken glow",
+			Tooltip = "Highlights the shuriken",
 			Callback = function(highlight)
 				antiKickSettings.Highlight = highlight
 			end,
@@ -26738,7 +26816,7 @@ Escape Timer: %*]]
 		system.AddRainbowToggle(Config, "RGBAKOutline", "RGB Outline", "AKOutline")
 
 		Config:AddSlider("FillTransAK", {
-			Text = "Fill transparency",
+			Text = "Fill Transparency",
 			Default = antiKickSettings.HighlightFT,
 			Min = 0,
 			Max = 1,
@@ -26749,7 +26827,7 @@ Escape Timer: %*]]
 		})
 
 		Config:AddSlider("OutlTransAK", {
-			Text = "Outline transparency",
+			Text = "Outline Transparency",
 			Default = antiKickSettings.HighlightOT,
 			Min = 0,
 			Max = 1,
@@ -26773,11 +26851,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayers = bundle.SelectedPlayers
-		system.CreatePlayerDropdown(handles.Target:AddLeftGroupbox("Roster", "badge-check"), "Target", selectedPlayers)
+		system.CreatePlayerDropdown(handles.Target:AddLeftGroupbox("Choose players", "badge-check"), "Target", selectedPlayers)
 	end
 
 	do
-		local Apply = handles.Target:AddRightGroupbox("Execute", "target")
+		local Apply = handles.Target:AddRightGroupbox("Run target actions", "target")
 		system.CreateLoopToggle(Apply, "LoopApplyMethodTSel", "LoopApplyMethodT", false, false, bundle.SelectedPlayers)
 		system.CreateLoopToggle(Apply, "LoopApplyMethodTServ", "LoopApplyMethodTServer", true, false, bundle.SelectedPlayers)
 		system.CreateApplyButton(Apply, false, false, bundle.SelectedPlayers)
@@ -26785,7 +26863,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Target:AddLeftGroupbox("Cadence", "repeat-2")
+		local cursor = handles.Target:AddLeftGroupbox("Action behavior", "repeat-2")
 
 		cursor:AddDropdown("MethodSettingsTargets", {
 			Values = {
@@ -26825,7 +26903,7 @@ Escape Timer: %*]]
 			AllowNull = true,
 			Searchable = true,
 			Tooltip = "Everything this script can do to the selected players",
-			Text = "Moves",
+			Text = "Methods",
 			Callback = function(targetMethods)
 				bundle.TargetMethods = targetMethods
 			end,
@@ -26833,14 +26911,14 @@ Escape Timer: %*]]
 
 		local targetLimbDeps = cursor:AddDependencyBox()
 		targetLimbDeps:SetupDependencies({ { options.MethodSettingsTargets, "Delete Limbs" } })
-		targetLimbDeps:AddDivider("Limb removal")
+		targetLimbDeps:AddDivider("Delete Limb Settings")
 
 		targetLimbDeps:AddDropdown("TargetActionsLimbDD", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to remove",
+			Text = "Limbs to delete",
 			Tooltip = "What limbs the Delete Limbs target action breaks",
 			Callback = function(targetedLimbTAct)
 				ledger.TargetedLimbTAct = targetedLimbTAct
@@ -26869,20 +26947,20 @@ Escape Timer: %*]]
 
 		local thread = cursor:AddDependencyBox()
 		thread:SetupDependencies({ { options.MethodSettingsTargets, "Kick" } })
-		thread:AddDivider("Boot tuning")
+		thread:AddDivider("Kick Settings")
 
 		thread:AddDropdown("NKDelayConf", {
 			Values = { "Normal", "Faster but worse" },
 			Multi = false,
 			Default = 1,
-			Text = "Delay mode",
+			Text = "Delay Mode",
 			Callback = function(nkDelayMode)
 				ledger.NKDelayMode = nkDelayMode
 			end,
 		})
 
 		thread:AddToggle("RagdollNK", {
-			Text = "Loop ragdoll",
+			Text = "Loop Ragdoll",
 			Default = true,
 			Callback = function(ragdollInNK)
 				records.RagdollInNK = ragdollInNK
@@ -26890,7 +26968,7 @@ Escape Timer: %*]]
 		})
 
 		thread:AddToggle("AntiKickRemoverNK", {
-			Text = "Drop kick guard",
+			Text = "Remove Anti-Kick",
 			Default = true,
 			Callback = function(deleteShurInNK)
 				records.DeleteShurInNK = deleteShurInNK
@@ -26898,11 +26976,11 @@ Escape Timer: %*]]
 		})
 
 		thread:AddToggle("EKIToggle", {
-			Text = "Boot rework [beta]",
+			Text = "Experimental Kick Improvements [BETA]",
 			Risky = true,
 			Default = records.EKI,
-			Tooltip = "a harder boot, buggy on weak executors",
-			DisabledTooltip = "this executor cannot do that",
+			Tooltip = "Improves the kick, but can get very buggy! This also doesn't work on bad executors",
+			DisabledTooltip = "Your executor does not support this feature!",
 			Disabled = typeof(sethiddenproperty) ~= "function",
 			Callback = function(eki)
 				records.EKI = eki
@@ -26910,7 +26988,7 @@ Escape Timer: %*]]
 		})
 
 		thread:AddSlider("HeightNK", {
-			Text = "Boot height",
+			Text = "Kick Height",
 			Default = 15,
 			Min = 0,
 			Max = 28,
@@ -26922,8 +27000,8 @@ Escape Timer: %*]]
 		})
 
 		thread:AddButton({
-			Text = "Fold to void platform",
-			Tooltip = "lifts you to a platform where shurikens cannot be placed; affects you too [needs the void boot guard on, mostly useful against cheaters]",
+			Text = "TP To Void Platform",
+			Tooltip = "Teleports you to a platform where victim cant spawn anti-kick shurikens, though it affects you as well [ONLY WORKS WHEN YOU HAVE RESONANCE ANTI-KICK ON AND ONLY WORKS GOOD ON CHEATERS]",
 			Func = function()
 				local payload
 				payload, payload = system.Char()
@@ -26934,13 +27012,13 @@ Escape Timer: %*]]
 			end,
 		})
 
-		thread:AddDivider("Boot server")
+		thread:AddDivider("Kick Server Settings")
 
 		thread:AddDropdown("KickServerMethod", {
 			Values = { "Circle + Lag", "Void" },
 			Multi = false,
 			Default = 1,
-			Text = "Boot server method",
+			Text = "Kick Server Method",
 			Callback = function(kickServerMethod)
 				ledger.KickServerMethod = kickServerMethod
 			end,
@@ -26948,20 +27026,20 @@ Escape Timer: %*]]
 
 		local payload = cursor:AddDependencyBox()
 		payload:SetupDependencies({ { options.MethodSettingsTargets, "Remove Gucci" } })
-		payload:AddDivider("Gucci removal")
+		payload:AddDivider("Remove-Gucci Settings")
 
 		payload:AddToggle("RagdollInRG", {
-			Text = "Break player? [endless ragdoll]",
+			Text = "Break Player? [Inf Ragdoll]",
 			Default = false,
-			Tooltip = "takes about 1.5s, so only when you can spare it",
+			Tooltip = "This takes 1.5 seconds, use only if you have time!",
 			Callback = function(ragdollInRG)
 				records.RagdollInRG = ragdollInRG
 			end,
 		})
 
 		payload:AddButton({
-			Text = "Repair gucci removal",
-			Tooltip = "repairs gucci removal when it stalls",
+			Text = "Fix Gucci Remover",
+			Tooltip = "Fixes Remove Gucci bugs if it's not working",
 			Func = function()
 				for k in bundle.SelectedPlayers, nil, nil do
 					local record, ticket = system.GetInventory(k)
@@ -26992,11 +27070,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayersBlob = bundle.SelectedPlayersBlob
-		system.CreatePlayerDropdown(handles.Blobman:AddLeftGroupbox("Puppet roster", "dna-off"), "Blobman", selectedPlayersBlob)
+		system.CreatePlayerDropdown(handles.Blobman:AddLeftGroupbox("Choose Blobman targets", "dna-off"), "Blobman", selectedPlayersBlob)
 	end
 
 	do
-		local Apply = handles.Blobman:AddRightGroupbox("Puppet run", "flame-kindling")
+		local Apply = handles.Blobman:AddRightGroupbox("Run Blobman actions", "flame-kindling")
 		system.CreateLoopToggle(Apply, "LoopApplyMethodSel", "LoopApplyMethod", false, true, bundle.SelectedPlayersBlob)
 		system.CreateLoopToggle(Apply, "LoopApplyMethodServ", "LoopApplyMethodServer", true, true, bundle.SelectedPlayersBlob)
 		system.CreateApplyButton(Apply, false, true, bundle.SelectedPlayersBlob)
@@ -27004,10 +27082,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Settings = handles.Blobman:AddRightGroupbox("Puppet tuning", "flask-conical")
+		local Settings = handles.Blobman:AddRightGroupbox("Blobman options", "flask-conical")
 
 		Settings:AddToggle("AutoSeatBlobman", {
-			Text = "Sit puppet",
+			Text = "Auto Sit Blobman",
 			Default = false,
 			Callback = function(autoSeatBlobman)
 				records.AutoSeatBlobman = autoSeatBlobman
@@ -27019,24 +27097,24 @@ Escape Timer: %*]]
 				end)
 			end,
 		}):AddKeyPicker("ASBK", {
-			Text = "Sit puppet",
+			Text = "Auto Sit Blobman",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
 			SyncToggleState = true,
 		})
 
-		Settings:AddToggle("FreezeBlob", { Text = "Freeze puppet", Default = false, Callback = profile.SetFrozen })
+		Settings:AddToggle("FreezeBlob", { Text = "Freeze Blobman", Default = false, Callback = profile.SetFrozen })
 	end
 
 	do
-		local cursor = handles.Blobman:AddLeftGroupbox("Puppet flow", "radio")
+		local cursor = handles.Blobman:AddLeftGroupbox("Blobman behavior", "radio")
 
 		cursor:AddDropdown("MethodSettingsBlobs", {
 			Values = { "Kick", "Kill", "Bring", "Lock", "Follow", "Remove Gucci" },
 			Default = 1,
 			Multi = false,
-			Text = "Puppet style",
+			Text = "Blobman Method",
 			Callback = function(blobMethod)
 				ledger.BlobMethod = blobMethod
 			end,
@@ -27050,7 +27128,7 @@ Escape Timer: %*]]
 			Values = { "Grab-Drop", "Grab-Release" },
 			Default = 1,
 			Multi = false,
-			Text = "Boot method",
+			Text = "Kick Method",
 			Callback = function(arg)
 				if arg == "Grab-Drop" then
 					ledger.BKMethod = 1
@@ -27061,7 +27139,7 @@ Escape Timer: %*]]
 		})
 
 		thread:AddToggle("ShurikenDeleteBlob", {
-			Text = "Drop kick guard [sticky]",
+			Text = "Remove Anti-Kick [Sticky]",
 			Default = true,
 			Callback = function(deleteShurInBlobK)
 				records.DeleteShurInBlobK = deleteShurInBlobK
@@ -27073,7 +27151,7 @@ Escape Timer: %*]]
 
 		payload:AddToggle("NetOwninKick", {
 			Default = false,
-			Text = "Ownership flood",
+			Text = "Net Owner Spam",
 			Callback = function(networkOwnerInKick)
 				records.NetworkOwnerInKick = networkOwnerInKick
 			end,
@@ -27086,14 +27164,14 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Barrier = handles.Toys:AddLeftGroupbox("Bulkheads", "construction")
+		local Barrier = handles.Toys:AddLeftGroupbox("Barriers", "construction")
 		local hidden = false
 		local forced = false
 
 		Barrier:AddToggle("BreakBarrierT", {
-			Text = "Drop bulkhead",
+			Text = "Disable House Barrier",
 			Default = false,
-			Tooltip = "stops props inside houses being cleared, and the other way round",
+			Tooltip = "Disables the destruction of non-house toys inside houses and vice-versa",
 			Callback = function(arg)
 				hidden = arg and not locked
 				if not hidden or forced then
@@ -27263,19 +27341,19 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Barrier:AddLabel("BarrierStatus", { Text = "bulkhead: 🟢" })
+		Barrier:AddLabel("BarrierStatus", { Text = "Current barrier status: 🟢" })
 	end
 
 	do
-		local Effects = handles.Effects:AddLeftGroupbox("Casts", "atom")
+		local Effects = handles.Effects:AddLeftGroupbox("Object effects", "atom")
 		system.CreatePlayerDropdown(Effects, "Toy Effects", bundle.SelectedPlayersEffect)
-		Effects:AddDivider("Move")
+		Effects:AddDivider("Method")
 
 		Effects:AddDropdown("MethodSettingsTEf", {
 			Values = { "Oven", "Microwave", "Campfire", "Banana", "Delete Limbs", "Fling" },
 			Multi = true,
 			AllowNull = true,
-			Text = "Look",
+			Text = "Effects",
 			Callback = function(toyEffects)
 				bundle.ToyEffects = toyEffects
 
@@ -27291,15 +27369,15 @@ Escape Timer: %*]]
 		system.CreateApplyButton(Effects, true, false, bundle.SelectedPlayersEffect, system.ProcessToyEffects)
 		local cursor = Effects:AddDependencyBox()
 		cursor:SetupDependencies({ { options.MethodSettingsTEf, "Delete Limbs" } })
-		cursor:AddDivider("Limb removal")
+		cursor:AddDivider("Delete Limb Settings")
 
 		cursor:AddDropdown("BLTEDropdown", {
 			Values = { "Legs", "Arms", "All" },
 			Default = 3,
 			Multi = false,
 			Searchable = true,
-			Text = "Limbs to remove",
-			Tooltip = "limbs the prop cast removes",
+			Text = "Limbs to delete",
+			Tooltip = "What limbs will you delete in the delete limbs toy effect",
 			Callback = function(targetedLimbTE)
 				ledger.TargetedLimbTE = targetedLimbTE
 			end,
@@ -27307,13 +27385,13 @@ Escape Timer: %*]]
 
 		local thread = Effects:AddDependencyBox()
 		thread:SetupDependencies({ { options.MethodSettingsTEf, "Fling" } })
-		thread:AddDivider("Scatter")
+		thread:AddDivider("Fling Settings")
 
 		thread:AddDropdown("FlingMethod", {
 			Values = { "PalletLightBrown", "YouDecoy" },
 			Default = "PalletLightBrown",
 			Multi = false,
-			Text = "Scatter method",
+			Text = "Fling Method",
 			Callback = function(method)
 				if bundle.FlingState.Method ~= method then
 					system.ClearFling()
@@ -27325,7 +27403,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Halo flow", "wind")
+		local cursor = handles.Toys:AddRightGroupbox("Aura behavior", "wind")
 		local toysAuraSettings = bundle.ToysAuraSettings
 
 		local function commit(arg, params, request)
@@ -27416,14 +27494,14 @@ Escape Timer: %*]]
 			end,
 		})
 
-		cursor:AddDivider("Holding")
+		cursor:AddDivider("Grabbing")
 
 		cursor:AddDropdown("GrabTypeDropdown", {
 			Values = { "Aura", "Grab", "None" },
 			Default = table.find({ "Aura", "Grab", "None" }, toysAuraSettings.OwnType) or 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Hold style",
+			Text = "Grab Type",
 			Callback = function(ownType)
 				toysAuraSettings.OwnType = ownType
 				system.WakeRuntimeGate("ToyAuraEffects")
@@ -27431,7 +27509,7 @@ Escape Timer: %*]]
 		})
 
 		local ToysAuraLimitEnabled = cursor:AddToggle("ToysAuraLimitEnabled", {
-			Text = "Prop limit",
+			Text = "Limit Toys",
 			Default = toysAuraSettings.LimitEnabled,
 			Callback = function(limitEnabled)
 				toysAuraSettings.LimitEnabled = limitEnabled
@@ -27443,7 +27521,7 @@ Escape Timer: %*]]
 		thread:SetupDependencies({ { ToysAuraLimitEnabled, true } })
 
 		thread:AddSlider("ToysAuraLimit", {
-			Text = "Prop limit",
+			Text = "Limit Toys",
 			Default = toysAuraSettings.Limit,
 			Min = 1,
 			Max = 100,
@@ -27456,7 +27534,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddToggle("ToysAuraOwnInventory", {
-			Text = "Yours only",
+			Text = "Only Your Inventory",
 			Default = toysAuraSettings.OwnInventoryOnly,
 			Callback = function(ownInventoryOnly)
 				toysAuraSettings.OwnInventoryOnly = ownInventoryOnly
@@ -27474,7 +27552,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddButton({
-			Text = "Hold all props",
+			Text = "Grab All Toys",
 			Func = function()
 				task.spawn(function()
 					local payload = pairs
@@ -27500,14 +27578,14 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddButton({
-			Text = "Let go props",
+			Text = "Release Toys",
 			Func = function()
 				roster.ClearModels(true)
 			end,
 		})
 
 		commit("ToysAuraFaceCenter", "Face Center", "FaceCenter")
-		cursor:AddDivider("Shape drift")
+		cursor:AddDivider("Shape Movement")
 		commit("AutoMoveTA", "Auto Move", "AutoMove")
 		refresh("AutoMoveSp", "Move Speed", "MoveSpeed", 0.1, 25, 1)
 		commit("AutoRotateTA", "Auto Rotate", "AutoRotate")
@@ -27515,20 +27593,20 @@ Escape Timer: %*]]
 		commit("ToysAuraBob", "Bob", "Bob")
 		refresh("ToysAuraBobHeight", "Bob Height", "BobHeight", 0, 50, 1)
 		refresh("ToysAuraBobSpeed", "Bob Speed", "BobSpeed", 0.1, 12, 1)
-		cursor:AddDivider("Shape size")
+		cursor:AddDivider("Shape Size")
 		refresh("ToysAuraRadius", "Radius", "Radius", 5, 200, 0)
 		refresh("ToysAuraHeight", "Height", "Height", 0, 200, 0)
 		refresh("ToysAuraSpread", "Spread", "Spacing", 0.25, 3, 2)
 		refresh("ToysAuraRows", "Rows", "Rows", 1, 20, 0)
 		refresh("ToysAuraRotations", "Turns", "Rotations", 0, 12, 1)
-		cursor:AddDivider("Placement")
+		cursor:AddDivider("Position")
 
 		cursor:AddDropdown("PositionTypeDropdown", {
 			Values = { "You", "Players", "Custom Pos" },
 			Default = table.find({ "You", "Players", "Custom Pos" }, toysAuraSettings.PosType) or 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Position kind",
+			Text = "Position Type",
 			Callback = function(posType)
 				toysAuraSettings.PosType = posType
 			end,
@@ -27542,7 +27620,7 @@ Escape Timer: %*]]
 		end)
 
 		cursor:AddButton({
-			Text = "Set custom spot",
+			Text = "Set Custom Position",
 			Func = function()
 				local record
 				record, record = system.Char()
@@ -27553,18 +27631,18 @@ Escape Timer: %*]]
 			end,
 		})
 
-		cursor:AddDivider("Shift")
+		cursor:AddDivider("Offset")
 		refresh("ToysAuraXO", "X Offset", "Offset", -100, 100, 0, "X")
 		refresh("ToysAuraYO", "Y Offset", "Offset", -100, 100, 0, "Y")
 		refresh("ToysAuraZO", "Z Offset", "Offset", -100, 100, 0, "Z")
-		cursor:AddDivider("Turn")
+		cursor:AddDivider("Rotation")
 		refresh("ToysAuraXR", "X Rotation", "Rotation", -180, 180, 0, "X")
 		refresh("ToysAuraYR", "Y Rotation", "Rotation", -180, 180, 0, "Y")
 		refresh("ToysAuraZR", "Z Rotation", "Rotation", -180, 180, 0, "Z")
 	end
 
 	do
-		local Explosions = handles.Effects:AddRightGroupbox("Bursts", "fire-extinguisher")
+		local Explosions = handles.Effects:AddRightGroupbox("Explosion effects", "fire-extinguisher")
 		system.CreatePlayerDropdown(Explosions, "Explosions", bundle.SelectedPlayersExp)
 		Explosions:AddDivider()
 
@@ -27582,7 +27660,7 @@ Escape Timer: %*]]
 		})
 
 		Explosions:AddSlider("missilesToFire", {
-			Text = "How many per burst?",
+			Text = "How much to fire at once?",
 			Default = 1,
 			Min = 1,
 			Max = 17,
@@ -27596,7 +27674,7 @@ Escape Timer: %*]]
 		Explosions:AddDivider()
 
 		Explosions:AddToggle("AutoExpTarget", {
-			Text = "Auto burst target",
+			Text = "Auto Explode Target",
 			Default = false,
 			Callback = function(arg)
 				system.SetRuntimeToggle("AutoExplodeTarget", arg)
@@ -27606,7 +27684,7 @@ Escape Timer: %*]]
 
 	do
 		local anchorSettings = bundle.AnchorSettings
-		local cursor = handles.Toys:AddLeftGroupbox("Pinning", "milestone")
+		local cursor = handles.Toys:AddLeftGroupbox("Anchoring", "milestone")
 
 		cursor:AddLabel("Fill Color"):AddColorPicker("AnchorFill", {
 			Default = anchorSettings.FillColor,
@@ -27627,15 +27705,15 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddButton({
-			Text = "Let go",
+			Text = "Release All",
 			Func = function()
 				system.ClearAnchors()
 			end,
-		}):AddKeyPicker("ReleaseAll", { Text = "Let go", Mode = "Press", NoUI = true })
+		}):AddKeyPicker("ReleaseAll", { Text = "Release All", Mode = "Press", NoUI = true })
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Sets", "package")
+		local cursor = handles.Toys:AddRightGroupbox("Object collections", "package")
 		local hidden = false
 
 		local function commit(arg, params)
@@ -27700,7 +27778,7 @@ Escape Timer: %*]]
 		end
 
 		cursor:AddDropdown("ObjectGroup", {
-			Text = "Set",
+			Text = "Group",
 			Values = {},
 			Multi = false,
 			AllowNull = true,
@@ -27724,10 +27802,10 @@ Escape Timer: %*]]
 		})
 
 		ledger.ObjectGroupLabel = cursor:AddLabel("Objects: 0", true)
-		cursor:AddButton({ Text = "Create set", Func = system.CreateObjectGroup })
+		cursor:AddButton({ Text = "Create Group", Func = system.CreateObjectGroup })
 
 		cursor:AddToggle("GroupNoclip", {
-			Text = "Phase props",
+			Text = "Noclip Toys",
 			Default = false,
 			Callback = function(arg)
 				commit("Noclip", arg)
@@ -27735,7 +27813,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddToggle("GroupHighlight", {
-			Text = "Glow set",
+			Text = "Highlight Group",
 			Default = false,
 			Callback = function(arg)
 				commit("Highlight", arg)
@@ -27756,10 +27834,10 @@ Escape Timer: %*]]
 
 		refresh()
 		cursor:AddDivider()
-		cursor:AddButton({ Text = "Add prop", Func = system.AddObjectToGroup }):AddKeyPicker("GroupAddObject", { Text = "Add prop to set", Mode = "Press", NoUI = true })
+		cursor:AddButton({ Text = "Add Object", Func = system.AddObjectToGroup }):AddKeyPicker("GroupAddObject", { Text = "Add Object to Group", Mode = "Press", NoUI = true })
 
 		cursor:AddButton({
-			Text = "Remove prop",
+			Text = "Remove Object",
 			Func = function()
 				local thread = system.GetObjectTarget()
 
@@ -27767,12 +27845,12 @@ Escape Timer: %*]]
 					system.RemoveObjectFromGroup(thread)
 				end
 			end,
-		}):AddKeyPicker("GroupRemoveObject", { Text = "Remove prop from set", Mode = "Press", NoUI = true })
+		}):AddKeyPicker("GroupRemoveObject", { Text = "Remove Object from Group", Mode = "Press", NoUI = true })
 
 		cursor:AddDivider()
 
 		cursor:AddButton({
-			Text = "Pin / release set",
+			Text = "Anchor / Release Group",
 			Func = function()
 				local thread = bundle.ObjectGroups[ledger.ObjectGroup]
 
@@ -27783,7 +27861,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddButton({
-			Text = "Delete set",
+			Text = "Delete Group",
 			Func = function()
 				system.DeleteObjectGroup(ledger.ObjectGroup)
 			end,
@@ -27791,11 +27869,11 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Experimental = handles.Effects:AddRightGroupbox("Unproven", "microscope")
-		Experimental:AddDivider("Pinned parts")
-		local ticks = 1
+		local Experimental = handles.Effects:AddRightGroupbox("Experimental effects", "microscope")
+		Experimental:AddDivider("Anchored Parts")
+		local frames = 1
 		local enabled = false
-		local frames = 0
+		local spread = 0
 		local obj = setmetatable({}, { __mode = "k" })
 		local brokenPartHighlight = bundle.BrokenPartHighlight
 
@@ -27816,7 +27894,7 @@ Escape Timer: %*]]
 		})
 
 		local HighlightBrokenParts = Experimental:AddToggle("HighlightBrokenParts", {
-			Text = "Glow broken parts",
+			Text = "Highlight Broken Parts",
 			Default = false,
 			Callback = system.SetBrokenPartHighlights,
 		})
@@ -27852,7 +27930,7 @@ Escape Timer: %*]]
 			end
 			local cframe
 
-			if ticks == 1 then
+			if frames == 1 then
 				cframe = CFrame.new(1e15, 1e15, 1e15)
 			else
 				cframe = CFrame.new(0, -2.3e9, 0)
@@ -27869,8 +27947,8 @@ Escape Timer: %*]]
 				return system.DestroyToy(NinjaShuriken)
 			end
 			system.TrackBrokenPart(cursor, stickyWeld)
-			frames += 1
-			local phrase = "BreakPartAffectsYou" .. frames
+			spread += 1
+			local phrase = "BreakPartAffectsYou" .. spread
 
 			system.SetRuntimeConnection(phrase, stickyWeld:GetPropertyChangedSignal("Enabled"), true, function()
 				if stickyWeld.Enabled ~= enabled then
@@ -27892,7 +27970,7 @@ Escape Timer: %*]]
 		end
 
 		Experimental:AddLabel("Decollide Part"):AddKeyPicker("DecollidePart", {
-			Text = "Unstick part",
+			Text = "Decollide Part",
 			Mode = "Press",
 			NoUI = true,
 			Callback = function()
@@ -27903,14 +27981,14 @@ Escape Timer: %*]]
 		local cursor = nil
 
 		Experimental:AddButton({
-			Text = "Add cue",
+			Text = "Create Button",
 			Func = function()
 				cursor = lib:AddDraggableButton("Break Part", function()
 					commit()
 				end)
 			end,
 		}):AddButton({
-			Text = "Remove cue",
+			Text = "Remove Button",
 			Func = function()
 				if cursor and cursor.Button then
 					cursor:Destroy()
@@ -27947,22 +28025,22 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Break method",
+			Text = "Break Method",
 			Callback = function(arg)
-				local spread
+				local span
 
 				if arg == "Non-collidable part" then
-					spread = 1
+					span = 1
 				else
-					spread = 2
+					span = 2
 				end
 
-				ticks = spread
+				frames = span
 			end,
 		})
 
 		Experimental:AddLabel("Fix part: delete the shuriken that was spawned from your inventory!", true)
-		Experimental:AddDivider("Loose parts")
+		Experimental:AddDivider("Flying Parts")
 
 		Experimental:AddDropdown("WhichToBreak", {
 			Values = {
@@ -27979,7 +28057,7 @@ Escape Timer: %*]]
 			Multi = false,
 			AllowNull = true,
 			Searchable = true,
-			Text = "What to break",
+			Text = "Which to Break",
 		})
 
 		Experimental:AddButton({
@@ -28012,11 +28090,11 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Experimental:AddDivider("Odds and ends")
-		Experimental:AddButton({ Text = "Clear train", Func = system.DestroyTrain })
+		Experimental:AddDivider("Misc")
+		Experimental:AddButton({ Text = "Destroy Train", Func = system.DestroyTrain })
 
 		Experimental:AddButton({
-			Text = "Raise wave",
+			Text = "Make Tsunami",
 			Func = function()
 				local cframe = CFrame.new
 				system.BlackHole(workspace.Map.AlwaysHereTweenedObjects.Ocean.Object.ObjectModel:GetChildren()[22], cframe(4294967296, 2147483648, 2147483648))
@@ -28025,7 +28103,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Misc = handles.Toys:AddLeftGroupbox("Prop tools", "hammer")
+		local Misc = handles.Toys:AddLeftGroupbox("Object utilities", "hammer")
 
 		Misc:AddDropdown("CoconutFormsDropdown", {
 			Values = bundle.CoconutForms.Names,
@@ -28052,7 +28130,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Misc:AddToggle("CoconutFormsToggle", { Text = "Coconut forms", Callback = system.SetCoconutForms })
+		Misc:AddToggle("CoconutFormsToggle", { Text = "Coconut Forms", Callback = system.SetCoconutForms })
 
 		Misc:AddSlider("CoconutFormsTransparency", {
 			Text = "Transparency",
@@ -28068,7 +28146,7 @@ Escape Timer: %*]]
 		cursor:SetupDependencies({ { options.CoconutFormsDropdown, "Penis" } })
 
 		cursor:AddSlider("CoconutShaftLength", {
-			Text = "Shaft length",
+			Text = "Penis Shaft Length",
 			Default = bundle.CoconutForms.ShaftLength,
 			Min = 2,
 			Max = 11,
@@ -28078,7 +28156,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("CoconutShaftSpacing", {
-			Text = "Shaft spacing",
+			Text = "Penis Shaft Spacing",
 			Default = bundle.CoconutForms.ShaftSpacing,
 			Min = 0.9,
 			Max = 3,
@@ -28094,7 +28172,7 @@ Escape Timer: %*]]
 		thread:SetupDependencies({ { options.CoconutFormsDropdown, "Wings" } })
 
 		thread:AddSlider("CoconutWingsSpacing", {
-			Text = "Wing spacing",
+			Text = "Wings Spacing",
 			Default = bundle.CoconutForms.WingSpacing,
 			Min = 0.9,
 			Max = 3,
@@ -28109,7 +28187,7 @@ Escape Timer: %*]]
 		payload:SetupDependencies({ { options.CoconutFormsDropdown, "Cape" } })
 
 		payload:AddDropdown("CoconutCapeMode", {
-			Text = "Cape layout",
+			Text = "Cape Layout",
 			Values = { "2x3", "4x3" },
 			Default = bundle.CoconutForms.CapeMode,
 			Multi = false,
@@ -28123,7 +28201,7 @@ Escape Timer: %*]]
 		record:SetupDependencies({ { options.CoconutFormsDropdown, "67" } })
 
 		record:AddSlider("Coconut67Spacing", {
-			Text = "Spacing",
+			Text = "67 Spacing",
 			Default = bundle.CoconutForms.Spacing67,
 			Min = 0,
 			Max = 3,
@@ -28139,18 +28217,18 @@ Escape Timer: %*]]
 			Values = { "Show to Front", "Show to Back" },
 			Default = bundle.CoconutForms.Display67,
 			Multi = false,
-			Text = "Direction",
+			Text = "67 Direction",
 			Callback = function(display67)
 				bundle.CoconutForms.Display67 = display67
 				system.RefreshCoconutForms()
 			end,
 		})
 
-		Misc:AddLabel("CoconutFormsLimit", { Text = "coconuts: 0/13", DoesWrap = true })
+		Misc:AddLabel("CoconutFormsLimit", { Text = "0/13 coconuts used", DoesWrap = true })
 		Misc:AddDivider()
 
 		Misc:AddToggle("DestroyAllHoldables", {
-			Text = "Break holds",
+			Text = "Break all Holdables",
 			Callback = function(breakAllHoldables)
 				records.BreakAllHoldables = breakAllHoldables
 
@@ -28173,7 +28251,7 @@ Escape Timer: %*]]
 		})
 
 		Misc:AddButton({
-			Text = "Clear props",
+			Text = "Destroy All Toys",
 			Func = function()
 				if bundle.States.DestroyingToys then
 					return
@@ -28193,9 +28271,9 @@ Escape Timer: %*]]
 					Title = "VALKYRIE",
 					Description = "Destroyed 0/" .. #catalog .. " toys",
 					Persist = true,
-					SoundId = total,
+					SoundId = steps,
 					BigIcon = "bell",
-					Volume = steps,
+					Volume = ticks,
 					IconColor = Color3.new(1, 1, 1),
 				})
 
@@ -28229,7 +28307,7 @@ Escape Timer: %*]]
 		local Toggles = esp:AddTab("Toggles", "list-checks")
 
 		Toggles:AddToggle("PlrESPT", {
-			Text = "Mark sight",
+			Text = "Player ESP",
 			Default = false,
 			Callback = function(playerESP)
 				records.PlayerESP = playerESP
@@ -28274,7 +28352,7 @@ Escape Timer: %*]]
 		})
 
 		Toggles:AddToggle("PCLDESPT", {
-			Text = "Server sight [PCLD]",
+			Text = "Server ESP [PCLD]",
 			Default = false,
 			Callback = function(arg)
 				system.SetRuntimeToggle("PCLDESP", arg)
@@ -28322,7 +28400,7 @@ Escape Timer: %*]]
 		})
 
 		Toggles:AddToggle("StickyESPT", {
-			Text = "Sticky sight",
+			Text = "Sticky ESP",
 			Default = false,
 			Callback = function(stickyESP)
 				records.StickyESP = stickyESP
@@ -28351,7 +28429,7 @@ Escape Timer: %*]]
 		})
 
 		Toggles:AddToggle("BlackholeESPT", {
-			Text = "Void sight",
+			Text = "Blackhole ESP",
 			Default = false,
 			Callback = function(blackholeESP)
 				records.BlackholeESP = blackholeESP
@@ -28397,16 +28475,16 @@ Escape Timer: %*]]
 			Values = { "Player ESP", "Server ESP", "Sticky ESP", "Blackhole ESP" },
 			Default = 1,
 			Multi = false,
-			Text = "Pick what to configure",
+			Text = "Select which to configure",
 		})
 
 		Config:AddDivider()
 		local cursor = Config:AddDependencyBox()
 		cursor:SetupDependencies({ { options.EspConfDD, "Player ESP" } })
-		cursor:AddDivider("Glow")
+		cursor:AddDivider("Highlight")
 
 		cursor:AddToggle("PlayerHighlightEnabled", {
-			Text = "On",
+			Text = "Enabled",
 			Default = espConfig.Player.HighlightEnabled,
 			Callback = function(arg)
 				commit("Player", "HighlightEnabled", arg)
@@ -28414,7 +28492,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("PlayerFillTrans", {
-			Text = "Fill transparency",
+			Text = "Fill Transparency",
 			Default = espConfig.Player.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -28426,7 +28504,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("PlayerOutlTrans", {
-			Text = "Outline transparency",
+			Text = "Outline Transparency",
 			Default = espConfig.Player.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -28441,10 +28519,10 @@ Escape Timer: %*]]
 		system.AddRainbowToggle(cursor, "PlayerOutlineRainbow", "Rainbow Outline", "HighlightOutline")
 		local thread = Config:AddDependencyBox()
 		thread:SetupDependencies({ { options.EspConfDD, "Player ESP" } })
-		thread:AddDivider("Label")
+		thread:AddDivider("Name")
 
 		thread:AddToggle("NameESPEnabled", {
-			Text = "On",
+			Text = "Enabled",
 			Default = true,
 			Callback = function(arg)
 				commit("Player", "NameEnabled", arg)
@@ -28472,7 +28550,7 @@ Escape Timer: %*]]
 		})
 
 		thread:AddToggle("BoldToggleFF", {
-			Text = "Bold",
+			Text = "Bold?",
 			Default = true,
 			Callback = function(arg)
 				local value
@@ -28497,7 +28575,7 @@ Escape Timer: %*]]
 		})
 
 		thread:AddToggle("NameShowIconToggle", {
-			Text = "Show sigil",
+			Text = "Show Icon",
 			Default = espConfig.Player.NameShowIcon,
 			Callback = function(arg)
 				commit("Player", "NameShowIcon", arg)
@@ -28508,7 +28586,7 @@ Escape Timer: %*]]
 		system.AddRainbowToggle(thread, "NameOutlineRainbow", "Rainbow Outline", "NameOutline")
 
 		thread:AddSlider("NameOutlTrans", {
-			Text = "Outline transparency",
+			Text = "Outline Transparency",
 			Default = espConfig.Player.NameOutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -28532,7 +28610,7 @@ Escape Timer: %*]]
 		})
 
 		thread:AddSlider("NameYOffsetSlider", {
-			Text = "Vertical offset",
+			Text = "Vertical Offset",
 			Default = espConfig.Player.NameYOffset,
 			Min = 0,
 			Max = 5,
@@ -28547,7 +28625,7 @@ Escape Timer: %*]]
 		payload:SetupDependencies({ { options.EspConfDD, "Server ESP" } })
 
 		payload:AddToggle("SmoothPCLD", {
-			Text = "Smooth movement",
+			Text = "Smooth Movement",
 			Default = true,
 			Callback = function(smoothPCLD)
 				records.SmoothPCLD = smoothPCLD
@@ -28559,10 +28637,10 @@ Escape Timer: %*]]
 			end,
 		})
 
-		payload:AddDivider("Glow")
+		payload:AddDivider("Highlight")
 
 		payload:AddSlider("PCLDFillTrans", {
-			Text = "Fill transparency",
+			Text = "Fill Transparency",
 			Default = espConfig.Server.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -28574,7 +28652,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddSlider("PCLDOutlTrans", {
-			Text = "Outline transparency",
+			Text = "Outline Transparency",
 			Default = espConfig.Server.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -28586,7 +28664,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddSlider("PCLDOutlThick", {
-			Text = "Outline thickness",
+			Text = "Outline Thickness",
 			Default = espConfig.Server.OutlineThickness,
 			Min = 0,
 			Max = 1,
@@ -28599,10 +28677,10 @@ Escape Timer: %*]]
 
 		system.AddRainbowToggle(payload, "PCLDFillRainbow", "Rainbow Fill", "PCLDFill")
 		system.AddRainbowToggle(payload, "PCLDOutlineRainbow", "Rainbow Outline", "PCLDOutline")
-		payload:AddDivider("Owner label")
+		payload:AddDivider("Owner Name")
 
 		payload:AddToggle("PCLDNameEnabled", {
-			Text = "On",
+			Text = "Enabled",
 			Default = espConfig.Server.NameEnabled,
 			Callback = function(arg)
 				commit("Server", "NameEnabled", arg)
@@ -28630,7 +28708,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddToggle("BoldTogglePCLDFF", {
-			Text = "Bold",
+			Text = "Bold?",
 			Default = false,
 			Callback = function(arg)
 				local value
@@ -28658,7 +28736,7 @@ Escape Timer: %*]]
 		system.AddRainbowToggle(payload, "PCLDNameOutlineRainbow", "Rainbow Outline", "PCLDNameOutline")
 
 		payload:AddSlider("PCLDNameOutlTrans", {
-			Text = "Name outline transparency",
+			Text = "Name Outline Transparency",
 			Default = espConfig.Server.NameOutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -28670,7 +28748,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddSlider("PCLDOwnerDistance", {
-			Text = "Show when away",
+			Text = "Show When Away",
 			Default = espConfig.Server.NameDistance,
 			Min = 5,
 			Max = 100,
@@ -28682,7 +28760,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddSlider("PCLDNameSize", {
-			Text = "Name size",
+			Text = "Name Size",
 			Default = espConfig.Server.NameSize,
 			Min = 6,
 			Max = 30,
@@ -28694,7 +28772,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddSlider("PCLDNameYOffset", {
-			Text = "Name offset",
+			Text = "Name Offset",
 			Default = espConfig.Server.NameYOffset,
 			Min = 0,
 			Max = 8,
@@ -28709,7 +28787,7 @@ Escape Timer: %*]]
 		record:SetupDependencies({ { options.EspConfDD, "Sticky ESP" } })
 
 		record:AddSlider("StickyFillTrans", {
-			Text = "Fill transparency",
+			Text = "Fill Transparency",
 			Default = espConfig.Sticky.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -28721,7 +28799,7 @@ Escape Timer: %*]]
 		})
 
 		record:AddSlider("StickyOutlTrans", {
-			Text = "Outline transparency",
+			Text = "Outline Transparency",
 			Default = espConfig.Sticky.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -28733,7 +28811,7 @@ Escape Timer: %*]]
 		})
 
 		record:AddSlider("StickyOutlThick", {
-			Text = "Outline thickness",
+			Text = "Outline Thickness",
 			Default = espConfig.Sticky.OutlineThickness,
 			Min = 1,
 			Max = 10,
@@ -28748,10 +28826,10 @@ Escape Timer: %*]]
 		system.AddRainbowToggle(record, "StickyOutlineRainbow", "Rainbow Outline", "StickyOutline")
 		local ticket = Config:AddDependencyBox()
 		ticket:SetupDependencies({ { options.EspConfDD, "Blackhole ESP" } })
-		ticket:AddDivider("Glow")
+		ticket:AddDivider("Highlight")
 
 		ticket:AddSlider("BlackholeFillTrans", {
-			Text = "Fill transparency",
+			Text = "Fill Transparency",
 			Default = espConfig.Blackhole.FillTransparency,
 			Min = 0,
 			Max = 1,
@@ -28763,7 +28841,7 @@ Escape Timer: %*]]
 		})
 
 		ticket:AddSlider("BlackholeOutlTrans", {
-			Text = "Outline transparency",
+			Text = "Outline Transparency",
 			Default = espConfig.Blackhole.OutlineTransparency,
 			Min = 0,
 			Max = 1,
@@ -28776,7 +28854,7 @@ Escape Timer: %*]]
 
 		system.AddRainbowToggle(ticket, "BlackholeFillRainbow", "Rainbow Fill", "BlackholeFill")
 		system.AddRainbowToggle(ticket, "BlackholeOutlineRainbow", "Rainbow Outline", "BlackholeOutline")
-		ticket:AddDivider("Lettering")
+		ticket:AddDivider("Text")
 
 		ticket:AddDropdown("FFBHESP", {
 			Values = bundle.ESPFonts,
@@ -28799,7 +28877,7 @@ Escape Timer: %*]]
 		})
 
 		ticket:AddToggle("BoldToggleFF2", {
-			Text = "Bold",
+			Text = "Bold?",
 			Default = false,
 			Callback = function(arg)
 				local value
@@ -28825,10 +28903,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Camera = handles.World:AddLeftGroupbox("View", "eye")
+		local Camera = handles.World:AddLeftGroupbox("Camera controls", "eye")
 
 		Camera:AddToggle("DisableBlurT", {
-			Text = "No ragdoll blur",
+			Text = "Disable Ragdoll Blur",
 			Default = false,
 			Callback = function(arg)
 				local blur = currentCamera.Blur
@@ -28842,7 +28920,7 @@ Escape Timer: %*]]
 		Camera:AddDivider()
 
 		Camera:AddToggle("ThirdpersonT", {
-			Text = "Third person",
+			Text = "Third Person",
 			Default = false,
 			Callback = function(arg)
 				if arg then
@@ -28855,17 +28933,17 @@ Escape Timer: %*]]
 				end
 			end,
 		}):AddKeyPicker("ThirdPersonK", {
-			Text = "Third person",
+			Text = "Third Person",
 			Default = "Three",
 			Mode = "Toggle",
 			NoUI = false,
 			SyncToggleState = true,
 		})
 
-		Camera:AddToggle("CameraNoclip", { Text = "View phase", Default = false, Callback = system.SetCameraNoclip })
+		Camera:AddToggle("CameraNoclip", { Text = "Camera Noclip", Default = false, Callback = system.SetCameraNoclip })
 
 		Camera:AddSlider("FOVsl", {
-			Text = "View angle",
+			Text = "FOV",
 			Default = 70,
 			Min = 30,
 			Max = 120,
@@ -28901,7 +28979,7 @@ Escape Timer: %*]]
 		end
 
 		Camera:AddToggle("RealisticFirstPersonT", {
-			Text = "First person",
+			Text = "Realistic First Person",
 			Default = false,
 			Callback = function(arg)
 				system.SetRuntimeConnection("RealisticFirstPerson", RunService.RenderStepped, arg, refresh)
@@ -28915,7 +28993,7 @@ Escape Timer: %*]]
 		})
 
 		Camera:AddSlider("RFPTransparency", {
-			Text = "Limb transparency",
+			Text = "Limb Transparency",
 			Default = 0.3,
 			Min = 0,
 			Max = 1,
@@ -28929,13 +29007,13 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Graphics = handles.World:AddRightGroupbox("Render", "contrast")
-		local ticks = 0
-		local frames = 0.004
-		local spread = 128
+		local Graphics = handles.World:AddRightGroupbox("Scene rendering", "contrast")
+		local frames = 0
+		local spread = 0.004
+		local span = 128
 
 		local function commit(arg)
-			if os.clock() - arg < frames then
+			if os.clock() - arg < spread then
 				return arg
 			end
 			RunService.Heartbeat:Wait()
@@ -28946,7 +29024,7 @@ Escape Timer: %*]]
 			local now2 = os.clock()
 
 			for i = #bundle.WaterParts, 1, -1 do
-				if arg ~= ticks then
+				if arg ~= frames then
 					return false
 				end
 				local cursor = bundle.WaterParts[i]
@@ -28973,7 +29051,7 @@ Escape Timer: %*]]
 			end
 
 			for i = #bundle.WaterRegions, 1, -1 do
-				if arg ~= ticks then
+				if arg ~= frames then
 					return false
 				end
 				terrain:FillRegion(bundle.WaterRegions[i], 4, Enum.Material.Air)
@@ -28988,36 +29066,36 @@ Escape Timer: %*]]
 
 		local function measure(arg, params, request, response)
 			local cursor = Region3.new(arg, params):ExpandToGrid(4)
-			local span = cursor.CFrame.Position - cursor.Size / 2
-			local rounds = cursor.CFrame.Position + cursor.Size / 2
-			local x = span.X
+			local rounds = cursor.CFrame.Position - cursor.Size / 2
+			local bursts = cursor.CFrame.Position + cursor.Size / 2
+			local x = rounds.X
 
-			while x < rounds.X do
-				local bursts = math.min(x + spread, rounds.X)
-				local y = span.Y
+			while x < bursts.X do
+				local marks = math.min(x + span, bursts.X)
+				local y = rounds.Y
 				local exitTo = nil
 
 				while true do
-					if not (y < rounds.Y) then
+					if not (y < bursts.Y) then
 						exitTo = 1
 						break
 					else
-						local marks = math.min(y + spread, rounds.Y)
-						local z = span.Z
+						local peaks = math.min(y + span, bursts.Y)
+						local z = rounds.Z
 						local exitTo2 = nil
 
 						while true do
-							if not (z < rounds.Z) then
+							if not (z < bursts.Z) then
 								exitTo2 = 1
 								break
 							else
-								if request == ticks then
-									local peaks = math.min(z + spread, rounds.Z)
-									local thread = Region3.new(Vector3.new(x, y, z), Vector3.new(bursts, marks, peaks))
+								if request == frames then
+									local deltas = math.min(z + span, bursts.Z)
+									local thread = Region3.new(Vector3.new(x, y, z), Vector3.new(marks, peaks, deltas))
 									bundle.WaterRegions[#bundle.WaterRegions + 1] = thread
 									terrain:FillRegion(thread, 4, Enum.Material.Water)
 									response = commit(response)
-									z = peaks
+									z = deltas
 									continue
 								end
 
@@ -29026,7 +29104,7 @@ Escape Timer: %*]]
 						end
 
 						if exitTo2 == 1 then
-							y = marks
+							y = peaks
 							continue
 						end
 						break
@@ -29034,7 +29112,7 @@ Escape Timer: %*]]
 				end
 
 				if exitTo == 1 then
-					x = bursts
+					x = marks
 					continue
 				end
 				return response, false
@@ -29044,8 +29122,8 @@ Escape Timer: %*]]
 		end
 
 		local function broadcast(arg)
-			ticks += 1
-			local cursor = ticks
+			frames += 1
+			local cursor = frames
 
 			task.spawn(function()
 				if not refresh(cursor) or not arg then
@@ -29083,7 +29161,7 @@ Escape Timer: %*]]
 				local now2 = os.clock()
 
 				for _, thread in ipairs(catalog) do
-					if cursor ~= ticks then
+					if cursor ~= frames then
 						return
 					end
 					local payload, record = measure(thread[3], thread[4], cursor, now2)
@@ -29155,7 +29233,7 @@ Escape Timer: %*]]
 		Graphics:AddDivider("Water")
 
 		Graphics:AddToggle("CustomWaterT", {
-			Text = "Realistic water",
+			Text = "Realistic Water",
 			Default = false,
 			Callback = function(arg)
 				broadcast(arg)
@@ -29163,7 +29241,7 @@ Escape Timer: %*]]
 				schedule(arg and records.NonSwimmableWater, payload)
 			end,
 		}):AddColorPicker("CustomWaterP", {
-			Text = "Water colour",
+			Text = "Water Color",
 			Default = bundle.WaterSettings.WaterColor,
 			Callback = function(waterColor)
 				terrain.WaterColor = waterColor
@@ -29174,8 +29252,8 @@ Escape Timer: %*]]
 		cursor:SetupDependencies({ { toggles.CustomWaterT, true } })
 
 		cursor:AddToggle("NonSwimmableWater", {
-			Text = "Water not swimmable",
-			Tooltip = "you sink through terrain water instead of swimming",
+			Text = "Non-Swimmable Water",
+			Tooltip = "Makes your character fall through Terrain water instead of swimming",
 			Callback = function(nonSwimmableWater)
 				records.NonSwimmableWater = nonSwimmableWater
 				local thread, payload, record = system.Char()
@@ -29184,7 +29262,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("WaterWaveSize", {
-			Text = "Wave size",
+			Text = "Wave Size",
 			Default = math.round(bundle.WaterSettings.WaterWaveSize * 100) / 100,
 			Min = 0,
 			Max = 1,
@@ -29196,7 +29274,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("WaterWaveSpeed", {
-			Text = "Wave speed",
+			Text = "Wave Speed",
 			Default = math.round(bundle.WaterSettings.WaterWaveSpeed * 10) / 10,
 			Min = 0,
 			Max = 100,
@@ -29374,7 +29452,7 @@ Escape Timer: %*]]
 		})
 
 		thread:AddSlider("ShaderBloomIntensity", {
-			Text = "Bloom intensity",
+			Text = "Bloom Intensity",
 			Default = settings.Settings.BloomIntensity,
 			Min = 0,
 			Max = 3,
@@ -29407,7 +29485,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Graphics:AddDivider("Dust")
+		Graphics:AddDivider("Particles")
 		local particleSettings = bundle.ParticleSettings
 
 		local function release(arg, params)
@@ -29418,7 +29496,7 @@ Escape Timer: %*]]
 			end
 		end
 
-		Graphics:AddToggle("ParticlesT", { Text = "Dust", Default = false, Callback = system.SetParticlesEnabled }):AddColorPicker("ParticlesCo", {
+		Graphics:AddToggle("ParticlesT", { Text = "Particles", Default = false, Callback = system.SetParticlesEnabled }):AddColorPicker("ParticlesCo", {
 			Default = particleSettings.Color,
 			Title = "Color",
 			Callback = function(arg)
@@ -29452,7 +29530,7 @@ Escape Timer: %*]]
 		record:SetupDependencies({ { options.ParticlesDropdown, "Custom" } })
 
 		record:AddInput("customParticleBoxInput", {
-			Text = "Custom image id/link",
+			Text = "Custom Image ID/Link",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				system.ResolveAssetInput(arg, "ParticleTexture", "image", function(customParticle)
@@ -29466,7 +29544,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddSlider("PDensity", {
-			Text = "Density",
+			Text = "Density (Count)",
 			Default = particleSettings.Count,
 			Min = 100,
 			Max = 5000,
@@ -29489,7 +29567,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddSlider("PMaxSp", {
-			Text = "Top pace",
+			Text = "Max Speed",
 			Default = particleSettings.SpeedMax,
 			Min = 0,
 			Max = 10,
@@ -29511,11 +29589,11 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Graphics:AddDivider("Frame headroom")
+		Graphics:AddDivider("Boost FPS")
 		Graphics:AddToggle("BoostFPS", { Text = "Boost FPS", Default = false, Callback = system.SetBoostFPS })
 
 		Graphics:AddDropdown("BoostFPSOptions", {
-			Text = "Off",
+			Text = "Disable",
 			Values = { "Materials", "Textures", "Reflections", "Shadows" },
 			Default = { "Materials", "Textures", "Reflections", "Shadows" },
 			Multi = true,
@@ -29525,10 +29603,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Character = handles.Visual:AddRightGroupbox("Silhouette", "sprout")
+		local Character = handles.Visual:AddRightGroupbox("Character visuals", "sprout")
 
 		Character:AddToggle("ForcefieldChar", {
-			Text = "Glow your frame",
+			Text = "Highlight Your Character",
 			Default = false,
 			Callback = system.SetCharacterHighlight,
 		}):AddColorPicker("ForcefieldColor", {
@@ -29554,9 +29632,9 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Character:AddDivider("Wide hat")
+		Character:AddDivider("China Hat")
 
-		Character:AddToggle("ChinaHat", { Text = "Wide hat", Default = false, Callback = system.SetChinaHat }):AddColorPicker("ChinaHatColor", {
+		Character:AddToggle("ChinaHat", { Text = "China Hat", Default = false, Callback = system.SetChinaHat }):AddColorPicker("ChinaHatColor", {
 			Default = ledger.ChinaHatColor,
 			Title = "Hat Color",
 			Callback = function(chinaHatColor)
@@ -29582,14 +29660,14 @@ Escape Timer: %*]]
 			Multi = false,
 			Default = 1,
 			Searchable = true,
-			Text = "Thread texture",
+			Text = "Line Texture",
 			Callback = function(customLine)
 				ledger.CustomLine = customLine
 			end,
 		})
 
 		thread:AddToggle("EnableCL", {
-			Text = "Custom thread",
+			Text = "Toggle Custom Line",
 			Default = false,
 			Callback = function(customLine)
 				records.CustomLine = customLine
@@ -29599,9 +29677,9 @@ Escape Timer: %*]]
 		thread:AddDivider()
 
 		thread:AddToggle("GObjectInfo", {
-			Text = "Held prop info",
+			Text = "Grabbed Object Information",
 			Default = false,
-			Tooltip = "reports what you are holding right now",
+			Tooltip = "Shows you info about the object you're currently grabbing, what should I Add in this?",
 			Callback = function(goi)
 				records.GOI = goi
 			end,
@@ -29619,7 +29697,7 @@ Escape Timer: %*]]
 		})
 
 		payload:AddInput("CustomCrosshairImage", {
-			Text = "Image link/id",
+			Text = "Image Link/ID",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				system.ResolveAssetInput(arg, "CrosshairImage", "image", function(customCrosshairImage)
@@ -29692,10 +29770,10 @@ Escape Timer: %*]]
 			end
 		end
 
-		record:AddDivider("Void sound")
+		record:AddDivider("Blackhole Sound")
 
 		record:AddInput("BlackholeSoundLink", {
-			Text = "Sound id/link",
+			Text = "Sound ID/MP3 Link",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				system.ResolveAssetInput(arg, "BlackholeSound", "sound", function(customBlackholeSound)
@@ -29705,17 +29783,17 @@ Escape Timer: %*]]
 		})
 
 		record:AddToggle("EnableCBHS", {
-			Text = "Custom noise on",
+			Text = "Toggle Custom Sound",
 			Default = false,
 			Callback = function(customBlackholeSound)
 				records.CustomBlackholeSound = customBlackholeSound
 			end,
 		})
 
-		record:AddDivider("Void image")
+		record:AddDivider("Blackhole Image")
 
 		record:AddInput("BlackholeLink", {
-			Text = "Image link/id",
+			Text = "Image Link/ID",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				system.ResolveAssetInput(arg, "BlackholeImage", "image", function(customBlackhole)
@@ -29726,7 +29804,7 @@ Escape Timer: %*]]
 		})
 
 		record:AddToggle("EnableCBH", {
-			Text = "Custom image on",
+			Text = "Toggle Custom Image",
 			Default = false,
 			Callback = function(customBlackHole)
 				records.CustomBlackHole = customBlackHole
@@ -29734,7 +29812,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		record:AddDivider("Odds and ends")
+		record:AddDivider("Misc")
 
 		record:AddLabel("Blackhole Color"):AddColorPicker("BHColorPicker", {
 			Default = Color3.new(1, 1, 1),
@@ -29768,9 +29846,9 @@ Escape Timer: %*]]
 		})
 
 		record:AddToggle("EnableBHStaying", {
-			Text = "Keep void",
+			Text = "Toggle Blackhole Staying",
 			Default = false,
-			Tooltip = "voids keep spinning after the throw until you switch this off",
+			Tooltip = "Makes blackholes not disappear after spinning, until you turn this off.",
 			Callback = function(blackholeStaying)
 				records.BlackholeStaying = blackholeStaying
 			end,
@@ -29931,7 +30009,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Sky = handles.World:AddLeftGroupbox("Sky", "sun-medium")
+		local Sky = handles.World:AddLeftGroupbox("Sky & atmosphere", "sun-medium")
 		local sky = Lighting:FindFirstChildOfClass("Sky")
 		local hidden = not sky
 		local catalog = { Created = hidden, ClockTime = Lighting.ClockTime }
@@ -29990,7 +30068,7 @@ Escape Timer: %*]]
 		Sky:AddDivider("Skybox")
 
 		Sky:AddToggle("CustomSkyboxT", {
-			Text = "Custom skybox",
+			Text = "Custom Skybox",
 			Default = false,
 			Callback = function(arg)
 				if arg and ledger.SkyboxImage then
@@ -30002,7 +30080,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddInput("SkyboxLink", {
-			Text = "Skybox link/id",
+			Text = "Skybox Link/Image ID",
 			ClearTextOnFocus = false,
 			Callback = function(arg)
 				system.ResolveAssetInput(arg, "SkyboxImage", "image", function(skyboxImage)
@@ -30018,7 +30096,7 @@ Escape Timer: %*]]
 		Sky:AddDivider("Sun")
 
 		Sky:AddSlider("TimeOfDay", {
-			Text = "Time of day",
+			Text = "Time Of Day",
 			Default = Lighting.ClockTime,
 			Min = 0,
 			Max = 23,
@@ -30029,7 +30107,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddSlider("SunSize", {
-			Text = "Sun size",
+			Text = "Sun Size",
 			Default = sky.SunAngularSize,
 			Min = 0,
 			Max = 60,
@@ -30039,7 +30117,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Sky:AddDivider("Cloud cover")
+		Sky:AddDivider("Clouds Cover")
 		local clouds = terrain:FindFirstChildOfClass("Clouds")
 		catalog.CloudsCreated = not clouds
 		clouds = clouds or Instance.new("Clouds")
@@ -30059,7 +30137,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddSlider("CloudsDensity", {
-			Text = "Cloud density",
+			Text = "Clouds Density",
 			Default = math.round(catalog.CloudDensity * 1000) / 1000,
 			Min = 0,
 			Max = 1,
@@ -30070,7 +30148,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddSlider("CloudsCover", {
-			Text = "Cloud cover",
+			Text = "Clouds Cover",
 			Default = math.round(catalog.CloudCover * 1000) / 1000,
 			Min = 0,
 			Max = 1,
@@ -30081,7 +30159,7 @@ Escape Timer: %*]]
 		})
 
 		Sky:AddToggle("CloudsEnabled", {
-			Text = "Clouds",
+			Text = "Enable Clouds",
 			Default = clouds.Enabled,
 			Callback = function(enabled)
 				clouds.Enabled = enabled
@@ -30119,7 +30197,7 @@ Escape Timer: %*]]
 	do
 		local selectedPlayersAC = bundle.SelectedPlayersAC
 
-		system.CreatePlayerDropdown(handles.AutoClicker:AddRightGroupbox("Loop roster", "timer"), "AutoClicker", selectedPlayersAC, true, true, function()
+		system.CreatePlayerDropdown(handles.AutoClicker:AddRightGroupbox("Automation targets", "timer"), "AutoClicker", selectedPlayersAC, true, true, function()
 			if system.SyncACPoseTargets then
 				system.SyncACPoseTargets()
 			end
@@ -30127,10 +30205,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = handles.AutoClicker:AddLeftGroupbox("Loop setup", "keyboard")
+		local Config = handles.AutoClicker:AddLeftGroupbox("Automation setup", "keyboard")
 
 		Config:AddToggle("AutoClicker", {
-			Text = "Switch",
+			Text = "Toggle",
 			Default = false,
 			Callback = function(arg)
 				system.SetRuntimeToggle("AutoClicker", arg)
@@ -30138,9 +30216,9 @@ Escape Timer: %*]]
 		})
 
 		Config:AddToggle("IndependentACPoses", {
-			Text = "Independent poses",
+			Text = "Independent Target Poses",
 			Default = false,
-			Tooltip = "each target keeps its own placement and limb choices",
+			Tooltip = "Keeps separate position and limb settings for every selected target",
 			Callback = function(arg)
 				if arg then
 					local selectedACPoseTarget = ledger.SelectedACPoseTarget
@@ -30169,7 +30247,7 @@ Escape Timer: %*]]
 			Multi = false,
 			Searchable = true,
 			AllowNull = true,
-			Text = "Edit pose",
+			Text = "Edit Target Pose",
 			FormatListValue = system.FormatPlayer,
 			FormatDisplayValue = system.FormatPlayer,
 			Callback = function(arg)
@@ -30245,9 +30323,9 @@ Escape Timer: %*]]
 		end
 
 		Config:AddToggle("CustomACPoseCenter", {
-			Text = "Pose centre",
+			Text = "Custom Pose Center",
 			Default = false,
-			Tooltip = "poses centre on the target instead of on you",
+			Tooltip = "Centers every target pose around the selected player instead of you",
 			Callback = function(customACPoseCenter)
 				records.CustomACPoseCenter = customACPoseCenter
 			end,
@@ -30260,7 +30338,7 @@ Escape Timer: %*]]
 			ledger.SelectedACPoseCenter = selectedACPoseCenter
 		end, "Pose Center")
 
-		Config:AddDivider("Placement")
+		Config:AddDivider("Position")
 
 		Config:AddSlider("ACCSecXO", {
 			Text = "X Offset",
@@ -30302,7 +30380,7 @@ Escape Timer: %*]]
 		})
 
 		Config:AddSlider("ACCharacterTransparency", {
-			Text = "Target transparency",
+			Text = "Targets Transparency",
 			Default = 0,
 			Min = 0,
 			Max = 1,
@@ -30324,7 +30402,7 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Limb",
+			Text = "Select limb",
 		})
 
 		Rotation:AddDropdown("ACLimbR", {
@@ -30332,7 +30410,7 @@ Escape Timer: %*]]
 			Default = 1,
 			Multi = false,
 			Searchable = true,
-			Text = "Limb",
+			Text = "Select limb",
 		})
 
 		for _, thread in { "Head", "Torso", "Right Leg", "Right Arm", "Left Leg", "Left Arm" }, nil, nil do
@@ -30425,7 +30503,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Presets = handles.AutoClicker:AddLeftGroupbox("Figures", "bird")
+		local Presets = handles.AutoClicker:AddLeftGroupbox("Saved figures", "bird")
 		local catalog = {}
 
 		for k in bundle.AutoClickerPoses, nil, nil do
@@ -30526,14 +30604,14 @@ Escape Timer: %*]]
 			Default = 2,
 			Multi = false,
 			Searchable = true,
-			Text = "Preset",
+			Text = "Choose Preset",
 			Callback = function(selectedACPose)
 				ledger.SelectedACPose = selectedACPose
 			end,
 		})
 
 		Presets:AddButton({
-			Text = "Load preset",
+			Text = "Load Preset",
 			Func = function()
 				local thread = bundle.AutoClickerPoses[ledger.SelectedACPose]
 				if not thread then
@@ -30546,10 +30624,10 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Presets:AddDivider("Own pick")
+		Presets:AddDivider("Custom")
 
 		Presets:AddInput("ACCustomPresetName", {
-			Text = "Preset name",
+			Text = "Preset Name",
 			Placeholder = "Type a custom preset name",
 			Default = "",
 			Callback = function(arg)
@@ -30563,7 +30641,7 @@ Escape Timer: %*]]
 			Multi = false,
 			Searchable = true,
 			AllowNull = true,
-			Text = "Custom preset",
+			Text = "Custom Preset",
 			Callback = function(selectedCustomACPose)
 				ledger.SelectedCustomACPose = selectedCustomACPose
 			end,
@@ -30578,9 +30656,9 @@ Escape Timer: %*]]
 		end
 
 		Presets:AddButton({
-			Text = "Save preset",
+			Text = "Save Current Preset",
 			Disabled = hidden,
-			DisabledTooltip = "no file access here, so echoes cannot be stored",
+			DisabledTooltip = "Your exploit is missing readfile/writefile support.",
 			Func = function()
 				local signature = tostring(ledger.CustomACPresetName or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[%c<>:\"/\\|%?%*]", "")
 				if signature == "" then
@@ -30668,9 +30746,9 @@ Escape Timer: %*]]
 		})
 
 		Presets:AddButton({
-			Text = "Load custom preset",
+			Text = "Load Custom Preset",
 			Disabled = hidden,
-			DisabledTooltip = "no file access here, so echoes cannot be stored",
+			DisabledTooltip = "Your exploit is missing readfile/writefile support.",
 			Func = function()
 				if not ledger.SelectedCustomACPose then
 					dispatch("Select a custom preset first.")
@@ -30692,9 +30770,9 @@ Escape Timer: %*]]
 		})
 
 		Presets:AddButton({
-			Text = "Delete preset",
+			Text = "Delete Custom Preset",
 			Disabled = hidden,
-			DisabledTooltip = "no file access here, so echoes cannot be stored",
+			DisabledTooltip = "Your exploit is missing readfile/writefile support.",
 			DoubleClick = true,
 			Risky = true,
 			Func = function()
@@ -30819,24 +30897,24 @@ Escape Timer: %*]]
 	end
 
 	do
-		local LocalPlayer = handles.Keybinds:AddLeftGroupbox("Core keys", "gamepad")
+		local LocalPlayer = handles.Keybinds:AddLeftGroupbox("Character shortcuts", "gamepad")
 
 		LocalPlayer:AddToggle("SmoothClickTP", {
-			Text = "Smooth click fold",
+			Text = "Smooth Click TP",
 			Default = true,
 			Callback = function(smoothClickTP)
 				records.SmoothClickTP = smoothClickTP
 			end,
 		})
 
-		local ticks = 0
+		local frames = 0
 
 		system.AddKeybind(LocalPlayer, "ClickTPKey", "Click TP", "Z", "Press", function()
 			if not system.GetTarget() then
 				return
 			end
-			ticks += 1
-			local cursor = ticks
+			frames += 1
+			local cursor = frames
 			local thread, assemblyRootPart = system.Char()
 			assemblyRootPart = assemblyRootPart and assemblyRootPart.AssemblyRootPart
 			local payload = system.GetHit()
@@ -30844,23 +30922,23 @@ Escape Timer: %*]]
 				return
 			end
 			local position = assemblyRootPart.Position
-			local frames = payload.Position + Vector3.new(0, 3, 0)
-			local spread = assemblyRootPart.CFrame - assemblyRootPart.Position
+			local spread = payload.Position + Vector3.new(0, 3, 0)
+			local span = assemblyRootPart.CFrame - assemblyRootPart.Position
 			if not records.SmoothClickTP then
-				system.Teleport(assemblyRootPart, CFrame.new(frames) * spread)
+				system.Teleport(assemblyRootPart, CFrame.new(spread) * span)
 				return
 			end
 			local now2 = tick()
 
 			while true do
-				if cursor ~= ticks then
+				if cursor ~= frames then
 					return
 				else
-					local span = math.min((tick() - now2) / 0.3, 1)
-					local rounds = span * (2 - span)
-					system.Teleport(assemblyRootPart, CFrame.new(position:Lerp(frames, rounds)) * spread)
+					local rounds = math.min((tick() - now2) / 0.3, 1)
+					local bursts = rounds * (2 - rounds)
+					system.Teleport(assemblyRootPart, CFrame.new(position:Lerp(spread, bursts)) * span)
 					task.wait()
-					if not (rounds >= 1) then
+					if not (bursts >= 1) then
 						continue
 					end
 					break
@@ -30961,7 +31039,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Players2 = handles.Keybinds:AddRightGroupbox("Mark keys", "touchpad")
+		local Players2 = handles.Keybinds:AddRightGroupbox("Player shortcuts", "touchpad")
 
 		system.AddKeybind(Players2, "rmgucciplr", "Remove Gucci Plr", nil, "Press", function()
 			local cursor = system.GetTarget()
@@ -31049,7 +31127,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Objects = handles.Keybinds:AddLeftGroupbox("Prop keys", "satellite")
+		local Objects = handles.Keybinds:AddLeftGroupbox("Object shortcuts", "satellite")
 
 		system.AddKeybind(Objects, "SpawnPallet", "Spawn Pallet", nil, "Press", function()
 			context.SpawnToy:InvokeServer("PalletLightBrown", currentCamera.CFrame, workspace.RotateOrientPart.Rotation)
@@ -31173,16 +31251,16 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Keybinds:AddRightGroupbox("Touch keys", "between-horizontal-end")
-		local MobileKeybindsList = cursor:AddDropdown("MobileKeybindsList", { Values = bundle.KeybindNames, Default = 1, Multi = false, Text = "Pick a key to bind" })
+		local cursor = handles.Keybinds:AddRightGroupbox("Touch shortcuts", "between-horizontal-end")
+		local MobileKeybindsList = cursor:AddDropdown("MobileKeybindsList", { Values = bundle.KeybindNames, Default = 1, Multi = false, Text = "Select Keybind to Map" })
 
 		cursor:AddButton({
-			Text = "Add cue",
+			Text = "Create Button",
 			Func = function()
 				system.AddMobileButton(MobileKeybindsList.Value)
 			end,
 		}):AddButton({
-			Text = "Remove cue",
+			Text = "Remove Button",
 			Func = function()
 				system.RemoveMobileButton(MobileKeybindsList.Value)
 			end,
@@ -31195,9 +31273,9 @@ Escape Timer: %*]]
 		local catalog = { Enabled = false }
 
 		Gamepasses2:AddToggle("FartherReach", {
-			Text = "Long thread",
+			Text = "Further Reach Line",
 			Default = false,
-			Tooltip = "longer reach",
+			Tooltip = "Increases your reach",
 			Callback = function(arg)
 				local hidden = arg and not locked
 				if catalog.Enabled == hidden then
@@ -31330,9 +31408,9 @@ Escape Timer: %*]]
 		})
 
 		Gamepasses2:AddToggle("GradientLineT", {
-			Text = "Gradient thread",
+			Text = "Gradient Line",
 			Default = false,
-			Tooltip = "paints your thread with the gradient saved in the echo",
+			Tooltip = "Changes the color of your line to the selected gradient in Config",
 			Callback = function(gradientLine)
 				records.GradientLine = gradientLine
 
@@ -31384,9 +31462,9 @@ Escape Timer: %*]]
 		})
 
 		Gamepasses2:AddToggle("FasterEscapeT", {
-			Text = "Quicker escape",
+			Text = "Faster Escape",
 			Default = false,
-			Tooltip = "escape in 3s instead of 12",
+			Tooltip = "Allows you to escape in 3 seconds instead of 12",
 			Callback = function(fasterEscape)
 				records.FasterEscape = fasterEscape
 			end,
@@ -31395,7 +31473,7 @@ Escape Timer: %*]]
 		local Config = Gamepasses:AddTab("Config", "sliders-horizontal")
 
 		Config:AddSlider("FastEscapeSlider", {
-			Text = "Quicker escape",
+			Text = "Faster Escape",
 			Default = 3,
 			Min = 0,
 			Max = 12,
@@ -31482,7 +31560,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Effects:AddLeftGroupbox("Noise", "audio-lines")
+		local cursor = handles.Effects:AddLeftGroupbox("Sound tools", "audio-lines")
 
 		cursor:AddDropdown("SoundsToSpam", {
 			Values = {
@@ -31644,7 +31722,7 @@ Escape Timer: %*]]
 			Multi = true,
 			AllowNull = true,
 			Searchable = true,
-			Text = "Noises to flood",
+			Text = "Sounds to spam",
 			Callback = function(sounds)
 				bundle.Sounds = sounds
 			end,
@@ -31665,7 +31743,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddToggle("SoundSpamT", {
-			Text = "Noise flood",
+			Text = "Sound Spam",
 			Default = false,
 			Callback = function(arg)
 				system.SetRuntimeToggle("SoundSpam", arg)
@@ -31674,21 +31752,21 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auto = handles.AutoClicker:AddLeftGroupbox("Watches", "concierge-bell")
+		local Auto = handles.AutoClicker:AddLeftGroupbox("Automatic utilities", "concierge-bell")
 
 		Auto:AddToggle("autohouse", {
-			Text = "Home fold",
+			Text = "Auto-House Teleport",
 			Default = false,
-			Tooltip = "folds you home when the clock is nearly up",
+			Tooltip = "Teleports you to the house you own at a small amount of time left",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AutoHouse", arg)
 			end,
 		})
 
 		Auto:AddToggle("AutoSlotsT", {
-			Text = "Auto slots",
+			Text = "Auto-Slots",
 			Default = false,
-			Tooltip = "claims the casino for you",
+			Tooltip = "Makes you claim the casino automatically",
 			Callback = function(arg)
 				system.SetRuntimeToggle("AutoSlot", arg)
 			end,
@@ -31696,12 +31774,12 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Aim:AddRightGroupbox("Assist", "picture-in-picture")
+		local cursor = handles.Aim:AddRightGroupbox("Camera assistance", "picture-in-picture")
 
 		cursor:AddToggle("AimbotToggle", {
-			Text = "Switch",
+			Text = "Toggle",
 			Default = false,
-			Tooltip = "eases the cursor onto the target",
+			Tooltip = "Aims for you smoothly",
 			Callback = function(aimbotEnabled)
 				bundle.AimSettings.AimbotEnabled = aimbotEnabled
 				system.UpdateAimConnection()
@@ -31710,7 +31788,7 @@ Escape Timer: %*]]
 
 		if not lib.IsMobile then
 			toggles.AimbotToggle:AddKeyPicker("AimbotKeybind", {
-				Text = "Lock key",
+				Text = "Aim Key",
 				Default = "X",
 				Mode = "Hold",
 				NoUI = false,
@@ -31720,11 +31798,11 @@ Escape Timer: %*]]
 			})
 		end
 
-		cursor:AddDivider("Setup")
+		cursor:AddDivider("Configuration")
 
 		cursor:AddDropdown("TargetPartDD", {
 			Values = { "Torso", "Head", "Left Arm", "Right Arm", "Right Leg", "Left Leg" },
-			Text = "Hit part",
+			Text = "Target Part",
 			Default = "Head",
 			Callback = function(targetPart)
 				bundle.AimSettings.TargetPart = targetPart
@@ -31732,9 +31810,9 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddToggle("AlwaysOnToggleAB", {
-			Text = "Constant",
+			Text = "Always On",
 			Default = lib.IsMobile,
-			Tooltip = "the lock stays open, no key held",
+			Tooltip = "Aimbot is always on instead of being on-bind",
 			Callback = function(arg)
 				bundle.AimSettings.AlwaysOn = lib.IsMobile or arg
 			end,
@@ -31745,9 +31823,9 @@ Escape Timer: %*]]
 		end
 
 		cursor:AddToggle("FovCircle", {
-			Text = "Ring",
+			Text = "FOV Circle",
 			Default = false,
-			Tooltip = "draws the ring the lock works inside",
+			Tooltip = "Enables a circle of where the aim will be working",
 			Callback = function(fovEnabled)
 				bundle.AimSettings.FOVEnabled = fovEnabled
 				system.UpdateAimConnection()
@@ -31786,7 +31864,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("FOVSize", {
-			Text = "Ring radius",
+			Text = "FOV Radius",
 			Default = 150,
 			Min = 10,
 			Max = 1000,
@@ -31799,12 +31877,12 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Triggerbot = handles.Aim:AddLeftGroupbox("Pull", "lasso")
+		local Triggerbot = handles.Aim:AddLeftGroupbox("Trigger controls", "lasso")
 
 		Triggerbot:AddToggle("TriggerToggle", {
-			Text = "Switch",
+			Text = "Toggle",
 			Default = false,
-			Tooltip = "pulls the trigger on its own",
+			Tooltip = "Clicks when you are aiming at a target",
 			Callback = function(triggerbotEnabled)
 				local aimSettings = bundle.AimSettings
 
@@ -31819,7 +31897,7 @@ Escape Timer: %*]]
 
 		if not lib.IsMobile then
 			toggles.TriggerToggle:AddKeyPicker("TriggerKeybind", {
-				Text = "Auto pull",
+				Text = "Triggerbot",
 				Default = nil,
 				Mode = "Toggle",
 				NoUI = false,
@@ -31827,7 +31905,7 @@ Escape Timer: %*]]
 			})
 		end
 
-		Triggerbot:AddDivider("Setup")
+		Triggerbot:AddDivider("Configuration")
 
 		Triggerbot:AddSlider("TriggerDelay", {
 			Text = "Delay",
@@ -31869,7 +31947,7 @@ Escape Timer: %*]]
 		})
 
 		local TriggerTricks = Triggerbot:AddToggle("TriggerTricks", {
-			Text = "View tricks",
+			Text = "Camera Tricks",
 			Default = false,
 			Callback = function(triggerTricks)
 				bundle.AimSettings.TriggerTricks = triggerTricks
@@ -31890,7 +31968,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("TriggerTrickSpeed", {
-			Text = "Trick speed",
+			Text = "Trick Speed",
 			Default = 1,
 			Min = 0.75,
 			Max = 2,
@@ -31904,15 +31982,15 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Aim:AddLeftGroupbox("Quiet", "fishing-hook")
+		local cursor = handles.Aim:AddLeftGroupbox("Silent aim controls", "fishing-hook")
 
 		cursor:AddToggle("SilentAim", {
-			Text = "Quiet lock",
+			Text = "Silent Aim",
 			Default = false,
-			Tooltip = "prefers the game raycast and falls back to the frame",
+			Tooltip = "Uses the game's raycast when supported, with a hitbox fallback",
 			Callback = system.SetSilentAim,
 		}):AddKeyPicker("SAIMKeybind", {
-			Text = "Quiet lock",
+			Text = "Silent Aim",
 			Default = nil,
 			Mode = "Toggle",
 			NoUI = false,
@@ -31920,7 +31998,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddToggle("SilentAimIgnoreWhitelist", {
-			Text = "Skip guests",
+			Text = "Ignore Whitelisted",
 			Default = true,
 			Callback = function(silentAimIgnoreWhitelist)
 				records.SilentAimIgnoreWhitelist = silentAimIgnoreWhitelist
@@ -31929,7 +32007,7 @@ Escape Timer: %*]]
 		})
 
 		local SilentAimTargetsOnly = cursor:AddToggle("SilentAimTargetsOnly", {
-			Text = "Selected only",
+			Text = "Selected Targets Only",
 			Default = false,
 			Callback = function(silentAimTargetsOnly)
 				records.SilentAimTargetsOnly = silentAimTargetsOnly
@@ -31942,7 +32020,7 @@ Escape Timer: %*]]
 		system.CreatePlayerDropdown(thread, "SilentAimTargets", bundle.SelectedSilentAimPlayers, true, false, system.RefreshSilentAim)
 
 		cursor:AddToggle("SilentAimFOV", {
-			Text = "Show ring",
+			Text = "Show FOV Circle",
 			Default = false,
 			Callback = function(silentAimFOV)
 				records.SilentAimFOV = silentAimFOV
@@ -31953,7 +32031,7 @@ Escape Timer: %*]]
 		cursor:AddLabel("SilentAimMethod", { Text = "Method: Hitbox (Compatibility)", DoesWrap = true })
 
 		cursor:AddSlider("SilentAimRadius", {
-			Text = "Lock radius",
+			Text = "Aim Radius",
 			Default = ledger.SAIMRadius,
 			Min = 10,
 			Max = 400,
@@ -31967,7 +32045,7 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddSlider("SilentAimSize", {
-			Text = "Frame size",
+			Text = "Hitbox Size",
 			Default = 10,
 			Min = 1,
 			Max = 30,
@@ -31987,11 +32065,11 @@ Escape Timer: %*]]
 	system.SetSilentAim(records.SilentAim)
 
 	do
-		local Plots = handles.Travel:AddRightGroupbox("Plots", "house-plus")
+		local Plots = handles.Travel:AddRightGroupbox("Plot destinations", "house-plus")
 
 		Plots:AddDropdown("SelectedPlotDropdown", {
 			Values = { "Green House", "Yellow House", "Purple House", "Blue House", "Chinese House" },
-			Text = "Pick plot",
+			Text = "Select Plot",
 			Default = nil,
 			AllowNull = true,
 			Callback = function(arg)
@@ -32006,9 +32084,9 @@ Escape Timer: %*]]
 		})
 
 		Plots:AddToggle("AutoClaimPlot", {
-			Text = "Claim plot",
+			Text = "Auto-Claim Plot",
 			Default = false,
-			Tooltip = "claims the chosen plot on arrival",
+			Tooltip = "Automatically claims the plot you select if possible",
 			Callback = function(autoClaimPlot)
 				records.AutoClaimPlot = autoClaimPlot
 
@@ -32023,16 +32101,16 @@ Escape Timer: %*]]
 		})
 
 		Plots:AddButton({
-			Text = "Break plot",
-			Tooltip = "breaks the plot so the server reads everyone inside as outside",
+			Text = "Break Plot Area",
+			Tooltip = "Breaks the plot's area, making the game think that the players inside the plot are outside",
 			Callback = function()
 				system.BreakPlot(workspace.Plots:FindFirstChild(ledger.SelectedPlot))
 			end,
 		})
 
 		Plots:AddButton({
-			Text = "Repair plot",
-			Tooltip = "repairs the plot the button above broke",
+			Text = "Fix Plot Area",
+			Tooltip = "Fixes the plot area that was broken by using the button above",
 			Callback = function()
 				local cursor = bundle.BrokenPlots[ledger.SelectedPlot]
 
@@ -32043,16 +32121,16 @@ Escape Timer: %*]]
 		})
 
 		Plots:AddButton({
-			Text = "Scatter props in plot",
-			Tooltip = "scatters every prop in the chosen plot",
+			Text = "Fling all toys in plot",
+			Tooltip = "Flings all toys in the selected plot if possible",
 			Callback = function()
 				system.DestroyPlot(ledger.SelectedPlot)
 			end,
 		})
 	end
 
-	handles.Misc:AddLeftGroupbox("Inspect", "gem"):AddButton({
-		Text = "Audit players",
+	handles.Misc:AddLeftGroupbox("Player inspection", "gem"):AddButton({
+		Text = "Find Cheaters",
 		Func = function()
 			local catalog = {}
 
@@ -32152,7 +32230,7 @@ Escape Timer: %*]]
 	})
 
 	do
-		local Whitelist = handles.Lists:AddRightGroupbox("Guests", "door-open")
+		local Whitelist = handles.Lists:AddRightGroupbox("Allowed players", "door-open")
 		local cursor = system.CreatePlayerDropdown(Whitelist, "Whitelist", bundle.Whitelisted)
 
 		cursor:OnChanged(function()
@@ -32215,12 +32293,12 @@ Escape Timer: %*]]
 			end
 		end
 
-		Whitelist:AddDivider("Tuning")
+		Whitelist:AddDivider("Protection tuning")
 
 		Whitelist:AddToggle("AutoWhitelistFriends", {
-			Text = "Auto guest friends",
+			Text = "Auto Whitelist Friends",
 			Default = false,
-			Tooltip = "pull friends into the guest list",
+			Tooltip = "Adds your friends to the whitelist",
 			Callback = function(autoWhitelistFriends)
 				if records.AutoWhitelistFriends == autoWhitelistFriends then
 					return
@@ -32252,9 +32330,9 @@ Escape Timer: %*]]
 		})
 
 		Whitelist:AddToggle("WhitelistToggle", {
-			Text = "Guest list",
+			Text = "Toggle Whitelist",
 			Default = false,
-			Tooltip = "server-wide moves skip the players listed above",
+			Tooltip = "Prevents server-wide features from affecting people in the list above",
 			Callback = function(whitelistedBypass)
 				records.WhitelistedBypass = whitelistedBypass
 
@@ -32269,14 +32347,14 @@ Escape Timer: %*]]
 	toggles.AutoWhitelistFriends:SetValue(true)
 
 	do
-		local Immunity = handles.Lists:AddLeftGroupbox("Kin", "paw-print")
+		local Immunity = handles.Lists:AddLeftGroupbox("Protected players", "paw-print")
 		system.CreatePlayerDropdown(Immunity, "Immunity", bundle.ImmunePlayers)
-		Immunity:AddDivider("Styles")
+		Immunity:AddDivider("Modes")
 
 		Immunity:AddToggle("ImmunityAGToggle", {
-			Text = "Give hold guard",
+			Text = "Give Anti-Grab",
 			Default = false,
-			Tooltip = "the chosen players cannot be held",
+			Tooltip = "Makes sure that selected players will not get grabbed",
 			Callback = function(arg)
 				system.SetRuntimeToggle("ImmunityAntiGrab", arg)
 				system.WakeRuntimeGate("ImmunityPosition")
@@ -32284,18 +32362,18 @@ Escape Timer: %*]]
 		})
 
 		Immunity:AddToggle("ImmunityAKToggle", {
-			Text = "Give kick guard",
+			Text = "Give Anti-Kick",
 			Default = false,
-			Tooltip = "the chosen players cannot be booted",
+			Tooltip = "Makes sure that selected players will not get kicked",
 			Callback = function(arg)
 				system.SetRuntimeToggle("ImmunityAntiKick", arg)
 			end,
 		})
 
 		Immunity:AddToggle("ImmunityAEToggle", {
-			Text = "Give burst guard",
+			Text = "Give Anti-Explosion",
 			Default = false,
-			Tooltip = "puts the chosen players back after a burst",
+			Tooltip = "Restores selected players if an explosion moves them",
 			Callback = function(arg)
 				system.SetRuntimeToggle("ImmunityAntiExplosion", arg)
 				system.WakeRuntimeGate("ImmunityPosition")
@@ -32304,23 +32382,23 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Menu = handles.Settings:AddRightGroupbox("Shell", "brush")
-		Menu:AddLabel("Menu Keybind"):AddKeyPicker("menukey", { Text = "Shell key", Mode = "Toggle", Default = "RightShift", NoUI = false })
+		local Menu = handles.Settings:AddRightGroupbox("Menu & input", "brush")
+		Menu:AddLabel("Menu Keybind"):AddKeyPicker("menukey", { Text = "Menu Keybind", Mode = "Toggle", Default = "RightShift", NoUI = false })
 		lib.ToggleKeybind = options.menukey
 
 		Menu:AddToggle("WatermarkT", {
 			Default = true,
-			Text = "Sigil",
+			Text = "Watermark",
 			Callback = function(arg)
 				Watermark:SetVisible(arg)
 			end,
 		})
 
-		Menu:AddDivider("Key overlay")
+		Menu:AddDivider("Open Keybind Menu")
 
 		Menu:AddToggle("KeybindMenuOpen", {
 			Default = false,
-			Text = "Key overlay",
+			Text = "Open Keybind Menu",
 			Callback = function(visible)
 				lib.KeybindFrame.Visible = visible
 			end,
@@ -32329,7 +32407,7 @@ Escape Timer: %*]]
 		if not lib.IsMobile then
 			Menu:AddToggle("OnlyAssignedKeybinds", {
 				Default = false,
-				Text = "Assigned only",
+				Text = "Only Show Assigned",
 				Callback = function(onlyAssignedKeybinds)
 					records.OnlyAssignedKeybinds = onlyAssignedKeybinds
 					system.UpdateKeybindMenu()
@@ -32337,20 +32415,20 @@ Escape Timer: %*]]
 			})
 		end
 
-		Menu:AddDivider("Cursor")
+		Menu:AddDivider("Mouse")
 
 		Menu:AddToggle("UnlockMouse", {
-			Text = "Free cursor",
+			Text = "Unlock Mouse",
 			Default = false,
 			Callback = function(modal)
 				textButton.Modal = modal
 				UserInputService.MouseIconEnabled = modal
 			end,
-		}):AddKeyPicker("unlockmousekey", { Text = "Free cursor", Mode = "Toggle", NoUI = false, SyncToggleState = true })
+		}):AddKeyPicker("unlockmousekey", { Text = "Unlock Mouse", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
 		Menu:AddToggle("MouseLockT", {
 			Default = false,
-			Text = "Cursor bind",
+			Text = "Mouse-Lock",
 			Callback = function(arg)
 				local shiftLockKey = ledger.ShiftLockKey
 				local playerModule = localPlayer.PlayerScripts:FindFirstChild("PlayerModule")
@@ -32384,7 +32462,7 @@ Escape Timer: %*]]
 				boundKeys.Value = value
 			end,
 		}):AddKeyPicker("MouseLockKey", {
-			Text = "Cursor bind key",
+			Text = "Mouse-Lock Key",
 			Mode = "Toggle",
 			Default = "LeftAlt",
 			NoUI = true,
@@ -32404,21 +32482,21 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Network = handles.Invincibility:AddRightGroupbox("Net layer", "antenna")
+		local Network = handles.Invincibility:AddRightGroupbox("Network behavior", "antenna")
 
 		Network:AddToggle("PositionPrediction", {
-			Text = "Position predict",
+			Text = "Position Prediction",
 			Default = false,
-			Tooltip = "aims where the target will be rather than where they are; wrong if they move erratically",
+			Tooltip = "Predicts the next server position of the target before teleporting to them and trying to grab them. This can cause issues if target's movement sequence isn't linear",
 			Callback = function(positionPrediction)
 				records.PositionPrediction = positionPrediction
 			end,
 		})
 
 		Network:AddToggle("DirectGrab", {
-			Text = "Hold at frame",
+			Text = "Direct Grab CFrame",
 			Default = false,
-			Tooltip = "holds from the part frame instead of your head aim; can lengthen or shorten reach",
+			Tooltip = "Changes the position of the second argument to use direct part position instead of your head's LookAt CFrame. This can either help or just reduce your grab distance",
 			Callback = function(directGrab)
 				records.DirectGrab = directGrab
 			end,
@@ -32426,7 +32504,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Typography = handles.Settings:AddLeftGroupbox("Letterforms", "text-wrap")
+		local Typography = handles.Settings:AddLeftGroupbox("Font", "text-wrap")
 		Typography:AddDropdown("ValkyrieFont", {
 			Text = "Font", Values = {"Gotham", "SourceSans", "Roboto"}, Default = "Gotham",
 			Callback = function(value) lib:SetFont(VALKYRIEFontMember(value)) end,
@@ -32434,7 +32512,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Notifications = handles.Settings:AddLeftGroupbox("Signals", "messages-square")
+		local Notifications = handles.Settings:AddLeftGroupbox("Alerts & sounds", "messages-square")
 
 		local catalog = {
 			Default = 97643101798871,
@@ -32445,16 +32523,16 @@ Escape Timer: %*]]
 		}
 
 		Notifications:AddToggle("NotificationMaster", {
-			Text = "Master",
+			Text = "Master Switch",
 			Default = true,
-			Tooltip = "every signal this shell prints",
+			Tooltip = "Enables or disables every hub notification",
 			Callback = function(enabled)
 				bundle.NotificationSettings.Enabled = enabled
 			end,
 		})
 
 		Notifications:AddDropdown("NotificationReceivers", {
-			Text = "Event signals",
+			Text = "Event Notifications",
 			Values = { "Kicked Player", "Player Left", "Player Rejoined" },
 			Default = { "Kicked Player", "Player Left", "Player Rejoined" },
 			Multi = true,
@@ -32466,7 +32544,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		Notifications:AddDivider("Backdrop")
+		Notifications:AddDivider("Ambient background")
 
 		Notifications:AddDropdown("NotifDropdown", {
 			Text = "Presets",
@@ -32482,7 +32560,7 @@ Escape Timer: %*]]
 		})
 
 		Notifications:AddInput("CustomNotificationSound", {
-			Text = "Sound id/link",
+			Text = "Sound ID/MP3 Link",
 			Placeholder = "Roblox sound ID or direct .mp3 link",
 			Default = "97643101798871",
 			ClearTextOnFocus = false,
@@ -32490,7 +32568,7 @@ Escape Timer: %*]]
 				ledger.CustomNotificationSound = tostring(arg or "")
 
 				system.ResolveAssetInput(ledger.CustomNotificationSound, "NotificationSound", "sound", function(params, request)
-					total = params or 97643101798871
+					steps = params or 97643101798871
 
 					if request then
 						dispatch("Successfully loaded notification MP3!")
@@ -32502,7 +32580,7 @@ Escape Timer: %*]]
 		Notifications:AddDropdown("NotificationSide", {
 			Values = { "Left", "Right" },
 			Default = "Right",
-			Text = "Signal side",
+			Text = "Notification Side",
 			Callback = function(arg)
 				lib:SetNotifySide(arg)
 			end,
@@ -32510,23 +32588,23 @@ Escape Timer: %*]]
 
 		Notifications:AddSlider("NotifVolumeSlider", {
 			Text = "Volume",
-			Default = steps,
+			Default = ticks,
 			Min = 0,
 			Max = 10,
 			Rounding = 1,
 			Callback = function(arg)
-				steps = arg
+				ticks = arg
 			end,
 		})
 
 		Notifications:AddButton({
-			Text = "Test signal",
+			Text = "Test Notification",
 			Func = function()
 				dispatch("This is how your notifications currently look.", "Notification Test", nil, nil, true)
 			end,
 		})
 
-		Notifications:AddDivider("Event signals")
+		Notifications:AddDivider("Event Notifications")
 
 		Notifications:AddLabel({
 			Text = [[Variables are replaced automatically:
@@ -32537,7 +32615,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		})
 
 		Notifications:AddInput("KickedPlayerNotification", {
-			Text = "Boot note",
+			Text = "Kicked Player Message",
 			Default = bundle.NotificationSettings.Templates["Kicked Player"],
 			ClearTextOnFocus = false,
 			AllowEmpty = false,
@@ -32548,7 +32626,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		})
 
 		Notifications:AddInput("LeftPlayerNotification", {
-			Text = "Departure note",
+			Text = "Player Left Message",
 			Default = bundle.NotificationSettings.Templates["Player Left"],
 			ClearTextOnFocus = false,
 			AllowEmpty = false,
@@ -32559,7 +32637,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		})
 
 		Notifications:AddInput("RejoinedPlayerNotification", {
-			Text = "Return note",
+			Text = "Player Rejoined Message",
 			Default = bundle.NotificationSettings.Templates["Player Rejoined"],
 			ClearTextOnFocus = false,
 			AllowEmpty = false,
@@ -32594,12 +32672,12 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 
 		local function measure(arg)
 			local viewportSize = currentCamera.ViewportSize
-			local ticks = arg.AbsolutePosition + arg.AbsoluteSize / 2
+			local frames = arg.AbsolutePosition + arg.AbsoluteSize / 2
 			local catalog = {}
-			local frames = ticks.X / math.max(viewportSize.X, 1)
-			local spread = ticks.Y / math.max(viewportSize.Y, 1)
-			catalog[1] = frames
-			catalog[2] = spread
+			local spread = frames.X / math.max(viewportSize.X, 1)
+			local span = frames.Y / math.max(viewportSize.Y, 1)
+			catalog[1] = spread
+			catalog[2] = span
 			return catalog
 		end
 
@@ -32622,8 +32700,8 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 				y = params[2] * viewportSize.Y - absoluteSize.Y / 2
 			end
 
-			local ticks = math.clamp(x, 6, math.max(6, viewportSize.X - absoluteSize.X - 6))
-			local frames = math.clamp(y, 6, math.max(6, viewportSize.Y - absoluteSize.Y - 6))
+			local frames = math.clamp(x, 6, math.max(6, viewportSize.X - absoluteSize.X - 6))
+			local spread = math.clamp(y, 6, math.max(6, viewportSize.Y - absoluteSize.Y - 6))
 			local absolutePosition
 
 			if arg.Parent:IsA("GuiObject") then
@@ -32632,7 +32710,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 				absolutePosition = Vector2.zero
 			end
 
-			arg.Position = UDim2.fromOffset(math.round(ticks - absolutePosition.X + arg.AnchorPoint.X * absoluteSize.X), math.round(frames - absolutePosition.Y + arg.AnchorPoint.Y * absoluteSize.Y))
+			arg.Position = UDim2.fromOffset(math.round(frames - absolutePosition.X + arg.AnchorPoint.X * absoluteSize.X), math.round(spread - absolutePosition.Y + arg.AnchorPoint.Y * absoluteSize.Y))
 		end
 
 		local function schedule(arg, params)
@@ -32650,12 +32728,12 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 
 			local uiScale = arg:FindFirstChildOfClass("UIScale")
 			uiScale = uiScale and uiScale.Scale or 1
-			local ticks = (absoluteSize.Y * params.Y.Scale + params.Y.Offset) * uiScale
-			local frames = math.min(1, (viewportSize.X - 12) / math.max((absoluteSize.X * params.X.Scale + params.X.Offset) * uiScale, 1), (viewportSize.Y - 12) / math.max(ticks, 1))
-			local spread = params.Y.Scale * frames
+			local frames = (absoluteSize.Y * params.Y.Scale + params.Y.Offset) * uiScale
+			local spread = math.min(1, (viewportSize.X - 12) / math.max((absoluteSize.X * params.X.Scale + params.X.Offset) * uiScale, 1), (viewportSize.Y - 12) / math.max(frames, 1))
+			local span = params.Y.Scale * spread
 			local round = math.round
-			local span = params.Y.Offset * frames
-			arg.Size = UDim2.new(params.X.Scale * frames, math.round(params.X.Offset * frames), spread, round(span))
+			local rounds = params.Y.Offset * spread
+			arg.Size = UDim2.new(params.X.Scale * spread, math.round(params.X.Offset * spread), span, round(rounds))
 		end
 
 		local function prepare()
@@ -32694,16 +32772,16 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			schedule(mainFrame, cursor)
 			broadcast(mainFrame, arg.ScreenPosition, thread)
 			broadcast(Watermark and Watermark.Label, arg.WatermarkScreenPosition, payload)
-			local ticks
+			local frames
 
 			if typeof(arg.SidebarScale) == "number" then
-				ticks = mainFrame.Size.X.Offset * arg.SidebarScale
+				frames = mainFrame.Size.X.Offset * arg.SidebarScale
 			else
-				ticks = arg.SidebarWidth
+				frames = arg.SidebarWidth
 			end
 
-			if typeof(ticks) == "number" then
-				marker:SetSidebarWidth(ticks)
+			if typeof(frames) == "number" then
+				marker:SetSidebarWidth(frames)
 			end
 
 			local catalog = {}

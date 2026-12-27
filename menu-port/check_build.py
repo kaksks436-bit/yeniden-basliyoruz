@@ -40,21 +40,25 @@ def extract(path, outdir):
 # ---------------------------------------------------------------- visible text
 # The deliverable must not carry the wording of the script it came from.  Checked only on
 # the modules that actually build the menu, so dead code cannot trip it.
+# ---------------------------------------------------------------- visible text
+# What may never appear in the modules that build the menu: the brand of the script this
+# one came from, the copycat panels that were deleted on purpose, and the tabs whose
+# contents were merged into another page.  Captions themselves are NOT listed here -- the
+# wording a control carries has to describe the control, and menu-port/labels.py is what
+# guarantees that.
 BANNED = [
-    "AddTab(\"Overview\"", "AddTab(\"Character\"", "AddTab(\"Target actions\"",
-    "AddTab(\"Defense\"", "AddTab(\"Bindings\"", "AddTab(\"Preferences\"",
-    "AddTab(\"Appearance\"",
+    "bvc", "BVC", "dabest", "Resonance", "EmberUI", "FTAP", "lucide-icons",
+    # the greeting box, the telemetry panel and the loop that fed them
     'AddLeftGroupbox("Session activity"', 'AddRightGroupbox("About',
-    'AddLeftGroupbox("Protection switches"', 'AddLeftGroupbox("Movement values"',
-    'AddLeftGroupbox("Silent aim controls"', 'AddLeftGroupbox("Color studio"',
-    'AddLeftGroupbox("UI audio"', 'Name = "Configuration"',
-    'Text = "Noclip"', 'Text = "Silent Aim"', 'Text = "Triggerbot"', 'Text = "Server-hop"',
-    'Text = "Unload Script"', 'Text = "Auto Rejoin"', 'Text = "Player ESP"',
-    'Text = "Anti Grab"', 'Text = "Anti Kick"', 'Text = "Fling Method"',
-    'Tooltip = "Makes you', 'Tooltip = "Your exploit', 'Tooltip = "Anti Blob-kill',
-    'Current time: <b>', 'Toggles currently on: <b>', 'Kicked players: <b>',
-    'Elapsed time: <b>', 'PlaceholderText = "Search controls"',
-    'AddDivider("Highlight")', 'AddDivider("Server-Hop Timer")',
+    'Current time: <b>', 'Toggles currently on: <b>', 'Kicked players: <b>', 'Elapsed time: <b>',
+    # tabs that no longer exist because their contents moved
+    'AddTab("Overview"', 'AddTab("Utilities"', 'AddTab("Preferences"', 'AddTab("Appearance"',
+    'AddTab("Access lists"', 'AddTab("Misc"', 'AddTab("Travel"',
+    'AddTab("Target actions"', 'AddTab("Grab & auras"', 'AddTab("Aim controls"',
+    'AddTab("Object tools"', 'AddTab("Visual overlays"', 'AddTab("World & camera"',
+    # the wording the synonym pass invented, which described nothing
+    'Text = "Drop bulkhead"', 'Text = "Phase bulkhead"', 'bulkhead:', '"Apl"',
+    'AddLeftGroupbox("Bulkheads"',
 ]
 LIVE = ("Valkyrie", "Main", "Neon", "SaveManager", "Presentation", "Bootstrap")
 
@@ -77,12 +81,12 @@ def surface(path, names):
     body = "\n".join(visible)
     hits = [needle for needle in BANNED if needle in body]
     if hits:
-        raise SystemExit("surface check: %d original strings survived in the live modules: %s" % (
+        raise SystemExit("surface check: %d banned strings survived in the live modules: %s" % (
             len(hits), ", ".join(hits[:6])))
     tabs = len(re.findall(r'AddTab\("', body))
     boxes = len(re.findall(r'Add(?:Left|Right)Groupbox\("[^"]*", "[a-z0-9-]+"\)', body))
     labels = len(re.findall(r'Text = "[^"]+"', body))
-    print("surface check: no original wording left in %d live modules "
+    print("surface check: no brand or invented wording left in %d live modules "
           "(%d AddTab calls, %d titled sections, %d captions)" % (
               len(names), tabs, boxes, labels))
 

@@ -189,10 +189,10 @@ if methods then
 	-- several sections build a "Run ..." button, so take the Mark tab's pair
 	local applyButton, serverButton = nil, nil
 	for _, option in pairs(lib.Options) do
-		if option.Type == "Button" and option.Tab and tostring(option.Tab.Name) == "Mark"
-			and tostring(option.Name):sub(1, 3) == "Run" then
-			if option.Name == "Run Selected" then applyButton = option end
-			if option.Name == "Run Server" then serverButton = option end
+		if option.Type == "Button" and option.Tab and tostring(option.Tab.Name) == "Targets"
+			and (tostring(option.Name):find("Apply Method", 1, true) or tostring(option.Name):sub(1, 3) == "Run") then
+			if option.Name:find("Selected", 1, true) then applyButton = option end
+			if option.Name:find("Server", 1, true) then serverButton = option end
 		end
 	end
 	expect("Target actions apply buttons found", applyButton ~= nil and serverButton ~= nil)
@@ -250,8 +250,10 @@ end
 -- The menu must not read like the script it came from.  Tab titles, section titles and
 -- control captions are all rewritten, and the copycat panels are deleted outright.
 local tabs, sections, captions = {}, 0, 0
-local wantedTabs = { "Mark", "Grip", "Ward", "Core", "Fold", "Focus", "Props", "Bloom",
-	"Scene", "Puppet", "Loop", "Keys", "Vault", "Mood" }
+-- titles describe the page: menu-port/labels.py put the wording that matches the contents
+-- back, and refuses to ship if an invented alias is still wired to a caption
+local wantedTabs = { "Targets", "Grab", "Defense", "Character", "Movement", "Aim", "Objects",
+	"Effects", "World", "Blobman", "Automation", "Bindings", "System", "Mood" }
 for name in pairs(lib.Tabs or {}) do tabs[tostring(name)] = true end
 local tabCount = 0
 for _ in pairs(tabs) do tabCount += 1 end
@@ -259,21 +261,21 @@ expect("the shell has " .. #wantedTabs .. " tabs after the regrouping", tabCount
 for _, title in ipairs(wantedTabs) do
 	expect("tab " .. title .. " exists", tabs[title] == true)
 end
-for _, title in ipairs({ "Overview", "Character", "Travel", "Target actions", "Grab & auras",
-	"Defense", "Aim controls", "Object tools", "Automation", "Visual overlays", "World & camera",
-	"Bindings", "Access lists", "Utilities", "Preferences" }) do
+-- the pages whose contents were merged into another one must not come back
+for _, title in ipairs({ "Overview", "Travel", "Target actions", "Grab & auras", "Aim controls",
+	"Object tools", "Visual overlays", "World & camera", "Access lists", "Utilities", "Preferences" }) do
 	expect("original tab " .. title .. " is gone", tabs[title] == nil)
 end
 
-local bannedSections = { "Session activity", "About VALKYRIE", "Session controls",
-	"Protection switches", "Movement values", "Locations & travel", "Silent aim controls",
-	"Recovery & safeguards", "Player destinations", "Animation controls", "Network behavior" }
-local wantedSections = { "Exit", "Pace", "Frame", "Folds", "Anchors", "Poses", "Clips", "Threads",
-	"Hold", "Halo", "Wards", "Mend", "Riposte", "Tuning", "Net layer", "Roster", "Execute",
-	"Cadence", "Bulkheads", "Casts", "Bursts", "Pinning", "Sets", "Unproven", "View", "Render",
-	"Silhouette", "Sky", "Figures", "Noise", "Watches", "Assist", "Pull", "Quiet", "Plots",
-	"Inspect", "Guests", "Kin", "Shell", "Letterforms", "Signals", "Tint", "Backdrop", "Feel",
-	"Clicks", "Echos", "Setup" }
+-- only the panels that were deleted outright stay forbidden here
+local bannedSections = { "Session activity", "About VALKYRIE" }
+local wantedSections = { "Session controls", "Movement values", "Character behavior",
+	"Locations & travel", "Player destinations", "Character poses", "Animation controls",
+	"Line tools", "Grab controls", "Player auras", "Object auras", "Protection switches",
+	"Recovery & safeguards", "Response actions", "Protection tuning", "Choose players",
+	"Run target actions", "Barriers", "Object effects", "Anchoring", "Object collections",
+	"Camera controls", "Scene rendering", "Character visuals", "Sky & atmosphere",
+	"Automation setup", "Saved figures", "Color studio" }
 local found, survived = {}, {}
 for _, tab in pairs(lib.Tabs or {}) do
 	for _, box in pairs(tab.Groupboxes or {}) do
@@ -293,14 +295,15 @@ for _, title in ipairs(wantedSections) do if found[title] then hits += 1 end end
 expect("renamed sections are in place", hits >= #wantedSections - 3, hits .. "/" .. #wantedSections)
 expect("the regrouped menu kept its sections", sections >= 40, sections)
 
-local staleWords = { "Noclip", "Silent Aim", "Triggerbot", "Server-hop", "Unload Script",
-	"Auto Rejoin", "ESP", "Fling Method", "Kick Method", "Anti Grab", "Anti Kick", "Water Walk",
-	"Player Left Message", "Kicked players", "Current time", "Toggles currently enabled",
-	"Elapsed time", "Server Hopper", "Deadlock", "Bypass" }
+-- the captions have to describe the switch: the aliases the synonym pass invented must be
+-- gone, and the words the feature is actually called must be present
+local inventedWords = { "bulkhead", "Bulkhead", "Apl", "Puppet roster", "Puppet run", "Echo name",
+	"Quiet lock", "Auto pull", "Mark sight", "Wide hat", "Odds and ends", "Shape drift",
+	"Frame headroom", "Boot guards", "Gucci removal", "Halo flow", "Endless spring", "Strong hold" }
 local stale, sample = 0, {}
 for key, option in pairs(lib.Options or {}) do
 	local caption = tostring(option.Text or option.Name or key)
-	for _, word in ipairs(staleWords) do
+	for _, word in ipairs(inventedWords) do
 		if caption:find(word, 1, true) then
 			stale += 1
 			if #sample < 6 then table.insert(sample, caption) end
@@ -308,10 +311,27 @@ for key, option in pairs(lib.Options or {}) do
 	end
 	captions += 1
 end
-expect("captions carry no original wording", stale == 0, table.concat(sample, " | "))
+expect("no invented caption survived", stale == 0, table.concat(sample, " | "))
+
+local descriptive = { "Noclip", "Silent Aim", "Triggerbot", "Player ESP", "Water Walk",
+	"Auto Rejoin", "Fling Method", "Anti Kick", "China Hat", "Server-hop", "Hitbox Size",
+	"Third Person", "Walk Speed", "Jump Power" }
+local back, missing = 0, {}
+local registry = {}
+for key, option in pairs(lib.Options or {}) do
+	registry[tostring(option.Text or option.Name or key)] = true
+end
+for _, word in ipairs(descriptive) do
+	local seen = false
+	for caption in pairs(registry) do
+		if caption:find(word, 1, true) then seen = true break end
+	end
+	if seen then back += 1 else table.insert(missing, word) end
+end
+expect("captions describe their switches", back >= 9, back .. "/" .. #descriptive .. " missing: " .. table.concat(missing, ", "))
 expect("the option registry is populated", captions >= 200, captions)
 print("[boot] surface: " .. tabCount .. " tabs, " .. sections .. " sections, "
-	.. captions .. " options, " .. hits .. "/" .. #wantedSections .. " renamed sections")
+	.. captions .. " options, " .. hits .. "/" .. #wantedSections .. " described sections")
 
 local warnings = MockWarnings or {}
 print("[boot] warnings captured: " .. #warnings)

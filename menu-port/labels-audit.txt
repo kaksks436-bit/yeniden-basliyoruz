@@ -1,0 +1,415 @@
+# every caption the shipped menu draws, in source order
+# kept synonyms: Snap
+
+Search controls
+find
+[ press a key ]
+find a key
+Toggle
+Input
+Slider
+KeyPicker
+...
+#??????
+?, ?, ?
+Copy color
+Paste color
+Copied color
+Nothing to paste
+Pasted color
+#
+Are you sure?
+---
+Search...
+Search controls
+×
+›
+Key
+Execute
+Error
+Error Message
+Contrast check: n/a
+Font Face
+Background Image
+Theme list
+Custom theme name
+Custom themes
+Theme JSON
+Config name
+Config list
+Load config
+Overwrite config
+Delete config
+Set as autoload
+Reset autoload
+Config JSON
+No matching controls\nTry another feature name or clear the search.
+Ready
+Kicked: 
+Add To List
+Loop Apply Method 
+Apply Method 
+Unload Script
+Rejoin
+Server-hop
+Auto Rejoin
+Join with Anti-Lag
+Join with script
+Preferred Region
+Selection
+Minimum Players
+Maximum Players
+Server-hop after
+Auto Server-Hop
+Movement values
+Jump Power
+Flight Speed
+Spin Speed
+Flight
+Flight
+Movement values
+Movement values
+Jump Power
+Jump Power
+Character Spin
+Character Spin
+Noclip
+Noclip
+Inf Jump
+Inf Jump
+Snap
+Snap
+Position Desync
+Position Desync
+Location
+Make Spawn Location
+Loop TP to Location
+Spectate Player
+Spectate Player
+Loop TP to Player
+Figure
+Enabled
+Show Locally
+Animation to Play
+Animation Speed
+Toggle Animation
+Extend speed
+Toggle Extend Line
+Strength
+Super Strength
+Line-Lag Server
+Line-Lag Server
+Lag Strength
+Crazy Line
+Speed (seconds)
+Packet-Lag Server
+Packet-Lag Server
+Send One Packet
+Packet Once
+Packet Size
+Sending Delay
+Custom Prefix
+Break Server (Lobotomy)
+Length
+Grabs
+Toggle Grabs
+Unstick Grab
+Auras
+Aura Distance
+Toggle Auras
+Show Aura Radius
+Exclude Targets
+Limbs to delete
+Auras
+Aura Distance
+Toggle Toy Auras
+Show Toy Aura Radius
+Anti Grab
+[GUCCI] Anti Grab
+[GUCCI] Anti Grab
+Anti Blobman
+Anti Network Ownership
+Anti Network Ownership
+Anti Explosion
+Anti Burn
+Anti Void
+Anti Kick
+[Break PCLD] Anti Kick
+Anti Sticky
+Anti Snowball
+Anti Banana
+Anti Paint
+Anti Poison
+Anti Lag
+Anti Lag
+Auto Anti Lag
+Anti Invis
+Auto Reset
+Loop TP
+Disable Void
+Water Walk
+Noclip Barrier
+Anti-Fling [Objects Noclip]
+Last person who grabbed you: nobody
+Consequences
+Counter Attack
+Limbs to delete
+Auto Anti-Lag Sensitivity
+Auto Leave
+Anti-Grab Type
+GUCCI Type
+Type
+Grab & Drop Delay
+Item Transparency
+Highlight
+Fill Transparency
+Outline Transparency
+Shuriken Transparency
+Methods
+Limbs to delete
+Apply Target Methods
+Delay Mode
+Loop Ragdoll
+Remove Anti-Kick
+Experimental Kick Improvements [BETA]
+Kick Height
+TP To Void Platform
+Kick Server Method
+Break Player? [Inf Ragdoll]
+Fix Gucci Remover
+Auto Sit Blobman
+Auto Sit Blobman
+Freeze Blobman
+Blobman Method
+Kick Method
+Remove Anti-Kick [Sticky]
+Net Owner Spam
+X Offset
+Y Offset
+Z Offset
+Disable House Barrier
+Current barrier status: 🟢
+Effects
+Limbs to delete
+Fling Method
+Shape
+Grab Type
+Limit Toys
+Limit Toys
+Only Your Inventory
+Grab All Toys
+Release Toys
+Position Type
+Set Custom Position
+Explosion Type
+How much to fire at once?
+Auto Explode Target
+Release All
+Release All
+Group
+Create Group
+Noclip Toys
+Highlight Group
+Add Object
+Add Object to Group
+Remove Object
+Remove Object from Group
+Anchor / Release Group
+Delete Group
+Affects you
+Highlight Broken Parts
+Decollide Part
+Create Button
+Remove Button
+Break Spawn
+Break Method
+Which to Break
+Break
+Destroy Train
+Make Tsunami
+Forms
+Coconut Forms
+Transparency
+Penis Shaft Length
+Penis Shaft Spacing
+Wings Spacing
+Cape Layout
+67 Spacing
+67 Direction
+0/13 coconuts used
+Break all Holdables
+Destroy All Toys
+Player ESP
+Server ESP [PCLD]
+Sticky ESP
+Blackhole ESP
+Select which to configure
+Enabled
+Fill Transparency
+Outline Transparency
+Enabled
+Font Face
+Bold?
+Show Icon
+Outline Transparency
+Size
+Vertical Offset
+Smooth Movement
+Fill Transparency
+Outline Transparency
+Outline Thickness
+Enabled
+Font Face
+Bold?
+Name Outline Transparency
+Show When Away
+Name Size
+Name Offset
+Fill Transparency
+Outline Transparency
+Outline Thickness
+Fill Transparency
+Outline Transparency
+Font Face
+Bold?
+Disable Ragdoll Blur
+Third Person
+Third Person
+Camera Noclip
+FOV
+Realistic First Person
+Limb Transparency
+Realistic Water
+Water Color
+Non-Swimmable Water
+Wave Size
+Wave Speed
+Transparency
+Reflectance
+Shaders
+Brightness
+Exposure
+Bloom Intensity
+Saturation
+Particles
+Texture
+Custom Image ID/Link
+Density (Count)
+Size
+Max Speed
+Box Size
+Boost FPS
+Disable
+Highlight Your Character
+Affect
+China Hat
+Line Texture
+Toggle Custom Line
+Grabbed Object Information
+Custom Crosshair
+Image Link/ID
+Crosshair Size
+Sound ID/MP3 Link
+Toggle Custom Sound
+Image Link/ID
+Toggle Custom Image
+Toggle Blackhole Staying
+Custom Skybox
+Skybox Link/Image ID
+Time Of Day
+Sun Size
+Clouds Density
+Clouds Cover
+Enable Clouds
+Toggle
+Independent Target Poses
+Edit Target Pose
+Custom Pose Center
+X Offset
+Y Offset
+Z Offset
+Targets Transparency
+Select limb
+Select limb
+X Rotation
+Y Rotation
+Z Rotation
+X Offset
+Y Offset
+Z Offset
+Choose Preset
+Load Preset
+Preset Name
+Custom Preset
+Save Current Preset
+Load Custom Preset
+Delete Custom Preset
+Smooth Click TP
+Select Keybind to Map
+Create Button
+Remove Button
+Further Reach Line
+Gradient Line
+Faster Escape
+Faster Escape
+Sounds to spam
+Delay
+Sound Spam
+Auto-House Teleport
+Auto-Slots
+Toggle
+Aim Key
+Target Part
+Always On
+FOV Circle
+Distance
+Smoothness
+FOV Radius
+Toggle
+Triggerbot
+Delay
+Distance
+Cooldown
+Camera Tricks
+Trick
+Trick Speed
+Silent Aim
+Silent Aim
+Ignore Whitelisted
+Selected Targets Only
+Show FOV Circle
+Method: Hitbox (Compatibility)
+Aim Radius
+Hitbox Size
+Select Plot
+Auto-Claim Plot
+Break Plot Area
+Fix Plot Area
+Fling all toys in plot
+Find Cheaters
+Auto Whitelist Friends
+Toggle Whitelist
+Give Anti-Grab
+Give Anti-Kick
+Give Anti-Explosion
+Menu Keybind
+Watermark
+Open Keybind Menu
+Only Show Assigned
+Unlock Mouse
+Unlock Mouse
+Mouse-Lock
+Mouse-Lock Key
+Position Prediction
+Direct Grab CFrame
+Font
+Master Switch
+Event Notifications
+Presets
+Sound ID/MP3 Link
+Notification Side
+Volume
+Test Notification
+Kicked Player Message
+Player Left Message
+Player Rejoined Message
