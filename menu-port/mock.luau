@@ -645,6 +645,10 @@ local propertyDefaults = {
 	CanvasPosition = function() return Vector2.new(0, 0) end,
 	CanvasSize = function() return UDim2.new(0, 0, 0, 0) end,
 	ZIndex = function() return 1 end,
+	-- every GuiObject really starts at AutomaticSize.None; without this the harness
+	-- cannot tell an explicit size from an auto-sized one (toast blow-up bug)
+	AutomaticSize = function() return Enum.AutomaticSize.None end,
+	TextTruncate = function() return Enum.TextTruncate.None end,
 	Style = function() return Enum.SurfaceType.Smooth end,
 }
 local eventNames = {
@@ -841,6 +845,10 @@ end
 instanceMeta = {}
 
 function instanceMeta.__index(instance, key)
+	-- Instance.ClassName is always present (and read-only) in Roblox; without it the
+	-- auto-stub answers those reads with a table and the script's four ClassName uses
+	-- silently take the wrong branch
+	if key == "ClassName" then return rawget(instance, "__class") end
 	if methods[key] ~= nil then return methods[key] end
 	local props = rawget(instance, "__props")
 	if props and props[key] ~= nil then return props[key] end
