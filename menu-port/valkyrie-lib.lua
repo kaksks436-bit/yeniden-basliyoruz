@@ -9,6 +9,7 @@ local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
+local Players = game:GetService("Players")
 
 local UI = rawget(_G, "ValkyrieUI")
 if UI == nil then
@@ -794,8 +795,9 @@ function addons:RunChanged()
 			local value = source.Value
 			if expected == nil then
 				if not value then met = false end
-			elseif typeof(value) == "table" then
-				if not table.find(value, expected) then met = false end
+		elseif typeof(value) == "table" then
+			-- multi values are keyed by item, so a plain table.find would miss them
+			if value[expected] == nil and not table.find(value, expected) then met = false end
 			elseif value ~= expected then
 				met = false
 			end
@@ -1044,12 +1046,68 @@ local function makeSlider(subject, idx, options)
 	return element
 end
 
+-- SpecialType dropdowns: the original Library fills these from the game and keeps
+-- them in sync when players join/leave or teams change.  Main creates its target
+-- pickers with SpecialType = "Player" and no Values, so without this the target
+-- lists would be empty and nothing could be selected.
+local specialDropdowns = {}
+
+local function collectPlayers(excludeLocalPlayer)
+	local list = {}
+	local me = Players.LocalPlayer
+	for _, player in ipairs(Players:GetPlayers()) do
+		if not (excludeLocalPlayer and player == me) then
+			table.insert(list, player)
+		end
+	end
+	table.sort(list, function(a, b) return tostring(a.Name):lower() < tostring(b.Name):lower() end)
+	return list
+end
+
+local function collectTeams()
+	local list = {}
+	local ok, teams = pcall(function() return game:GetService("Teams"):GetChildren() end)
+	if ok and typeof(teams) == "table" then
+		for _, team in ipairs(teams) do table.insert(list, team) end
+	end
+	return list
+end
+
+local function refreshSpecialDropdowns()
+	for dropdown in pairs(specialDropdowns) do
+		local goal = dropdown.SpecialType == "Team" and collectTeams() or collectPlayers(dropdown.ExcludeLocalPlayer)
+		pcall(function() dropdown:SetValues(goal) end)
+	end
+end
+
+local specialWatched = false
+
+local function watchSpecialDropdowns()
+	if specialWatched then return end
+	specialWatched = true
+	Library:GiveSignal(Players.PlayerAdded:Connect(refreshSpecialDropdowns))
+	Library:GiveSignal(Players.PlayerRemoving:Connect(refreshSpecialDropdowns))
+	local ok, teams = pcall(function() return game:GetService("Teams") end)
+	if ok and teams then
+		Library:GiveSignal(teams.ChildAdded:Connect(refreshSpecialDropdowns))
+		Library:GiveSignal(teams.ChildRemoved:Connect(refreshSpecialDropdowns))
+	end
+end
+
 local function makeDropdown(subject, idx, options, forceMulti)
 	idx, options = normalise(idx, options)
 	local self = newElement("Dropdown", subject, idx, options, Library.Options)
 	self.Multi = forceMulti == true or options.Multi == true or options.Multiple == true
 	self.Multiple = self.Multi
-	self.Values = options.Values or {}
+	self.SpecialType = options.SpecialType
+	self.ExcludeLocalPlayer = options.ExcludeLocalPlayer == true
+	if options.SpecialType == "Player" or options.SpecialType == "Team" then
+		watchSpecialDropdowns()
+		specialDropdowns[self] = true
+		self.Values = (options.SpecialType == "Team") and collectTeams() or collectPlayers(self.ExcludeLocalPlayer)
+	else
+		self.Values = options.Values or {}
+	end
 	self.Placeholder = tostring(options.Placeholder or options.NullText or "Select")
 	self.Searchable = options.Searchable == true
 	self.DisabledValues = options.DisabledValues or {}
@@ -1063,10 +1121,14 @@ local function makeDropdown(subject, idx, options, forceMulti)
 			Values = self.Values,
 			Value = self.Multi and self.Value or nil,
 			Multi = self.Multi,
-			Searchable = self.Searchable,
-			MaxVisibleItems = options.MaxVisibleItems,
-			DisabledValues = self.DisabledValues,
-			NullText = self.Placeholder,
+				Searchable = self.Searchable,
+				MaxVisibleItems = options.MaxVisibleItems,
+				DisabledValues = self.DisabledValues,
+				NullText = self.Placeholder,
+				-- Main formats player rows through these names; the interface calls
+				-- them FormatOption / FormatDisplay
+				FormatOption = options.FormatListValue or options.FormatOption,
+				FormatDisplay = options.FormatDisplayValue or options.FormatDisplay,
 			Parent = self.Indent,
 			Callback = function(value)
 				if self.Disabled then return end

@@ -87,7 +87,11 @@ local function mockRun(budget)
 			for _, entry in ipairs(ready) do
 				local ok, yielded = coroutine.resume(entry.co, unpack(entry.args))
 				if not ok then
-					table.insert(warnings, "[mock] thread: " .. tostring(yielded))
+					local trace = yielded
+					if debug and debug.traceback then
+						trace = tostring(yielded) .. " << " .. tostring(debug.traceback(entry.co, 0)):gsub("\n", " | ")
+					end
+					table.insert(warnings, "[mock] thread: " .. trace)
 				elseif coroutine.status(entry.co) == "suspended" then
 					-- it slept: put it back with the requested wake time
 					table.insert(queue, {
@@ -517,6 +521,13 @@ function workspace_setfallback() end
 local childrenOf = {}
 local created = {}
 local propertyDefaults = {
+	CanCollide = function() return true end,
+	CanQuery = function() return true end,
+	CanTouch = function() return true end,
+	Anchored = function() return false end,
+	Massless = function() return false end,
+	Archivable = function() return true end,
+	Transparency = function() return 1 end,
 	AbsolutePosition = function() return Vector2.new(0, 0) end,
 	AbsoluteSize = function() return Vector2.new(220, 220) end,
 	AbsoluteContentSize = function() return Vector2.new(220, 260) end,
@@ -610,6 +621,13 @@ methods.IsA = function(self, class)
 		for _, candidate in ipairs({ "Frame", "TextLabel", "TextButton", "TextBox", "ScrollingFrame", "ImageLabel", "ImageButton", "ViewportFrame" }) do
 			if self.__class == candidate then return true end
 		end
+	end
+	if class == "BasePart" then
+		for _, candidate in ipairs({ "Part", "SpawnLocation", "MeshPart", "UnionOperation", "TrussPart",
+			"WedgePart", "Node", "FlagStand", "SkateboardPlatform", "Airship", "Seat", "VehicleSeat" }) do
+			if self.__class == candidate then return true end
+		end
+		return false
 	end
 	if class == "GuiBase2d" then
 		for _, candidate in ipairs({ "UIListLayout", "UICorner", "UIStroke", "UIGradient", "UIPadding", "UIScale", "UIGridLayout" }) do
@@ -904,7 +922,8 @@ local folders = {}
 local signalNames = {
 	InputBegan = true, InputChanged = true, InputEnded = true, RenderStepped = true, Stepped = true,
 	Heartbeat = true, PlayerAdded = true, PlayerRemoving = true, CharacterAdded = true,
-	AncestryChanged = true, ChildAdded = true, DescendantAdded = true, DescendantRemoving = true,
+	AncestryChanged = true, ChildAdded = true, ChildRemoved = true, DescendantAdded = true,
+	DescendantRemoving = true, Spawned = true,
 	Changed = true, Destroying = true, Destroyed = true, MouseEnter = true, MouseLeave = true,
 	MouseMove = true, Activated = true, Focused = true, FocusLost = true, IsPlayingChanged = true,
 	MouseButton1Click = true, MouseButton2Click = true, MouseButton1Up = true, MouseButton1Down = true,
@@ -1149,8 +1168,20 @@ local function makeService(name)
 					return signals[token]
 				end
 			end
-			if key == "GetChildren" or key == "GetDescendants" or key == "GetPlayers" then
-				return function() return {} end
+			if key == "GetChildren" then
+				return function(self2) return childrenOf[self2] or {} end
+			end
+			if key == "GetDescendants" then
+				return function(self2) return allDescendants(self2) end
+			end
+			if key == "GetPlayers" then
+				return function()
+					local out = {}
+					for _, child in ipairs(childrenOf[service] or {}) do
+						if rawget(child, "__class") == "Player" then table.insert(out, child) end
+					end
+					return out
+				end
 			end
 			if key == "FindFirstChild" then
 				return function(self2, name)
@@ -1200,6 +1231,61 @@ local function makeService(name)
 	return service
 end
 
+-- a descendants walk that works for services too (used by GetDescendants)
+function allDescendants(root)
+	local out = {}
+	local stack = { childrenOf[root] or {} }
+	local index = 1
+	while stack[index] do
+		for _, child in ipairs(stack[index]) do
+			table.insert(out, child)
+			table.insert(stack, childrenOf[child] or {})
+		end
+		index = index + 1
+	end
+	return out
+end
+
+-- build a player (+ optional character with the parts the script looks for)
+function MockAddPlayer(name, withCharacter)
+	local Players2 = makeService("Players")
+	local player = Instance.new("Player")
+	player.Name = name
+	player.DisplayName = name
+	player.UserId = 1000 + #childrenOf[Players2]
+	player.Parent = Players2
+	if withCharacter ~= false then
+		local character = Instance.new("Model")
+		character.Name = name
+		local root = Instance.new("Part")
+		root.Name = "HumanoidRootPart"
+		root.CFrame = CFrame.new(0, 5, 0)
+		root.Position = Vector3.new(0, 5, 0)
+		local humanoid = Instance.new("Humanoid")
+		humanoid.Health = 100
+		humanoid.MaxHealth = 100
+		root.Parent = character
+		humanoid.Parent = character
+		for _, limbName in ipairs({ "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }) do
+			local limb = Instance.new("Part")
+			limb.Name = limbName
+			limb.Parent = character
+		end
+		character.Parent = workspace
+		player.Character = character
+	end
+	local added = Players2.PlayerAdded
+	if added and added.Fire then pcall(function() added:Fire(player) end) end
+	return player
+end
+
+function MockRemovePlayer(player)
+	local Players2 = makeService("Players")
+	local removing = Players2.PlayerRemoving
+	if removing and removing.Fire then pcall(function() removing:Fire(player) end) end
+	if player and player.Destroy then pcall(function() player:Destroy() end) end
+end
+
 local localPlayer = Instance.new("Folder")
 localPlayer.Name = "Tester"
 localPlayer.DisplayName = "Tester"
@@ -1207,6 +1293,7 @@ localPlayer.UserId = 1
 localPlayer.Character = nil
 rawset(localPlayer, "__class", "Player")
 serviceMethods.Players.LocalPlayer = localPlayer
+localPlayer.Parent = makeService("Players")
 
 game = setmetatable({ PlaceId = 6961824067, PlaceVersion = 1, GameId = 1, Name = "Mock" }, {
 	__index = function(self, key)

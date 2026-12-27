@@ -757,8 +757,22 @@ local UI = (function()
                 local multi = config.Multi == true
                 local selected, disabledSet = {}, {}
                 local search, filter = nil, ""
+
+                -- a multi value is keyed by item (Player instances included), but
+                -- callers also pass plain lists, so accept either shape
+                local function absorb(target, source)
+                    if type(source) ~= "table" then return end
+                    if #source > 0 then
+                        for _, item in ipairs(source) do target[item] = true end
+                    else
+                        for item, flag in pairs(source) do
+                            if flag then target[item] = true end
+                        end
+                    end
+                end
+
                 if multi then
-                    for _, item in ipairs(type(config.Value) == "table" and config.Value or {}) do selected[item] = true end
+                    absorb(selected, config.Value)
                 end
                 if config.Value == nil and config.Default ~= nil then value = config.Default end
                 for _, item in ipairs(type(config.DisabledValues) == "table" and config.DisabledValues or {}) do disabledSet[item] = true end
@@ -780,9 +794,13 @@ local UI = (function()
                         for _, item in ipairs(values) do
                             if selected[item] then table.insert(out, captionFor(item)) end
                         end
+                        -- The original Library gives a multi callback a table keyed by
+                        -- the chosen item, not an array: Main reads TargetMethods.Kick,
+                        -- Auras["Sky"], Grabs.Ragdoll, and SelectedPlayers is keyed by
+                        -- Player instances (which cannot be array values at all).
                         value = {}
                         for _, item in ipairs(values) do
-                            if selected[item] then table.insert(value, item) end
+                            if selected[item] then value[item] = true end
                         end
                         if #out == 0 then return tostring(config.NullText or "Select") end
                         return table.concat(out, ", ")
@@ -860,11 +878,21 @@ local UI = (function()
                 function control:Set(v, silent)
                     if multi then
                         selected = {}
-                        for _, item in ipairs(type(v) == "table" and v or {}) do selected[item] = true end
+                        absorb(selected, v)
                     elseif type(v) == "table" then
                         selected = {}
-                        for _, item in ipairs(v) do selected[item] = true end
-                        v = v[1]
+                        absorb(selected, v)
+                        if v[1] == nil then
+                            -- a single-select value passed as {item = true}
+                            for item, flag in pairs(v) do
+                                if flag then
+                                    v = item
+                                    break
+                                end
+                            end
+                        else
+                            v = v[1]
+                        end
                     end
                     if not multi then value = v end
                     render()
@@ -1798,6 +1826,7 @@ local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
+local Players = game:GetService("Players")
 
 local UI = rawget(_G, "ValkyrieUI")
 if UI == nil then
@@ -2583,8 +2612,9 @@ function addons:RunChanged()
 			local value = source.Value
 			if expected == nil then
 				if not value then met = false end
-			elseif typeof(value) == "table" then
-				if not table.find(value, expected) then met = false end
+		elseif typeof(value) == "table" then
+			-- multi values are keyed by item, so a plain table.find would miss them
+			if value[expected] == nil and not table.find(value, expected) then met = false end
 			elseif value ~= expected then
 				met = false
 			end
@@ -2833,12 +2863,68 @@ local function makeSlider(subject, idx, options)
 	return element
 end
 
+-- SpecialType dropdowns: the original Library fills these from the game and keeps
+-- them in sync when players join/leave or teams change.  Main creates its target
+-- pickers with SpecialType = "Player" and no Values, so without this the target
+-- lists would be empty and nothing could be selected.
+local specialDropdowns = {}
+
+local function collectPlayers(excludeLocalPlayer)
+	local list = {}
+	local me = Players.LocalPlayer
+	for _, player in ipairs(Players:GetPlayers()) do
+		if not (excludeLocalPlayer and player == me) then
+			table.insert(list, player)
+		end
+	end
+	table.sort(list, function(a, b) return tostring(a.Name):lower() < tostring(b.Name):lower() end)
+	return list
+end
+
+local function collectTeams()
+	local list = {}
+	local ok, teams = pcall(function() return game:GetService("Teams"):GetChildren() end)
+	if ok and typeof(teams) == "table" then
+		for _, team in ipairs(teams) do table.insert(list, team) end
+	end
+	return list
+end
+
+local function refreshSpecialDropdowns()
+	for dropdown in pairs(specialDropdowns) do
+		local goal = dropdown.SpecialType == "Team" and collectTeams() or collectPlayers(dropdown.ExcludeLocalPlayer)
+		pcall(function() dropdown:SetValues(goal) end)
+	end
+end
+
+local specialWatched = false
+
+local function watchSpecialDropdowns()
+	if specialWatched then return end
+	specialWatched = true
+	Library:GiveSignal(Players.PlayerAdded:Connect(refreshSpecialDropdowns))
+	Library:GiveSignal(Players.PlayerRemoving:Connect(refreshSpecialDropdowns))
+	local ok, teams = pcall(function() return game:GetService("Teams") end)
+	if ok and teams then
+		Library:GiveSignal(teams.ChildAdded:Connect(refreshSpecialDropdowns))
+		Library:GiveSignal(teams.ChildRemoved:Connect(refreshSpecialDropdowns))
+	end
+end
+
 local function makeDropdown(subject, idx, options, forceMulti)
 	idx, options = normalise(idx, options)
 	local self = newElement("Dropdown", subject, idx, options, Library.Options)
 	self.Multi = forceMulti == true or options.Multi == true or options.Multiple == true
 	self.Multiple = self.Multi
-	self.Values = options.Values or {}
+	self.SpecialType = options.SpecialType
+	self.ExcludeLocalPlayer = options.ExcludeLocalPlayer == true
+	if options.SpecialType == "Player" or options.SpecialType == "Team" then
+		watchSpecialDropdowns()
+		specialDropdowns[self] = true
+		self.Values = (options.SpecialType == "Team") and collectTeams() or collectPlayers(self.ExcludeLocalPlayer)
+	else
+		self.Values = options.Values or {}
+	end
 	self.Placeholder = tostring(options.Placeholder or options.NullText or "Select")
 	self.Searchable = options.Searchable == true
 	self.DisabledValues = options.DisabledValues or {}
@@ -2852,10 +2938,14 @@ local function makeDropdown(subject, idx, options, forceMulti)
 			Values = self.Values,
 			Value = self.Multi and self.Value or nil,
 			Multi = self.Multi,
-			Searchable = self.Searchable,
-			MaxVisibleItems = options.MaxVisibleItems,
-			DisabledValues = self.DisabledValues,
-			NullText = self.Placeholder,
+				Searchable = self.Searchable,
+				MaxVisibleItems = options.MaxVisibleItems,
+				DisabledValues = self.DisabledValues,
+				NullText = self.Placeholder,
+				-- Main formats player rows through these names; the interface calls
+				-- them FormatOption / FormatDisplay
+				FormatOption = options.FormatListValue or options.FormatOption,
+				FormatDisplay = options.FormatDisplayValue or options.FormatDisplay,
 			Parent = self.Indent,
 			Callback = function(value)
 				if self.Disabled then return end
@@ -21720,6 +21810,7 @@ do
 							TargetedLimbAura = "All",
 							TargetedLimbCA = "All",
 							TargetedLimbTE = "All",
+							TargetedLimbTAct = "All",
 							SAIMHitbox = 10,
 							SAIMRadius = 250,
 							AutoClickerOffset = CFrame.new(0, 0, -5),
@@ -35655,6 +35746,166 @@ end
 			end
 		end
 
+		-- VALKYRIE: one table holding every action this script can perform against
+		-- another player.  Each body copies the implementation already used by the
+		-- auras / counter-attack / toy-effect / bindings code, so the same action
+		-- behaves identically no matter which page it was reached from.
+		tbl12.TargetExtrasOrder = { "Delete Limbs", "Delete Legs", "Delete Arms", "Fling", "Oven", "Microwave", "Campfire", "Banana Ragdoll", "Ragdoll", "Unstick", "Grab", "Anchor", "Teleport to Spawn", "Sky", "Kick [Slow]", "No Collision", "Blob-Grab", "Blob-Kill", "Blob-Kick", "Blob-Bring", "Blob-Follow" }
+		tbl12.TargetExtras = {
+			["Delete Limbs"] = function(player)
+				tbl12.BreakLimb(player, tbl9.TargetedLimbTAct or "All")
+			end,
+			["Delete Legs"] = function(player)
+				tbl12.BreakLimb(player, "Legs")
+			end,
+			["Delete Arms"] = function(player)
+				tbl12.BreakLimb(player, "Arms")
+			end,
+			["Fling"] = function(player)
+				tbl12.Fling(player)
+			end,
+			["Oven"] = function(player)
+				tbl12.MakeBlack(player)
+			end,
+			["Microwave"] = function(player)
+				tbl12.Microwave(player)
+			end,
+			["Campfire"] = function(player)
+				tbl12.Campfire(player)
+			end,
+			["Banana Ragdoll"] = function(player)
+				tbl12.BananaRagdoll(player)
+			end,
+			["Ragdoll"] = function(player)
+				local character = tbl12.Char(player)
+
+				if character then
+					tbl12.Ragdoll(character)
+				end
+			end,
+			["Unstick"] = function(player)
+				local character = tbl12.Char(player)
+
+				if character then
+					tbl12.RemoveSticky(character, tbl9.UnstickGrab == "Only Sticked")
+				end
+			end,
+			["Grab"] = function(player)
+				local _, root = tbl12.Char(player)
+
+				if root then
+					tbl12.Grab(root)
+				end
+			end,
+			["Anchor"] = function(player)
+				if not tbl7.Anchored[player] then
+					task.spawn(tbl12.SetAnchored, player, true)
+				end
+			end,
+			["Teleport to Spawn"] = function(player)
+				local _, root = tbl12.Char(player)
+
+				if root and tbl12.SNO(root) then
+					tbl12.Teleport(root, CFrame.new(0, 100, 0))
+				end
+			end,
+			["Sky"] = function(player)
+				local _, root = tbl12.Char(player)
+
+				if not root or root:FindFirstChild("SkyBV") or not tbl12.SNO(root) then
+					return
+				end
+				local bodyVelocity = Instance.new("BodyVelocity")
+				bodyVelocity.Velocity = Vector3.new(0, 50, 0)
+				bodyVelocity.Name = "SkyBV"
+				bodyVelocity.Parent = root
+
+				task.spawn(function()
+					local started = tick()
+
+					while root.Parent and tick() - started < 2.5 and tbl12.IsPartOwner(root) do
+						task.wait()
+					end
+
+					if bodyVelocity.Parent then
+						bodyVelocity:Destroy()
+					end
+
+					tbl12.RNO(root)
+				end)
+			end,
+			["Kick [Slow]"] = function(player)
+				local character, root, humanoid = tbl12.Char(player)
+
+				if not root or not humanoid or humanoid.Health == 0 or root:FindFirstChild("KickBP") then
+					return
+				end
+				local bodyPosition = Instance.new("BodyPosition")
+				bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+				bodyPosition.Position = root.Position + Vector3.new(0, 7, 0)
+				bodyPosition.Name = "KickBP"
+				bodyPosition.Parent = root
+
+				task.spawn(function()
+					local started = tick()
+
+					while root.Parent and character and character.Parent and tick() - started < 2.5 do
+						tbl12.Grab(root)
+						task.spawn(tbl12.Ragdoll, character)
+						task.wait(0.1)
+						tbl12.RNO(root)
+						task.wait(0.1)
+					end
+
+					if bodyPosition.Parent then
+						bodyPosition:Destroy()
+					end
+				end)
+			end,
+			["No Collision"] = function(player)
+				local character = tbl12.Char(player)
+
+				if not character then
+					return
+				end
+				local solid = {}
+
+				for _, part in ipairs(character:GetDescendants()) do
+					if part:IsA("BasePart") and part.CanCollide then
+						part.CanCollide = false
+						table.insert(solid, part)
+					end
+				end
+
+				task.delay(2, function()
+					for _, part in ipairs(solid) do
+						if part.Parent then
+							part.CanCollide = true
+						end
+					end
+				end)
+			end,
+			["Blob-Grab"] = function(player)
+				local _, root = tbl12.Char(player)
+
+				if root then
+					tbl14.Grab(root)
+				end
+			end,
+			["Blob-Kill"] = function(player)
+				tbl14.Kill(player)
+			end,
+			["Blob-Kick"] = function(player)
+				tbl14.Kick(player)
+			end,
+			["Blob-Bring"] = function(player)
+				tbl14.Bring(player)
+			end,
+			["Blob-Follow"] = function(player)
+				tbl14.Follow(player)
+			end,
+		}
+
 		tbl12.ProcessPlayer = function(arg, arg2, arg3, arg4, arg5)
 			local function fn21(arg6, arg7)
 				tbl12.RunPlayerMethod(arg6, arg7, arg, arg2, arg5)
@@ -35746,6 +35997,20 @@ end
 
 			if targetMethods["Delete Seatables"] then
 				fn21("Delete Seatables", tbl12.DeleteSeatables)
+			end
+
+			-- VALKYRIE: the full action set, dispatched in a fixed order so a repeated
+			-- apply is predictable.  Loop/server variants come along for free because
+			-- fn21 routes through tbl10.Enqueue / pcall exactly like the eight above.
+			local targetExtras = tbl12.TargetExtras
+			local targetExtrasOrder = tbl12.TargetExtrasOrder
+
+			if targetExtras and targetExtrasOrder then
+				for _, targetAction in ipairs(targetExtrasOrder) do
+					if targetMethods[targetAction] then
+						fn21("Target " .. targetAction, targetExtras[targetAction])
+					end
+				end
 			end
 		end
 
@@ -41204,14 +41469,75 @@ Escape Timer: %*]]
 				"Remove Gucci",
 				"Remove Invisibility",
 				"Delete Seatables",
+				-- every other action the script knows how to do to a player:
+				-- player auras, counter-attack, toy effects and the bind shortcuts
+				"Delete Limbs",
+				"Delete Legs",
+				"Delete Arms",
+				"Fling",
+				"Oven",
+				"Microwave",
+				"Campfire",
+				"Banana Ragdoll",
+				"Ragdoll",
+				"Unstick",
+				"Grab",
+				"Anchor",
+				"Teleport to Spawn",
+				"Sky",
+				"Kick [Slow]",
+				"No Collision",
+				"Blob-Grab",
+				"Blob-Kill",
+				"Blob-Kick",
+				"Blob-Bring",
+				"Blob-Follow",
 			},
 			Multi = true,
 			AllowNull = true,
+			Searchable = true,
+			Tooltip = "Everything this script can do to the selected players",
 			Text = "Methods",
 			Callback = function(targetMethods)
 				tbl7.TargetMethods = targetMethods
 			end,
 		})
+
+		local targetLimbDeps = v20:AddDependencyBox()
+		targetLimbDeps:SetupDependencies({ { options.MethodSettingsTargets, "Delete Limbs" } })
+		targetLimbDeps:AddDivider("Delete Limb Settings")
+
+		targetLimbDeps:AddDropdown("TargetActionsLimbDD", {
+			Values = { "Legs", "Arms", "All" },
+			Default = 3,
+			Multi = false,
+			Searchable = true,
+			Text = "Limbs to delete",
+			Tooltip = "What limbs the Delete Limbs target action breaks",
+			Callback = function(targetedLimbTAct)
+				tbl9.TargetedLimbTAct = targetedLimbTAct
+			end,
+		})
+
+		local function applyTargetMethodsToSelection()
+			task.spawn(function()
+				for _, target in ipairs(tbl12.GetTargets(false, tbl7.SelectedPlayers)) do
+					tbl12.ProcessPlayer(target, false, false, false)
+				end
+			end)
+		end
+
+		-- raw elements rather than tbl12.AddKeybind: that helper is defined further down
+		-- Main, and this groupbox gets built before it exists
+		v20:AddLabel("Apply Target Methods"):AddKeyPicker("ApplyTargetMethodsKey", {
+			Text = "Apply Target Methods",
+			Mode = "Press",
+			NoUI = true,
+			Callback = applyTargetMethodsToSelection,
+		})
+
+		tbl7.RegisteredKeybinds["Apply Target Methods"] = applyTargetMethodsToSelection
+		table.insert(tbl7.KeybindNames, "Apply Target Methods")
 
 		local v21 = v20:AddDependencyBox()
 		v21:SetupDependencies({ { options.MethodSettingsTargets, "Kick" } })

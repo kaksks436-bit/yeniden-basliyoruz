@@ -45,6 +45,45 @@ hiçbir `bvc` token'ı kalmaz):
 cd menu-port && python3 build.py
 ```
 
+### Target actions (Methods listesi genişletildi)
+
+`script` "hedefe ne yapılabilir" aksiyonlarını beş yere dağıtmıştı: Target actions
+(8 metod), Player auras (15), Counter-attack (7), Toy effects (6) ve Bindings
+kısayolları. Target actions'ın **Methods** açılır listesi sadece kendi 8 maddesini
+gösteriyordu; bu yüzden hedef seçip Delete Limbs / Sky / Fling / Ragdoll / Anchor /
+Blob-Kick gibi şeyler yapılamıyordu.
+
+`menu-port/target_actions.py` (build.py içinde `TARGET_ACTIONS = True`) bunu düzeltir:
+
+- Methods listesine **21 aksiyon daha** ekler (toplam 29, aranabilir): Delete Limbs,
+  Delete Legs, Delete Arms, Fling, Sky, Ragdoll, Banana Ragdoll, Grab, Anchor, Unstick,
+  Teleport to Spawn, Kick [Slow], No Collision, Oven, Microwave, Campfire, Blob-Grab,
+  Blob-Kill, Blob-Kick, Blob-Bring, Blob-Follow.
+- `tbl12.TargetExtrasOrder` + `tbl12.TargetExtras` tablolarını üretir; her gövde
+  auras / counter / toy-effect / bindings kodunun **zaten kullandığı** `tbl12.*` ve
+  `tbl14.*` fonksiyonlarını çağırır (yeni icat yok).
+- Dispatch'i `tbl12.ProcessPlayer` içine ekler — böylece loop kuyruğu (`tbl10.Enqueue`),
+  "Apply Method Server" ve hata yutan `pcall` otomatik gelir.
+- Delete Limbs için bir **Limbs to delete** seçici (dependency box) ve
+  **Apply Target Methods** keybind'i ekler (seçili hedeflere tek tuşla uygular).
+
+Etiketler ile dispatch gövdeleri aynı Python listesinden üretildiği için build
+aşamasında birbirine karşı doğrulanır; biri ekserse build patlar.
+
+Bu iş sırasında portta iki gerçek hata bulundu ve düzeltildi:
+
+1. **Multi dropdown değeri yanlış şekildedı.** Eski kütüphane çok seçimli listelerde
+   geri çağrıya **öğeyle indexlenmiş küme** verir (`Dropdown.Value[Entry.Value] = true`);
+   port dizi veriyordu. Main bunu `targetMethods.Kick`, `tbl7.Auras["Sky"]` ve
+   **Player nesneleriyle indexlenen `SelectedPlayers`** olarak okuduğu için hedef
+   seçimi ve bütün aura/grab/toy aksiyonları sessizce çalışmazdı. Artık küme üretiliyor
+   ve `Set` her iki şekli de okuyor (save dosyaları geri yüklenirken de önemli).
+2. **`SpecialType = "Player"` hiç uygulanmamıştı.** "Choose players" listeleri
+   `Values` vermeden oluşturulur; eski kütüphane bunları oyuncu listesinden doldurur ve
+   girip çıkanlarda tazeler. Port boş liste gösterdiği için hedef seçilemiyordu — artık
+   roster'dan dolduruluyor, `ExcludeLocalPlayer` ve `FormatListValue`/`FormatDisplayValue`
+   destekleniyor.
+
 ### Hata raporlayıcı (yükleme hatası ekranda görünür)
 
 `script`'in Bootstrap'i, `Main` içindeki bir hatayı `xpcall` ile yakalayıp **cleanup**'ı
@@ -81,8 +120,10 @@ her birini + dış loader'ı gerçek Luau derleyicisinden geçirir**, biri derle
 başarısız sayılır (`menu-port/check_build.py`). Not: `luau-web`'in `loadstring`'i hata
 fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return tipine bakıyor.
 
-2026-12-27 itibarıyla üçü de yeşil: Luau derleme OK, `SMOKE OK (432 instances)`,
-`LUAU DRIVER: 19 passed, 0 failed`.
+2026-12-27 itibarıyla dördü de yeşil: Luau derleme OK, `SMOKE OK (432 instances)`,
+`LUAU DRIVER: 21 passed, 0 failed`,
+`INTEGRATION: 11 passed, 0 failed` ve `VERDICT: MENU BUILT | checks 15/15`
+(target actions dispatch dahil).
 
 > **Not:** Bu testler Roblox içinde çalıştırılmadı; Lua VM'i ve Roblox API'sinin
 > taklitleri (mock) üzerinden doğrulandı. Gerçek istemcide görsel/performans
