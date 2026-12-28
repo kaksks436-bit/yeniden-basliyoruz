@@ -4,6 +4,11 @@
 
 MOCK_AUTO_STUB = true
 
+-- Roblox throws when a script touches a member an Instance does not have ("SearchCaption is
+-- not a valid member of TextButton"); the harness used to answer those reads with nil and the
+-- crash only ever showed up in the real client. Collect them instead and fail on them below.
+MockMemberAudit = {}
+
 -- The script is game-specific: it WaitForChild's a Prison-Life-ish world tree at
 -- startup. Seed just enough of it that Main can reach the interface code.
 local function seed(parent, name, class)
@@ -595,6 +600,21 @@ else
 	expect("the admin page ships its controls", false,
 		"roster=" .. tostring(roster ~= nil) .. " run=" .. tostring(run ~= nil) .. " peers=" .. #peers)
 end
+
+-- every member the shell touched that its instances do not have
+local audit = MockMemberAudit or {}
+local touched, reported = 0, {}
+for token, hit in pairs(audit) do
+	touched += 1
+	if #reported < 12 then table.insert(reported, token .. " x" .. tostring(hit.count)) end
+end
+table.sort(reported)
+if touched > 0 then
+	print("[boot] unknown instance members touched: " .. touched)
+	for _, line in ipairs(reported) do print("   " .. line) end
+end
+expect("the menu never touches a member Roblox does not have", touched == 0,
+	touched .. " kinds: " .. table.concat(reported, ", "))
 
 local warnings = MockWarnings or {}
 print("[boot] warnings captured: " .. #warnings)

@@ -846,6 +846,112 @@ end
 -- per-instance property-change signals that have been asked for
 local firingProp = setmetatable({}, { __mode = "k" })
 
+
+-- Roblox refuses both reads and writes of a member an Instance does not have. The harness
+-- used to answer every unknown key with nil, which hides exactly the crash the real client
+-- shows ("SearchCaption is not a valid member of TextButton"), so when the global
+-- MockMemberAudit is a table the harness records the first touches per class+key.
+local realMembers = {
+	-- Instance
+	Name = true, Parent = true, Archivable = true, ClassName = true, DataCost = true,
+	-- GuiBase2d / LayerCollector
+	Position = true, Rotation = true, Size = true, Visible = true, ZIndex = true,
+	Active = true, ClipsDescendants = true, SelectionImageColor = true, Style = true,
+	IgnoreGuiInset = true, DisplayOrder = true, ResetOnSpawn = true, AutoLocalize = true,
+	ScreenInsets = true, TopbarInsetAlignment = true, TopbarInsetConfiguration = true,
+	-- GuiObject
+	AnchorPoint = true, LayoutOrder = true, AutoButtonColor = true, Modal = true,
+	Selectable = true, SizeConstraint = true, InputBegan = true, InputChanged = true,
+	-- GuiLabelBase / TextLabel / TextButton / TextBox
+	Text = true, TextColor3 = true, TextTransparency = true, TextXAlignment = true,
+	TextYAlignment = true, TextScaled = true, TextSize = true, TextWrapped = true,
+	TextTruncate = true, TextStrokeColor3 = true, TextStrokeTransparency = true,
+	TextBounds = true, PlaceholderText = true, PlaceholderColor3 = true,
+	ClearTextOnFocus = true, MultiLine = true, Security = true, HyperlinkEnabled = true,
+	RichText = true, LocalizedText = true,
+	-- GuiBase3d / ImageLabel / ImageButton / ViewportFrame
+	Image = true, ImageColor3 = true, ImageTransparency = true, ImageRectOffset = true,
+	ImageRectSize = true, ImageStretched = true, ScaleType = true, ImageOffset = true,
+	ImageFilled = true,
+	-- Frame / CanvasGroup
+	BackgroundColor3 = true, BackgroundTransparency = true, BorderMode = true,
+	BorderSizePixel = true, CanvasPosition = true, ScrollDirection = true,
+	ScrollBehaviorHorizontal = true, ScrollBehaviorVertical = true,
+	AutomaticSize = true, AutomaticSizeDirection = true, ContentRadius = true,
+	-- GUI objects used by the shell
+	AlwaysOnTop = true,
+	-- the rest of the real members the shell writes
+	Font = true, FontFace = true, TextEditable = true, PlaceholderColor3 = true,
+	ZIndexBehavior = true, ZIndexSortingScheme = true, GroupTransparency = true,
+	ApplyStrokeMode = true, Thickness = true, StrokeColor = true, StrokeTransparency = true,
+	PaddingTop = true, PaddingBottom = true, PaddingLeft = true, PaddingRight = true,
+	FillDirection = true, AspectRatio = true, LineJoinMode = true, LineThickness = true,
+	MaxSize = true, MinSize = true, CellPadding = true, CellPosition = true,
+	Spannable = true, AbsoluteSize = true, AbsolutePosition = true, Localize = true,
+	AutoLocalize = true, TextRatio = true, ResponsiveText = true, CanScroll = true,
+}
+local realConstraints = {
+	Padding = true, FillDirection = true, SortOrder = true, HorizontalAlignment = true,
+	VerticalAlignment = true, AspectRatio = true, MinSize = true, MaxSize = true,
+	CornerRadius = true, Color = true, Transparency = true, Diagonal = true,
+	Rotation = true, Offset = true, Gap = true, CellPadding = true,
+	Columns = true, Rows = true, HorizontalCellAlignment = true, VerticalCellAlignment = true,
+}
+for _, name in ipairs({ "UIListLayout", "UICornerRadius", "UIGradient", "UIStroke",
+	"UISizeConstraint", "UIAspectRatioConstraint", "UIPadding" }) do realMembers[name] = nil end
+for key in pairs(realConstraints) do realMembers[key] = true end
+local guiTags = {
+	Instance = true, Folder = true,BindableEvent = true,BindableFunction = true,
+	ScreenGui = true, Frame = true, CanvasGroup = true, TextLabel = true, TextButton = true,
+	TextBox = true, ImageLabel = true, ImageButton = true, ViewportFrame = true,
+	UIListLayout = true, UIGridLayout = true, UICornerRadius = true, UIGradient = true,
+	UIStroke = true, UISizeConstraint = true, UIAspectRatioConstraint = true,
+	UIPadding = true, UITextSizeConstraint = true, BillboardGui = true, SurfaceGui = true,
+}
+local modelledClasses = {
+	BasePart = true, Part = true, MeshPart = true, Model = true, Humanoid = true,
+	CharacterModel = true, Player = true, Players = true, Workspace = true,
+	RunService = true, TweenService = true, UserInputService = true, GuiService = true,
+	HttpService = true, TextService = true, SoundService = true, Sound = true,
+	Decal = true, Texture = true, Animation = true, AnimationTrack = true,
+	RemoteEvent = true, RemoteFunction = true, BindingEvent = true,
+	Vector3 = true, Vector2 = true, CFrame = true, Color3 = true, UDim2 = true,
+	RaycastResult = true, RenderingTest = true,
+}
+
+local function unknownMember(instance, key)
+	if type(key) ~= "string" then return false end
+	if string.sub(key, 1, 2) == "__" then return false end
+	if realMembers[key] then return false end
+	if methods[key] ~= nil then return false end
+	if propertyDefaults[key] ~= nil then return false end
+	if eventNames[key] then return false end
+	if rawget(instance, "__props")[key] ~= nil then return false end
+	local siblings = childrenOf[instance]
+	if siblings then
+		for _, child in ipairs(siblings) do
+			if child.Name == key then return false end
+		end
+	end
+	local class = rawget(instance, "__class")
+	-- world instances are modelled loosely, so only the shell's own classes are judged
+	if not guiTags[class] then return false end
+	return not modelledClasses[class]
+end
+
+local function auditMember(instance, key, how)
+	local sink = MockMemberAudit
+	if type(sink) ~= "table" then return end
+	if not unknownMember(instance, key) then return end
+	local token = tostring(rawget(instance, "__class")) .. "." .. tostring(key) .. " " .. how
+	local hit = sink[token]
+	if hit == nil then
+		sink[token] = { count = 1, trace = debug and debug.traceback and debug.traceback("", 3) or "" }
+	else
+		hit.count = hit.count + 1
+	end
+end
+
 instanceMeta = {}
 
 function instanceMeta.__index(instance, key)
@@ -869,10 +975,21 @@ function instanceMeta.__index(instance, key)
 		return cache[key]
 	end
 	if guiClasses[instance.__class] and key == "Parent" then return props and props.Parent end
+	-- Roblox answers instance.ChildName with the child of that name, so the harness has to
+	-- as well; handing back a wildcard node instead let code like option.Caption.TextColor3
+	-- write onto a phantom instance and never show the real bug
+	local siblings = childrenOf[instance]
+	if siblings then
+		for _, child in ipairs(siblings) do
+			if rawget(child, "__props") and child.Name == key then return child end
+		end
+	end
 	if MOCK_AUTO_STUB then
 		if looksLikeName(key) then return wildcardNode(key) end
+		auditMember(instance, key, "read")
 		return autoStub(key)
 	end
+	auditMember(instance, key, "read")
 	return nil
 end
 
@@ -891,6 +1008,7 @@ function instanceMeta.__newindex(instance, key, value)
 		end
 		return
 	end
+	auditMember(instance, key, "write")
 	-- Properties live in __props only: writing straight onto the instance would make the
 	-- key a plain field, and Lua then skips __newindex for existing keys, so every later
 	-- write would go unnoticed and no property signal could ever fire.
