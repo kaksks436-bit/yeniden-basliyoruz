@@ -92,7 +92,9 @@ echo "· push: $branch"
 # 3) PR
 pr="$(gh pr list --state open --head "$branch" --json number --jq '.[0].number // empty')"
 if [ -z "$pr" ]; then
-  args=(-X POST "repos/$(git remote get-url origin | sed -E 's#.*[:/]([^/]+/[^/.]+)$#\1#')/pulls"
+  # "https://github.com/o/r.git" ve "git@github.com:o/r.git" -> "o/r"
+  slug="$(git remote get-url origin | sed -E 's#\.git$##; s#^(https?://[^/]+/|ssh://[^/]+/|git@[^:]+:)##')"
+  args=(-X POST "repos/$slug/pulls"
     -f head="$branch" -f base=main -f "title=$title" --jq .number)
   if [ -n "$body" ] && [ -f "$body" ]; then args+=(-F "body=@$body"); fi
   pr="$(gh api "${args[@]}")"
