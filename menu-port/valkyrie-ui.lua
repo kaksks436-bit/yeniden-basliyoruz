@@ -586,6 +586,9 @@ local UI = (function()
 
         local sidebarWidth = math.clamp(tonumber(options.SideBarWidth) or tonumber(options.SidebarWidth) or 170, 120, 340)
         local footerHeight = tonumber(options.FooterHeight) or 22
+        -- the row captions the sidebar search matches against.  they cannot live on the row
+        -- instances themselves: Roblox rejects a member an instance does not have.
+        local searchCaptions = setmetatable({}, { __mode = "k" })
         local pages, order, firstPage = {}, 0, nil
         local function show(page)
             for _, entry in ipairs(pages) do
@@ -756,7 +759,7 @@ local UI = (function()
                 local layout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, stack)
                 local label = text(stack, (config.Parent and "  " or "") .. tostring(config.Title or ""), 13)
                 label.Name, label.LayoutOrder = "Title", 1
-                parent.SearchCaption = tostring(config.Title or "")
+                searchCaptions[parent] = tostring(config.Title or "")
                 label.Size, label.AutomaticSize = UDim2.new(1, 0, 0, 0), Enum.AutomaticSize.Y
                 label.TextWrapped, label.TextTruncate, label.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
                 if centered then label.TextXAlignment = Enum.TextXAlignment.Center end
@@ -1064,7 +1067,6 @@ local UI = (function()
                     caption.TextXAlignment = Enum.TextXAlignment.Left
                     caption.TextYAlignment = Enum.TextYAlignment.Center
                     caption.TextWrapped, caption.TextTruncate = true, Enum.TextTruncate.AtEnd
-                    option.CaptionLabel = caption
                 end
 
                 local function displayValue()
@@ -1138,9 +1140,8 @@ local UI = (function()
                             option.Active = false
                             option.BackgroundTransparency = 0.55
                             option.TextColor3 = colors.muted
-                            if option.CaptionLabel then
-                                option.CaptionLabel.TextColor3 = colors.muted
-                            end
+                            local caption = option:FindFirstChild("Caption")
+                            if caption then caption.TextColor3 = colors.muted end
                         else
                             option.Activated:Connect(function()
                                 if multi then
@@ -1156,9 +1157,8 @@ local UI = (function()
                         if multi and selected[item] then
                             option.BackgroundColor3 = colors.hover
                             option.TextColor3 = colors.silver
-                            if option.CaptionLabel then
-                                option.CaptionLabel.TextColor3 = colors.silver
-                            end
+                            local caption = option:FindFirstChild("Caption")
+                            if caption then caption.TextColor3 = colors.silver end
                         end
                     end
                 end
@@ -1940,25 +1940,26 @@ local UI = (function()
                     end
                     for _, rowEntry in ipairs(rows) do
                         local frame = rowEntry.frame
-                        local caption = frame.SearchCaption
-                        -- rows without a caption of their own (dividers, sub-tab
-                        -- panels) are structure, not results, so they stay put
-                        local keep = caption == nil or needle == ""
-                            or string.find(string.lower(tostring(caption)), needle, 1, true) ~= nil
-                        if keep then
+                        local caption = searchCaptions[frame]
+                        -- a row with no caption of its own (dividers, sub-tab panels,
+                        -- spacers) is structure: it never hides and never counts as a hit
+                        local named = caption ~= nil and needle ~= ""
+                        local matched = named
+                            and string.find(string.lower(tostring(caption)), needle, 1, true) ~= nil
+                        if named and not matched then
+                            if rowEntry.shown == nil then rowEntry.shown = frame.Visible end
+                            frame.Visible = false
+                        else
                             if rowEntry.shown ~= nil then
                                 frame.Visible = rowEntry.shown and true or false
                                 rowEntry.shown = nil
                             end
-                            if needle ~= "" then
+                            if matched then
                                 entry.hits = (entry.hits or 0) + 1
                                 if counts[frame.Parent] ~= nil then
                                     counts[frame.Parent] = counts[frame.Parent] + 1
                                 end
                             end
-                        else
-                            if rowEntry.shown == nil then rowEntry.shown = frame.Visible end
-                            frame.Visible = false
                         end
                     end
                     for _, section in ipairs(sections) do
