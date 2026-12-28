@@ -111,6 +111,16 @@ KEYBIND_SECTIONS = (
 # where the leftovers of each dissolved box end up
 KEYBIND_FALLBACK = {"LocalPlayer": "CharBinds", "Players2": "PlayerBinds",
                     "Objects": "ControlBinds", "v20": "ControlBinds"}
+
+# three switches on the defense page carried a second row that only repeated their own
+# caption: the keybind row.  the row goes away and the same key lives with the other
+# shortcuts on the grab page, so nothing that was bound is silently lost.
+PROTECTION_BINDS = (
+    dict(picker="GucciK", flag="GucciAntiGrab", label="GUCCI Anti Grab"),
+    dict(picker="AntiNetK", flag="AntiInputLag", label="Anti Network Ownership"),
+    dict(picker="AntiLagK", flag="AntiLag", label="Anti Lag"),
+)
+PROTECTION_SECTION = ("Combat", "Right", "Groupbox", "Protection binds", "shield-half")
 BINDING_BOX = re.compile(
     r'\n\t\tlocal (\w+) = tbl15\.Keybinds:Add(?:Left|Right)Groupbox\("([^"]*)", "([^"]*)"\)')
 
@@ -229,15 +239,57 @@ def overlay(tabs, sections, note=print):
         held.append(entry)
     for entry in KEYBIND_SECTIONS:
         held.append(("Combat", entry["side"], "Groupbox", entry["title"], entry["icon"]))
+    held.append(PROTECTION_SECTION)
     held.append(("House", "Left", "Groupbox", "House controls", "map"))
     for handle, side, title, icon in ADMIN_SECTIONS:
         held.append((handle, side, "Groupbox", title, icon))
     note("layout: %d sections retired, %d added, %d moved page"
-         % (len(SECTION_RETIRE), len(KEYBIND_SECTIONS) + 1 + len(ADMIN_SECTIONS), len(targets)))
+         % (len(SECTION_RETIRE),
+            len(KEYBIND_SECTIONS) + 1 + len(ADMIN_SECTIONS) + 1, len(targets)))
     return kept, held
 
 
-def move_keybinds(text, note=print):
+def protection_block():
+    """The grab-page section that now holds the three protection shortcuts."""
+    handle, side, kind, title, icon = PROTECTION_SECTION
+    lines = ['\t\ttbl15.ProtectionBinds = tbl15.Combat:Add%sGroupbox("%s", "%s")'
+             % (side, title, icon)]
+    for entry in PROTECTION_BINDS:
+        lines.append("")
+        lines.append('\t\ttbl12.AddKeybind(tbl15.ProtectionBinds, "%s", "%s", nil, "Toggle", '
+                     'function(state)' % (entry["picker"], entry["label"]))
+        lines.append("\t\t\tlocal switch = toggles.%s" % entry["flag"])
+        lines.append("\t\t\tif switch ~= nil then")
+        lines.append("\t\t\t\tswitch:SetValue(state)")
+        lines.append("\t\t\tend")
+        lines.append("\t\tend)")
+    return "\n".join(lines) + "\n"
+
+
+def strip_protection_binds(text, note=print):
+    """Cut the chained AddKeyPicker off each of those toggles, leaving the toggle itself."""
+    lines = 0
+    for entry in PROTECTION_BINDS:
+        needle = '):AddKeyPicker("%s"' % entry["picker"]
+        at = text.find(needle)
+        if at < 0:
+            raise SystemExit("layout: the %s switch has no keybind row to remove" % entry["flag"])
+        line_end = text.index("\n", at)
+        if text[at + 1:line_end].rstrip().endswith("})"):
+            cut = line_end  # the whole chain sits on one line
+        else:
+            closer = text.find("\n\t\t})", at)
+            if closer < 0 or closer > line_end + 4000:
+                raise SystemExit("layout: the %s keybind row never closes" % entry["picker"])
+            cut = closer + len("\n\t\t})")
+        lines += text.count("\n", at, cut)
+        text = text[:at + 1] + text[cut:]
+    note("layout: %d protection keybind rows taken off the defense page (%d lines)"
+         % (len(PROTECTION_BINDS), lines))
+    return text
+
+
+def move_keybinds(text, extra="", note=print):
     """Put the shortcuts of the deleted Bindings page on the grab page, one section each.
 
     The four boxes of that page are four separate do-blocks, so the new sections are created as
@@ -283,7 +335,8 @@ def move_keybinds(text, note=print):
     tail = region.rfind("\n\tend\n")
     if tail < 0:
         raise SystemExit("layout: the moved shortcut blocks lost their end")
-    region = region[:tail] + "\n\n" + KEYBIND_ADDED.rstrip("\n") + region[tail:]
+    added = KEYBIND_ADDED.rstrip("\n") + (("\n\n" + extra.rstrip("\n")) if extra else "")
+    region = region[:tail] + "\n\n" + added + region[tail:]
     note("layout: %d keybind sections built on the grab page, out of %s"
          % (len(KEYBIND_SECTIONS), ", ".join(titles)))
     return text[:first] + region + text[last:]
@@ -539,7 +592,8 @@ def apply(text, note=print):
     note("layout: the trigger controls section is gone (%d lines)" % gone)
     text, gone = drop_call(text, METHOD_LABEL, "the silent aim method label", note)
     note("layout: the method label is gone from silent aim (%d lines)" % gone)
-    text = move_keybinds(text, note)
+    text = strip_protection_binds(text, note)
+    text = move_keybinds(text, protection_block(), note)
     text = add_house_page(text, note)
     text = inject_admin_page(text, note)
     text = restore_tabs(text, tabs, note)

@@ -36,6 +36,7 @@ Grab & auras  [orbit]  Grab & auras
     R 5.  Fling binds
     R 6.  Anchor binds
     R 7.  Destroy binds
+    R 8.  Protection binds
 
 Defense  [shield-half]  Defense
     L 1.  Protection switches

@@ -26338,12 +26338,6 @@ Escape Timer: %*]]
 			Callback = function(arg)
 				system.SetGucciAntiGrab(arg)
 			end,
-		}):AddKeyPicker("GucciK", {
-			Text = "[GUCCI] Anti Grab",
-			Default = nil,
-			Mode = "Toggle",
-			NoUI = false,
-			SyncToggleState = true,
 		})
 
 		Antis:AddToggle("AntiBlobman", {
@@ -26362,12 +26356,6 @@ Escape Timer: %*]]
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiInputLag", arg)
 			end,
-		}):AddKeyPicker("AntiNetK", {
-			Text = "Anti Network Ownership",
-			Default = nil,
-			Mode = "Toggle",
-			NoUI = false,
-			SyncToggleState = true,
 		})
 
 		Antis:AddToggle("AntiExplosion", {
@@ -26587,7 +26575,7 @@ Escape Timer: %*]]
 					end)
 				end
 			end,
-		}):AddKeyPicker("AntiLagK", { Text = "Anti Lag", Default = nil, Mode = "Toggle", NoUI = false, SyncToggleState = true })
+		})
 
 		Antis:AddToggle("AutoAntiLag", {
 			Text = "Auto Anti Lag",
@@ -31472,6 +31460,29 @@ Escape Timer: %*]]
 
 			if picked ~= nil and picked.Parent ~= nil and Players:FindFirstChild(picked.Parent.Name) ~= nil then
 				system.Fling(Players:FindFirstChild(picked.Parent.Name))
+			end
+		end)
+
+		handles.ProtectionBinds = handles.Combat:AddRightGroupbox("Protection binds", "shield-half")
+
+		system.AddKeybind(handles.ProtectionBinds, "GucciK", "GUCCI Anti Grab", nil, "Toggle", function(state)
+			local switch = toggles.GucciAntiGrab
+			if switch ~= nil then
+				switch:SetValue(state)
+			end
+		end)
+
+		system.AddKeybind(handles.ProtectionBinds, "AntiNetK", "Anti Network Ownership", nil, "Toggle", function(state)
+			local switch = toggles.AntiInputLag
+			if switch ~= nil then
+				switch:SetValue(state)
+			end
+		end)
+
+		system.AddKeybind(handles.ProtectionBinds, "AntiLagK", "Anti Lag", nil, "Toggle", function(state)
+			local switch = toggles.AntiLag
+			if switch ~= nil then
+				switch:SetValue(state)
 			end
 		end)
 	end

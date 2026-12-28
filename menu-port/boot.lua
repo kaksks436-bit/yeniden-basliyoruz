@@ -263,7 +263,7 @@ local scriptSections = {
 	["Character"] = { Left = { "Movement values", "Animation controls" }, Right = { "Character behavior", "Character poses" }, Tabbox = {  } },
 	["Travel"] = { Left = { "Locations & travel" }, Right = { "Player destinations" }, Tabbox = {  } },
 	["Target actions"] = { Left = { "Choose players", "Action behavior" }, Right = { "Run target actions" }, Tabbox = {  } },
-	["Grab & auras"] = { Left = { "Grab controls", "Character binds", "Remove legs binds", "Remove arms binds", "Remove limbs binds", "Player binds", "Pallet spawn binds", "Object control binds" }, Right = { "Line tools", "Player auras", "Kill binds", "Void binds", "Fling binds", "Anchor binds", "Destroy binds" }, Tabbox = {  } },
+	["Grab & auras"] = { Left = { "Grab controls", "Character binds", "Remove legs binds", "Remove arms binds", "Remove limbs binds", "Player binds", "Pallet spawn binds", "Object control binds" }, Right = { "Line tools", "Player auras", "Kill binds", "Void binds", "Fling binds", "Anchor binds", "Destroy binds", "Protection binds" }, Tabbox = {  } },
 	["Defense"] = { Left = { "Protection switches", "Protection tuning" }, Right = { "Recovery & safeguards", "Response actions", "Network behavior" }, Tabbox = {  } },
 	["Aim controls"] = { Left = { "Silent aim controls" }, Right = { "Camera assistance" }, Tabbox = {  } },
 	["Object tools"] = { Left = { "Barriers", "Anchoring", "Object utilities" }, Right = { "Object auras", "Aura behavior", "Object collections" }, Tabbox = {  } },
@@ -451,6 +451,21 @@ expect("the option registry is populated", captions >= 200, captions)
 print("[boot] surface: " .. #names .. " pages, " .. sections .. " sections, "
 	.. captions .. " options, " .. panelCount .. " tab panels, " .. #scriptTabs
 	.. " pages in the source script")
+
+-- the defense page showed a second "[GUCCI] Anti Grab" row that was only the keybind of the
+-- switch above it; those rows are gone and the three keys live with the other shortcuts
+local strays, homeless = {}, {}
+for _, flag in ipairs({ "GucciK", "AntiNetK", "AntiLagK" }) do
+	local bind = (lib.Options or {})[flag]
+	local label = bind and bind.Parent
+	local box = label and label.Parent
+	if bind == nil or bind.NoUI ~= true then table.insert(strays, flag) end
+	if box == nil or tostring(box.Name or "") ~= "Protection binds" then
+		table.insert(homeless, flag .. "=" .. tostring(box and box.Name))
+	end
+end
+expect("no protection switch repeats itself as a keybind row", #strays == 0, table.concat(strays, ", "))
+expect("the protection shortcuts live on the grab page", #homeless == 0, table.concat(homeless, ", "))
 
 -- ------------------------------------------------ the request-13 surface
 -- knobs, color cards, avatars, the sidebar search and the admin page are behaviour the

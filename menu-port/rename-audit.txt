@@ -24,8 +24,8 @@ tbl13    -> roster
 n38      -> span
 v28      -> mirror
 str5     -> phrase
-fn22     -> broadcast
 tbl15    -> handles
+fn22     -> broadcast
 tbl18    -> runtime
 fn18     -> dispatch
 flag13   -> forced
