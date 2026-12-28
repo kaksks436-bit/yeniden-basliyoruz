@@ -702,6 +702,7 @@ local UI = (function()
             end
             for i = 1, 2 do layouts[i]:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateCanvas) end
             local tab, nextOrder, sectionOrder, group, host = {}, 0, 0, nil, nil
+            local searchRows, searchSections = {}, {}
             local function createGroup(titleText, column)
                 sectionOrder = sectionOrder + 1
                 group = make("Frame", {
@@ -738,6 +739,10 @@ local UI = (function()
                 end
                 layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(resizeGroup)
                 table.insert(groups, { frame = thisGroup, resize = resizeGroup })
+                table.insert(searchSections, {
+                    frame = thisGroup, page = page,
+                    title = string.lower(tostring(titleText)), hits = 0,
+                })
                 return group
             end
             local function currentGroup() return host or group or createGroup("General") end
@@ -745,6 +750,7 @@ local UI = (function()
                 nextOrder = nextOrder + 1
                 instance.LayoutOrder = nextOrder
                 instance.Size = UDim2.new(1, 0, 0, height)
+                table.insert(searchRows, { frame = instance, group = instance.Parent, page = page, shown = nil })
                 return instance
             end
             local function textStack(parent, config, width, centered)
@@ -759,6 +765,7 @@ local UI = (function()
                 local layout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, stack)
                 local label = text(stack, (config.Parent and "  " or "") .. tostring(config.Title or ""), 13)
                 label.Name, label.LayoutOrder = "Title", 1
+                parent.SearchCaption = tostring(config.Title or "")
                 label.Size, label.AutomaticSize = UDim2.new(1, 0, 0, 0), Enum.AutomaticSize.Y
                 label.TextWrapped, label.TextTruncate, label.TextYAlignment = true, Enum.TextTruncate.None, Enum.TextYAlignment.Top
                 if centered then label.TextXAlignment = Enum.TextXAlignment.Center end
@@ -785,6 +792,12 @@ local UI = (function()
                 local label, layout = textStack(frame, config, width or 0.65, false)
                 fitRow(frame, layout, minimum, extra or 8)()
                 return frame, label
+            end
+            for _, entry in ipairs(pages) do
+                if entry.page == page then
+                    entry.title = string.lower(tostring(config.Title or "Page"))
+                    entry.searchRows, entry.searchSections = searchRows, searchSections
+                end
             end
             tab.Frame, tab.NavButton, tab.Title = page, nav, tostring(config.Title or "Page")
             function tab:Select() show(page) end
@@ -822,19 +835,33 @@ local UI = (function()
                 local switchEdge = outline(switch)
                 switchEdge.Color = colors.border
                 switchEdge.Transparency = 0.4
+                local KNOB_ON, KNOB_OFF = Color3.fromRGB(96, 214, 140), Color3.fromRGB(226, 84, 84)
+                local TRACK_ON, TRACK_OFF = Color3.fromRGB(24, 54, 40), Color3.fromRGB(56, 30, 32)
                 local dot = make("Frame", {
-                    BackgroundColor3 = colors.muted, BorderSizePixel = 0,
+                    Name = "Knob", BackgroundColor3 = KNOB_OFF, BorderSizePixel = 0,
                     Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(3, 3),
                 }, switch)
                 round(dot, 7)
                 local value = config.Value == true
                 local control = {}
-                local function render()
-                    dot.Position = value and UDim2.new(1, -17, 0, 3) or UDim2.fromOffset(3, 3)
-                    dot.BackgroundColor3 = value and Color3.fromRGB(248, 246, 246) or colors.muted
-                    switch.BackgroundColor3 = value and colors.accent or colors.recess
-                    switchEdge.Transparency = value and 0.45 or 0.4
+                local function render(instant)
+                    -- the knob carries the state: red off, green on, never white
+                    local target = value and UDim2.new(1, -17, 0, 3) or UDim2.fromOffset(3, 3)
+                    local tint = value and KNOB_ON or KNOB_OFF
+                    dot.BackgroundColor3 = tint
+                    switch.BackgroundColor3 = value and TRACK_ON or TRACK_OFF
+                    switchEdge.Color = tint
+                    switchEdge.Transparency = value and 0.45 or 0.5
                     switch.Size = UDim2.fromOffset(40, 20)
+                    if instant then
+                        dot.Position = target
+                    else
+                        local slid = pcall(function()
+                            TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad,
+                                Enum.EasingDirection.Out), { Position = target }):Play()
+                        end)
+                        if not slid then dot.Position = target end
+                    end
                 end
                 function control:Set(v, silent) value = v == true; render(); if not silent then callback(config, value) end end
                 function control:Get() return value end
@@ -842,8 +869,8 @@ local UI = (function()
                     if control.Disabled then return end
                     control:Set(not value)
                 end)
-                switch.MouseLeave:Connect(render)
-                render()
+                switch.MouseLeave:Connect(function() render(true) end)
+                render(true)
                 control.Frame, control.TitleLabel, control.Switch = frame, label, switch
                 function control:SetDisabled(state)
                     self.Disabled = state and true or false
@@ -1001,6 +1028,54 @@ local UI = (function()
                     return tostring(item)
                 end
 
+                local function avatarIdFor(item)
+                    local id
+                    if item ~= nil then
+                        local ok, value = pcall(function() return item.UserId end)
+                        if ok then id = tonumber(value) end
+                    end
+                    if id == nil and type(item) == "table" then
+                        id = tonumber(rawget(item, "UserId"))
+                    end
+                    if id and id > 0 and id < 10000000000 then return math.floor(id) end
+                    if type(item) == "string" then
+                        local printed = tonumber(string.match(item, "%((%d+)%)"))
+                        if printed and printed > 0 and printed < 10000000000 then return printed end
+                    end
+                    return nil
+                end
+
+                -- a TextButton cannot indent its own label, so an avatar row drops
+                -- the button text and draws the caption next to the head shot
+                local function decorateOption(option, item)
+                    local id = avatarIdFor(item)
+                    if not id then return end
+                    option.AutomaticSize = Enum.AutomaticSize.None
+                    option.Size = UDim2.new(1, 0, 0, 28)
+                    option.Text = ""
+                    local plate = make("Frame", {
+                        Name = "AvatarPlate", BackgroundColor3 = Color3.fromRGB(40, 25, 28),
+                        BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+                        Position = UDim2.new(0, 6, 0.5, 0), Size = UDim2.fromOffset(22, 22),
+                    }, option)
+                    round(plate, 11)
+                    local face = make("ImageLabel", {
+                        Name = "Avatar", BackgroundTransparency = 1, BorderSizePixel = 0,
+                        Position = UDim2.fromOffset(1, 1), Size = UDim2.fromOffset(20, 20),
+                        Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144",
+                    }, plate)
+                    round(face, 10)
+                    local caption = text(option, captionFor(item), 12, colors.text)
+                    caption.Name = "Caption"
+                    caption.Font = Enum.Font.Gotham
+                    caption.Position = UDim2.new(0, 34, 0, 0)
+                    caption.Size = UDim2.new(1, -40, 1, 0)
+                    caption.TextXAlignment = Enum.TextXAlignment.Left
+                    caption.TextYAlignment = Enum.TextYAlignment.Center
+                    caption.TextWrapped, caption.TextTruncate = true, Enum.TextTruncate.AtEnd
+                    option.CaptionLabel = caption
+                end
+
                 local function displayValue()
                     if multi then
                         local out = {}
@@ -1067,10 +1142,14 @@ local UI = (function()
                         option.Size = UDim2.new(1, 0, 0, 28)
                         option.TextSize, option.TextWrapped, option.TextTruncate = 12, true, Enum.TextTruncate.None
                         option.AutomaticSize = Enum.AutomaticSize.Y
+                        decorateOption(option, item)
                         if disabledSet[item] then
                             option.Active = false
                             option.BackgroundTransparency = 0.55
                             option.TextColor3 = colors.muted
+                            if option.CaptionLabel then
+                                option.CaptionLabel.TextColor3 = colors.muted
+                            end
                         else
                             option.Activated:Connect(function()
                                 if multi then
@@ -1086,6 +1165,9 @@ local UI = (function()
                         if multi and selected[item] then
                             option.BackgroundColor3 = colors.hover
                             option.TextColor3 = colors.silver
+                            if option.CaptionLabel then
+                                option.CaptionLabel.TextColor3 = colors.silver
+                            end
                         end
                     end
                 end
@@ -1506,14 +1588,32 @@ local UI = (function()
                 local frame = nextItem(make("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0 }, currentGroup()), PICKER_HEADER)
                 local label = text(frame, tostring(config.Title or "Color"), 12, colors.text)
                 label.Font = Enum.Font.Gotham
-                label.Position, label.Size = UDim2.fromOffset(5, 0), UDim2.new(1, -62, 1, 0)
+                label.Position, label.Size = UDim2.fromOffset(5, 0), UDim2.new(1, -118, 1, 0)
                 label.TextTruncate, label.TextYAlignment = Enum.TextTruncate.AtEnd, Enum.TextYAlignment.Center
                 local swatch = button(frame, "")
                 swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0.5), UDim2.new(1, -4, 0.5, 0), UDim2.fromOffset(44, 22)
                 round(swatch, 5)
+                swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0.5), UDim2.new(1, -5, 0.5, 0), UDim2.fromOffset(46, 24)
                 local swatchEdge = outline(swatch)
-                swatchEdge.Color = colors.border
-                swatchEdge.Transparency = 0.3
+                swatchEdge.Color = colors.silver
+                swatchEdge.Transparency = 0.45
+                -- plate behind the swatch: without it a dark picked colour read as
+                -- "nothing selected" once the card was closed
+                local swatchPlate = make("Frame", {
+                    Name = "SwatchPlate", BackgroundColor3 = Color3.fromRGB(18, 18, 20),
+                    BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -3, 0.5, 0), Size = UDim2.fromOffset(50, 28),
+                }, frame)
+                round(swatchPlate, 7)
+                swatchPlate.ZIndex = swatch.ZIndex - 1
+                swatch.ZIndex = swatchPlate.ZIndex + 1
+                local swatchHex = text(frame, "#ffffff", 11, colors.silver)
+                swatchHex.Name = "SwatchHex"
+                swatchHex.Font = Enum.Font.Code
+                swatchHex.AnchorPoint = Vector2.new(1, 0.5)
+                swatchHex.Position = UDim2.new(1, -58, 0.5, 0)
+                swatchHex.Size = UDim2.fromOffset(46, 16)
+                swatchHex.TextXAlignment = Enum.TextXAlignment.Right
                 local editor = make("Frame", {
                     Name = "Editor", BackgroundColor3 = colors.window, BorderSizePixel = 0,
                     Position = UDim2.new(0, 2, 0, PICKER_HEADER + 4), Size = UDim2.new(1, -4, 0, 0),
@@ -1550,6 +1650,20 @@ local UI = (function()
                 readout.LayoutOrder = 90
                 readout.Size = UDim2.new(1, 0, 0, PICKER_READOUT)
                 readout.TextTruncate = Enum.TextTruncate.AtEnd
+                local closeRow = make("Frame", {
+                    Name = "CloseRow", BackgroundTransparency = 1, BorderSizePixel = 0,
+                    Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 91,
+                }, editor)
+                local closePicker = button(closeRow, "Close")
+                closePicker.Font, closePicker.TextSize = Enum.Font.GothamMedium, 11
+                closePicker.TextColor3 = colors.silver
+                closePicker.BackgroundColor3 = colors.card
+                closePicker.Position, closePicker.Size = UDim2.new(1, -1, 0, 0), UDim2.fromOffset(60, 22)
+                round(closePicker, 5)
+                local closeEdge = outline(closePicker)
+                closeEdge.Color = colors.border
+                closeEdge.Transparency = 0.3
+                closePicker.Activated:Connect(function() control:Open(false) end)
                 local function syncRamps()
                     -- every ramp depends on channels other than its own, so all three are
                     -- rebuilt together: dragging Saturation used to leave Value stale
@@ -1567,11 +1681,15 @@ local UI = (function()
                 end
                 local function emit()
                     local picked = Color3.fromHSV(hue, sat, vib)
+                    local hex = ("#%02x%02x%02x"):format(
+                        math.floor(picked.R * 255 + 0.5), math.floor(picked.G * 255 + 0.5),
+                        math.floor(picked.B * 255 + 0.5))
                     swatch.BackgroundColor3 = picked
                     swatch.BackgroundTransparency = 1 - alpha
-                    readout.Text = ("#%02x%02x%02x  %d%%"):format(
-                        math.floor(picked.R * 255 + 0.5), math.floor(picked.G * 255 + 0.5),
-                        math.floor(picked.B * 255 + 0.5), math.floor(alpha * 100 + 0.5))
+                    swatchHex.Text = hex
+                    swatchHex.TextColor3 = (sat < 0.2 and vib < 0.35) and colors.silver or picked
+                    readout.Text = hex .. "  " .. math.floor(alpha * 100 + 0.5) .. "%"
+
                     if type(config.Callback) == "function" then
                         local ok, err = pcall(config.Callback, picked, 1 - alpha)
                         if not ok then warn("[VALKYRIE UI] " .. tostring(config.Title) .. ": " .. tostring(err)) end
@@ -1600,7 +1718,11 @@ local UI = (function()
                 editor.Size = UDim2.new(1, -4, 0, pickerHeight() - PICKER_HEADER - 4)
 
                 function control:Open(state)
-                    editor.Visible = state == nil and not editor.Visible or (state and true or false)
+                    if state == nil then
+                        editor.Visible = not editor.Visible
+                    else
+                        editor.Visible = state and true or false
+                    end
                     frame.Size = UDim2.new(1, 0, 0, editor.Visible and pickerHeight() or PICKER_HEADER)
                     placeAll()
                     tab:Invalidate()
@@ -1631,9 +1753,28 @@ local UI = (function()
                 function control:SetTitle(newText) label.Text = tostring(newText or "") end
                 swatch.Activated:Connect(function()
                     if control.Disabled then return end
-                    control:Open()
+                    control:Open(not editor.Visible)
                 end)
-                control:SetColor(config.Value or config.Default or Color3.fromRGB(255, 255, 255), config.Transparency or 0)
+                local function setColor(picked, transparency)
+                    if typeof(picked) == "Color3" then
+                        hue, sat, vib = picked:ToHSV()
+                    end
+                    alpha = math.clamp(1 - (tonumber(transparency) or 0), 0, 1)
+                    syncRamps()
+                    placeAll()
+                    swatch.BackgroundColor3 = Color3.fromHSV(hue, sat, vib)
+                    swatch.BackgroundTransparency = 1 - alpha
+                    emit()
+                end
+                control.SetColor = function(_, picked, transparency)
+                    setColor(picked, transparency)
+                end
+                local seeded = config.Value or config.Default or Color3.fromRGB(255, 255, 255)
+                hue, sat, vib = seeded:ToHSV()
+                alpha = math.clamp(1 - (tonumber(config.Transparency) or 0), 0, 1)
+                syncRamps()
+                placeAll()
+                setColor(seeded, config.Transparency or 0)
                 control:Open(false)
                 return control
             end
@@ -1786,7 +1927,67 @@ local UI = (function()
         window.FPSLabel = fpsLabel
         window.FooterLabel = footer
         window.Pages = pages
+        local searchBadge = text(search, "", 10, colors.muted)
+        searchBadge.Name = "SearchBadge"
+        searchBadge.AnchorPoint = Vector2.new(1, 0.5)
+        searchBadge.Position = UDim2.new(1, -6, 0.5, 0)
+        searchBadge.Size = UDim2.fromOffset(46, 14)
+        searchBadge.TextXAlignment = Enum.TextXAlignment.Right
+        search.PlaceholderText = "Search all pages"
+
+        local function applySearch()
+            local needle = string.lower(string.match(tostring(search.Text or ""), "^%s*(.-)%s*$") or "")
+            local bestPage, bestCount = nil, 0
+            local grandTotal = 0
+            for _, entry in ipairs(pages) do
+                local rows, sections = entry.searchRows, entry.searchSections
+                if rows then
+                    local counts = {}
+                    for _, section in ipairs(sections) do
+                        section.hits = 0
+                        counts[section.frame] = 0
+                    end
+                    for _, rowEntry in ipairs(rows) do
+                        local frame = rowEntry.frame
+                        local caption = frame.SearchCaption
+                        -- rows without a caption of their own (dividers, sub-tab
+                        -- panels) are structure, not results, so they stay put
+                        local keep = caption == nil or needle == ""
+                            or string.find(string.lower(tostring(caption)), needle, 1, true) ~= nil
+                        if keep then
+                            if rowEntry.shown ~= nil then
+                                frame.Visible = rowEntry.shown and true or false
+                                rowEntry.shown = nil
+                            end
+                            if needle ~= "" then
+                                entry.hits = (entry.hits or 0) + 1
+                                if counts[frame.Parent] ~= nil then
+                                    counts[frame.Parent] = counts[frame.Parent] + 1
+                                end
+                            end
+                        else
+                            if rowEntry.shown == nil then rowEntry.shown = frame.Visible end
+                            frame.Visible = false
+                        end
+                    end
+                    for _, section in ipairs(sections) do
+                        local named = needle ~= "" and string.find(section.title, needle, 1, true) ~= nil
+                        if named then section.hits = section.hits + 1 end
+                        section.frame.Visible = needle == "" or named or counts[section.frame] > 0
+                    end
+                end
+                local titled = needle ~= "" and string.find(entry.title or "", needle, 1, true) ~= nil
+                entry.nav.Visible = needle == "" or titled or (entry.hits or 0) > 0
+                grandTotal = grandTotal + (entry.hits or 0)
+                if (entry.hits or 0) > bestCount then bestPage, bestCount = entry.page, entry.hits end
+            end
+            for _, entry in ipairs(pages) do entry.hits = 0 end
+            searchBadge.Text = (needle == "" and "" or tostring(grandTotal) .. " hit" .. (grandTotal == 1 and "" or "s"))
+            if needle ~= "" and bestPage then show(bestPage) end
+        end
+        search:GetPropertyChangedSignal("Text"):Connect(applySearch)
         window.SearchBox = search
+        window.ApplySearch = applySearch
         window.Info = options
         if options.Footer ~= nil then footer.Text = tostring(options.Footer) end
         function window:SetBackgroundImage(imageId)
@@ -7856,7 +8057,7 @@ do
 								bundle.AdminImmune[player] = nil
 							end)
 
-							local function commit(arg, params, request)
+							local function measure(arg, params, request)
 								local ticket = ReplicatedStorage
 								local waitForChild = ticket.WaitForChild
 								local signature
@@ -7872,17 +8073,17 @@ do
 							end
 
 							context = {
-								SetNetworkOwner = commit("Grab", "SetNetworkOwner"),
-								CreateGrabLine = commit("Grab", "CreateGrabLine"),
-								DestroyGrabLine = commit("Grab", "DestroyGrabLine"),
-								StickyPartEvent = commit("Player", "StickyPartEvent"),
-								SpawnToy = commit("MenuToys", "SpawnToyRemoteFunction", true),
-								DestroyToy = commit("MenuToys", "DestroyToy", true),
-								Struggle = commit("Character", "Struggle"),
-								RagdollRemote = commit("Character", "RagdollRemote"),
-								UseFood = commit("Hold", "Use"),
-								Explode = commit("Bomb", "BombExplode"),
-								Packet = commit("Grab", "ExtendGrabLine"),
+								SetNetworkOwner = measure("Grab", "SetNetworkOwner"),
+								CreateGrabLine = measure("Grab", "CreateGrabLine"),
+								DestroyGrabLine = measure("Grab", "DestroyGrabLine"),
+								StickyPartEvent = measure("Player", "StickyPartEvent"),
+								SpawnToy = measure("MenuToys", "SpawnToyRemoteFunction", true),
+								DestroyToy = measure("MenuToys", "DestroyToy", true),
+								Struggle = measure("Character", "Struggle"),
+								RagdollRemote = measure("Character", "RagdollRemote"),
+								UseFood = measure("Hold", "Use"),
+								Explode = measure("Bomb", "BombExplode"),
+								Packet = measure("Grab", "ExtendGrabLine"),
 							}
 
 							if waypoints then
@@ -8008,15 +8209,15 @@ do
 								while true do
 									ticket.Event:Wait()
 									local timer = locked
-									local origin
+									local stream
 
 									if locked then
-										origin = timer
+										stream = timer
 									else
-										origin = params()
+										stream = params()
 									end
 
-									if not origin then
+									if not stream then
 										continue
 									end
 									break
@@ -8242,13 +8443,13 @@ do
 								end
 
 								task.spawn(function()
-									local timer, origin = system.LoadCustomAsset(match, "Valkyrie" .. params, whisper)
+									local timer, stream = system.LoadCustomAsset(match, "Valkyrie" .. params, whisper)
 
 									if ticket ~= customAssets.Requests[params] or locked then
-										timer = timer and origin
+										timer = timer and stream
 
 										if timer then
-											system.ClearCustomAsset(origin)
+											system.ClearCustomAsset(stream)
 										end
 
 										return
@@ -8256,14 +8457,14 @@ do
 
 									if not timer then
 										local letter = params:gsub("(%l)(%u)", "%1 %2")
-										local anchor = dispatch
-										local scriptText = ("Couldn't load the %*: %*."):format(letter:lower(), origin)
-										anchor(scriptText)
+										local shadow = dispatch
+										local scriptText = ("Couldn't load the %*: %*."):format(letter:lower(), stream)
+										shadow(scriptText)
 										return
 									end
 
 									system.ClearCustomAsset(params)
-									customAssets.Files[params] = origin
+									customAssets.Files[params] = stream
 									response(timer, true)
 								end)
 							end
@@ -8378,10 +8579,10 @@ do
 								bodyGyro = nil
 							end
 
-							local ticket, timer, origin = system.Char()
+							local ticket, timer, stream = system.Char()
 
-							if origin then
-								origin.PlatformStand = false
+							if stream then
+								stream.PlatformStand = false
 							end
 						end
 
@@ -8615,10 +8816,10 @@ do
 							local ticket = nil
 
 							for _, timer in pairs(bundle.PlayerList) do
-								local origin, anchor = system.Char(timer)
+								local stream, shadow = system.Char(timer)
 
-								if anchor then
-									local magnitude = (anchor.Position - arg.Position).Magnitude
+								if shadow then
+									local magnitude = (shadow.Position - arg.Position).Magnitude
 
 									if magnitude < huge then
 										huge = magnitude
@@ -8938,8 +9139,8 @@ do
 					end
 
 					system.Grab = function(arg, params)
-						local ticket, timer, origin = system.Char()
-						if not timer or not origin or origin.Health == 0 or not arg or not arg.Parent or not arg:IsA("BasePart") then
+						local ticket, timer, stream = system.Char()
+						if not timer or not stream or stream.Health == 0 or not arg or not arg.Parent or not arg:IsA("BasePart") then
 							return
 						end
 						local frames = (params or timer.CFrame) * CFrame.new(0, 1.593, 0)
@@ -8953,10 +9154,10 @@ do
 					end
 
 					system.SNO = function(arg, params, request)
-						local ticket, timer, origin = system.Char()
+						local ticket, timer, stream = system.Char()
 						local head = ticket and ticket:FindFirstChild("Head")
-						local ragdolled = origin and origin:FindFirstChild("Ragdolled")
-						if not (head and ragdolled and timer and origin and origin.Health > 0) then
+						local ragdolled = stream and stream:FindFirstChild("Ragdolled")
+						if not (head and ragdolled and timer and stream and stream.Health > 0) then
 							return false
 						end
 
@@ -8982,24 +9183,24 @@ do
 						end
 
 						local forced = arg.Name == "HumanoidRootPart" or arg.Name == "Torso"
-						local anchor = nil
+						local shadow = nil
 
 						if forced then
-							local stream = Players:FindFirstChild(arg.Parent.Name)
-							anchor = nil
+							local mirror = Players:FindFirstChild(arg.Parent.Name)
+							shadow = nil
 
-							if stream then
-								local shadow, mirror, pulse = system.Char(stream)
-								if not pulse or pulse.Health == 0 then
+							if mirror then
+								local pulse, trace, probe = system.Char(mirror)
+								if not probe or probe.Health == 0 then
 									return false
 								end
-								local inPlot2 = stream:FindFirstChild("InPlot")
+								local inPlot2 = mirror:FindFirstChild("InPlot")
 								inPlot2 = inPlot2 and inPlot2.Value == true
-								anchor = nil
+								shadow = nil
 
 								if inPlot2 then
-									anchor = system.BreakPlot(stream)
-									if not anchor then
+									shadow = system.BreakPlot(mirror)
+									if not shadow then
 										return false
 									end
 								end
@@ -9008,7 +9209,7 @@ do
 
 						bundle.States.Owning = true
 
-						local function commit()
+						local function measure()
 							cframe2 = timer.CFrame
 							cframe = head.CFrame
 							cframe3 = timer.CFrame
@@ -9026,7 +9227,7 @@ do
 							end)
 						end
 
-						local function refresh()
+						local function broadcast()
 							RunService:UnbindFromRenderStep("RSCClient")
 
 							if connection then
@@ -9040,37 +9241,37 @@ do
 
 						local ok, result = pcall(function()
 							if hidden then
-								commit()
+								measure()
 							end
 
 							params = params or 0.65
 							local now3 = tick()
 
-							while not locked and arg.Parent and not system.IsPartOwner(arg) and origin.Health ~= 0 and timer.Parent and (not request or request()) and tick() - now3 < params do
+							while not locked and arg.Parent and not system.IsPartOwner(arg) and stream.Health ~= 0 and timer.Parent and (not request or request()) and tick() - now3 < params do
 								if hidden then
 									cframe3 = system.PredictCFrame(arg) - Vector3.new(0, 22, 0)
 								end
 
 								RunService.Heartbeat:Wait()
 								local grab = system.Grab
-								local stream
+								local mirror
 
 								if hidden then
-									stream = cframe3
+									mirror = cframe3
 								else
-									stream = nil
+									mirror = nil
 								end
 
-								grab(arg, stream)
+								grab(arg, mirror)
 							end
 						end)
 
 						if hidden then
-							pcall(refresh)
+							pcall(broadcast)
 						end
 
-						if anchor then
-							task.delay(1, system.DestroyToy, anchor)
+						if shadow then
+							task.delay(1, system.DestroyToy, shadow)
 						end
 
 						bundle.States.Owning = false
@@ -9105,7 +9306,7 @@ do
 					end
 
 					do
-						local function commit(arg)
+						local function measure(arg)
 							return #tostring(arg) / 1000000
 						end
 
@@ -9162,7 +9363,7 @@ do
 							local lastSize = #signature
 							local preview = string.sub(signature, 1, 15)
 							local ticket = system.FormatPlayer(arg)
-							local notice = string.format("%.2f", commit(signature))
+							local notice = string.format("%.2f", measure(signature))
 							local whisper
 
 							if request == "CGL" then
@@ -9516,29 +9717,29 @@ end
 								local inPlot2 = timer:FindFirstChild("InPlot")
 
 								if not (inPlot2 and inPlot2.Value) then
-									local origin = timer.Character:FindFirstChild(aimSettings.TargetPart)
+									local stream = timer.Character:FindFirstChild(aimSettings.TargetPart)
 									local humanoid = timer.Character:FindFirstChild("Humanoid")
 
-									if origin and humanoid and humanoid.Health > 0 then
-										local anchor, stream = worldToViewportPoint(currentCamera, origin.Position)
+									if stream and humanoid and humanoid.Health > 0 then
+										local shadow, mirror = worldToViewportPoint(currentCamera, stream.Position)
 
-										if stream then
-											local span = anchor.X - x
-											local rounds = anchor.Y - y
+										if mirror then
+											local span = shadow.X - x
+											local rounds = shadow.Y - y
 
 											if span * span + rounds * rounds <= frames then
 												local character2 = timer.Character
 												aimRaycastFilter[1] = character
 												aimRaycastFilter[2] = character2
 												aimRaycastParams.FilterDescendantsInstances = aimRaycastFilter
-												local position3 = origin.Position
+												local position3 = stream.Position
 
 												if not workspace:Raycast(position, position3 - position, aimRaycastParams) then
 													local bursts = position2 - position3
-													local shadow = bursts:Dot(bursts)
+													local pulse = bursts:Dot(bursts)
 
-													if shadow < huge and shadow <= spread then
-														huge = shadow
+													if pulse < huge and pulse <= spread then
+														huge = pulse
 														ticket = timer
 													end
 												end
@@ -9636,10 +9837,10 @@ end
 					do
 						local ticket = nil
 						local timer = nil
-						local origin = nil
-						local anchor = nil
 						local stream = nil
 						local shadow = nil
+						local mirror = nil
+						local pulse = nil
 
 						local function createPart(name)
 							local part4 = Instance.new("Part")
@@ -9656,10 +9857,10 @@ end
 							return part4
 						end
 
-						local function commit(arg, params, request)
-							local mirror = createPart(arg)
-							mirror.Size = Vector3.one * 0.05
-							mirror.Transparency = 1
+						local function measure(arg, params, request)
+							local trace = createPart(arg)
+							trace.Size = Vector3.one * 0.05
+							trace.Transparency = 1
 							local catalog = {}
 							local settings = {}
 
@@ -9670,7 +9871,7 @@ end
 									local frames = (pass - 1) / 24 * 3.1415926535897931 * 2
 									local spread = math.cos(frames) * params
 									local span = math.sin(frames) * params
-									local attachment = Instance.new("Attachment", mirror)
+									local attachment = Instance.new("Attachment", trace)
 									local vector
 
 									if i == 1 then
@@ -9687,11 +9888,11 @@ end
 								end
 
 								for pass = 1, 24 do
-									local beam = Instance.new("Beam", mirror)
-									local pulse = runtime[pass]
-									local trace = runtime[pass % 24 + 1]
-									beam.Attachment0 = pulse
-									beam.Attachment1 = trace
+									local beam = Instance.new("Beam", trace)
+									local probe = runtime[pass]
+									local layer = runtime[pass % 24 + 1]
+									beam.Attachment0 = probe
+									beam.Attachment1 = layer
 									local colorSequence = ColorSequence.new(request)
 									local numberSequence = NumberSequence.new(0.5)
 									beam.Color = colorSequence
@@ -9707,57 +9908,57 @@ end
 								end
 							end
 
-							return mirror, catalog, settings
+							return trace, catalog, settings
 						end
 
 						system.UpdateAuraVisuals = function()
-							local mirror
-							mirror, mirror = system.Char()
-							if not mirror then
+							local trace
+							trace, trace = system.Char()
+							if not trace then
 								return
 							end
 
 							if ticket then
-								ticket.CFrame = CFrame.new(mirror.Position)
+								ticket.CFrame = CFrame.new(trace.Position)
 							end
 
 							if timer then
-								timer.CFrame = CFrame.new(mirror.Position)
+								timer.CFrame = CFrame.new(trace.Position)
 							end
 						end
 
 						system.UpdateAuraVisualSettings = function()
-							local function refresh(arg, params, request, response)
-								local mirror = ipairs
+							local function broadcast(arg, params, request, response)
+								local trace = ipairs
 								params = params or {}
 
-								for _, pulse in mirror(params) do
-									pulse.Color = ColorSequence.new(response)
+								for _, probe in trace(params) do
+									probe.Color = ColorSequence.new(response)
 								end
 
-								local pulse = ipairs
+								local probe = ipairs
 								arg = arg or {}
 
-								for _, trace in pulse(arg) do
-									local frames = math.cos(trace[3]) * request
-									local spread = math.sin(trace[3]) * request
-									local probe = trace[1]
+								for _, layer in probe(arg) do
+									local frames = math.cos(layer[3]) * request
+									local spread = math.sin(layer[3]) * request
+									local factor = layer[1]
 									local vector
 
-									if trace[2] == 1 then
+									if layer[2] == 1 then
 										vector = Vector3.new(frames, spread, 0)
-									elseif trace[2] == 2 then
+									elseif layer[2] == 2 then
 										vector = Vector3.new(frames, 0, spread)
 									else
 										vector = Vector3.new(0, frames, spread)
 									end
 
-									probe.Position = vector
+									factor.Position = vector
 								end
 							end
 
-							refresh(origin, anchor, ledger.AuraDistance, bundle.AuraVisualSettings.AuraColor)
-							refresh(stream, shadow, ledger.ToyAuraDistance, bundle.AuraVisualSettings.ToyAuraColor)
+							broadcast(stream, shadow, ledger.AuraDistance, bundle.AuraVisualSettings.AuraColor)
+							broadcast(mirror, pulse, ledger.ToyAuraDistance, bundle.AuraVisualSettings.ToyAuraColor)
 						end
 
 						system.RefreshAuraVisuals = function()
@@ -9771,39 +9972,39 @@ end
 								timer = nil
 							end
 
-							origin = nil
-							anchor = nil
 							stream = nil
 							shadow = nil
+							mirror = nil
+							pulse = nil
 
 							if records.AuraVisualizer and records.Aura then
-								local AuraRadius, mirror, pulse = commit("AuraRadius", ledger.AuraDistance, bundle.AuraVisualSettings.AuraColor)
+								local AuraRadius, trace, probe = measure("AuraRadius", ledger.AuraDistance, bundle.AuraVisualSettings.AuraColor)
 								ticket = AuraRadius
-								origin = mirror
-								anchor = pulse
+								stream = trace
+								shadow = probe
 							end
 
 							if records.ToyAuraVisualizer and records.ToyAuras then
-								local ToyAuraRadius, mirror, pulse = commit("ToyAuraRadius", ledger.ToyAuraDistance, bundle.AuraVisualSettings.ToyAuraColor)
+								local ToyAuraRadius, trace, probe = measure("ToyAuraRadius", ledger.ToyAuraDistance, bundle.AuraVisualSettings.ToyAuraColor)
 								timer = ToyAuraRadius
-								stream = mirror
-								shadow = pulse
+								mirror = trace
+								pulse = probe
 							end
 
 							system.UpdateAuraVisualSettings()
 							system.UpdateAuraVisuals()
 							local setRuntimeConnection = system.SetRuntimeConnection
 							local renderStepped = RunService.RenderStepped
-							local mirror = ticket
-							local pulse
+							local trace = ticket
+							local probe
 
 							if ticket then
-								pulse = mirror
+								probe = trace
 							else
-								pulse = timer
+								probe = timer
 							end
 
-							setRuntimeConnection("AuraVisuals", renderStepped, pulse, system.UpdateAuraVisuals)
+							setRuntimeConnection("AuraVisuals", renderStepped, probe, system.UpdateAuraVisuals)
 						end
 					end
 				end
@@ -9821,8 +10022,8 @@ end
 					if locked or not aimSettings.TriggerbotEnabled or UserInputService:GetFocusedTextBox() or workspace:FindFirstChild("GrabParts") then
 						return
 					end
-					local ticket, timer, origin = system.Char()
-					if not (timer and origin and origin.Health > 0) then
+					local ticket, timer, stream = system.Char()
+					if not (timer and stream and stream.Health > 0) then
 						return
 					end
 					local instance
@@ -9851,19 +10052,19 @@ end
 					if not playerFromCharacter or playerFromCharacter == localPlayer or system.IsProtectedPlayer(playerFromCharacter, true) or records.SilentAim and not system.IsSilentAimTarget(playerFromCharacter) then
 						return
 					end
-					local anchor, stream, shadow = system.Char(playerFromCharacter)
-					if shadow and shadow.Health > 0 then
+					local shadow, mirror, pulse = system.Char(playerFromCharacter)
+					if pulse and pulse.Health > 0 then
 						return playerFromCharacter
 					end
 				end
 
 				system.PlayTriggerTrick = function(arg, params)
 					local aimSettings = bundle.AimSettings
-					local ticket, timer, origin = system.Char()
-					local anchor, stream, shadow = system.Char(params)
+					local ticket, timer, stream = system.Char()
+					local shadow, mirror, pulse = system.Char(params)
 					local currentCamera2 = workspace.CurrentCamera
 					local triggerTrick = aimSettings.TriggerTrick
-					if not (timer and origin and origin.Health > 0 and currentCamera2 and stream and shadow and shadow.Health > 0) then
+					if not (timer and stream and stream.Health > 0 and currentCamera2 and mirror and pulse and pulse.Health > 0) then
 						return false
 					end
 					local cFrame2 = currentCamera2.CFrame
@@ -9871,7 +10072,7 @@ end
 					local frames = 0
 					local position = timer.Position
 					local rotation = timer.CFrame.Rotation
-					local autoRotate = origin.AutoRotate
+					local autoRotate = stream.AutoRotate
 					local spread
 
 					if triggerTrick == "720 Spin" then
@@ -9880,43 +10081,43 @@ end
 						spread = 1
 					end
 
-					local mirror = spread
-					local span = 0.175 * mirror / math.clamp(aimSettings.TriggerTrickSpeed, 0.75, 2)
+					local trace = spread
+					local span = 0.175 * trace / math.clamp(aimSettings.TriggerTrickSpeed, 0.75, 2)
 
 					local ok, result = pcall(function()
 						aimSettings.TriggerSpinning = true
-						local pulse = origin
+						local probe = stream
 						currentCamera2.CameraType = Enum.CameraType.Scriptable
-						pulse.AutoRotate = false
+						probe.AutoRotate = false
 
 						repeat
 							frames += RunService.RenderStepped:Wait()
-							if locked or origin.Health <= 0 or not aimSettings.TriggerbotEnabled or not aimSettings.TriggerTricks or aimSettings.TriggerVersion ~= arg or localPlayer.Character ~= ticket or workspace:FindFirstChild("GrabParts") then
+							if locked or stream.Health <= 0 or not aimSettings.TriggerbotEnabled or not aimSettings.TriggerTricks or aimSettings.TriggerVersion ~= arg or localPlayer.Character ~= ticket or workspace:FindFirstChild("GrabParts") then
 								return false
 							end
 
-							if workspace.CurrentCamera ~= currentCamera2 or params.Character ~= anchor or not stream.Parent or shadow.Health <= 0 then
+							if workspace.CurrentCamera ~= currentCamera2 or params.Character ~= shadow or not mirror.Parent or pulse.Health <= 0 then
 								return false
 							end
 
-							if UserInputService:GetFocusedTextBox() or system.IsProtectedPlayer(params, true) or records.SilentAim and not system.IsSilentAimTarget(params) or (stream.Position - timer.Position).Magnitude > aimSettings.TriggerDist then
+							if UserInputService:GetFocusedTextBox() or system.IsProtectedPlayer(params, true) or records.SilentAim and not system.IsSilentAimTarget(params) or (mirror.Position - timer.Position).Magnitude > aimSettings.TriggerDist then
 								return false
 							end
 							local rounds = math.min(frames / span, 1)
 							local bursts = cFrame2.Position + timer.Position - position
-							if (stream.Position - bursts).Magnitude < 0.001 then
+							if (mirror.Position - bursts).Magnitude < 0.001 then
 								return false
 							end
-							local trace = cFrame2.Rotation:Lerp(CFrame.lookAt(bursts, stream.Position).Rotation, rounds)
+							local layer = cFrame2.Rotation:Lerp(CFrame.lookAt(bursts, mirror.Position).Rotation, rounds)
 							local marks
 
 							if triggerTrick == "180 Flick" then
 								marks = math.sin(rounds * 3.1415926535897931) * 3.1415926535897931
 							else
-								marks = rounds * 3.1415926535897931 * 2 * mirror
+								marks = rounds * 3.1415926535897931 * 2 * trace
 							end
 
-							currentCamera2.CFrame = CFrame.new(bursts) * CFrame.Angles(0, marks, 0) * trace
+							currentCamera2.CFrame = CFrame.new(bursts) * CFrame.Angles(0, marks, 0) * layer
 							local peaks = currentCamera2.CFrame.LookVector * Vector3.new(1, 0, 1)
 
 							if peaks.Magnitude > 0.001 then
@@ -9929,8 +10130,8 @@ end
 
 					aimSettings.TriggerSpinning = false
 
-					if origin.Parent then
-						origin.AutoRotate = autoRotate
+					if stream.Parent then
+						stream.AutoRotate = autoRotate
 					end
 
 					if not (ok and result) and timer.Parent then
@@ -10092,25 +10293,25 @@ end
 					end
 					local ticket, timer = system.Char(arg)
 					local silentAimState = bundle.SilentAimState
-					local origin = silentAimState.Players[arg]
+					local stream = silentAimState.Players[arg]
 					local hidden = records.SilentAim and not silentAimState.RaycastActive and system.IsSilentAimTarget(arg)
 
-					if origin and (not hidden or origin.Root ~= timer) then
-						if origin.Root.Parent then
-							origin.Root.Size = origin.Size
-							origin.Root.CustomPhysicalProperties = origin.Physics
-							origin.Root.CanCollide = origin.CanCollide
+					if stream and (not hidden or stream.Root ~= timer) then
+						if stream.Root.Parent then
+							stream.Root.Size = stream.Size
+							stream.Root.CustomPhysicalProperties = stream.Physics
+							stream.Root.CanCollide = stream.CanCollide
 						end
 
 						silentAimState.Players[arg] = nil
-						origin = nil
+						stream = nil
 					end
 
 					if not timer or not hidden then
 						return
 					end
 
-					if not origin or origin.Root ~= timer then
+					if not stream or stream.Root ~= timer then
 						silentAimState.Players[arg] = {
 							Root = timer,
 							Size = timer.Size,
@@ -10187,22 +10388,22 @@ end
 
 					for _, timer in ipairs(bundle.PlayerList) do
 						if system.IsSilentAimTarget(timer) then
-							local origin, anchor, stream = system.Char(timer)
+							local stream, shadow, mirror = system.Char(timer)
 
-							if anchor and stream and stream.Health > 0 then
-								local shadow, mirror = currentCamera2:WorldToViewportPoint(anchor.Position)
+							if shadow and mirror and mirror.Health > 0 then
+								local pulse, trace = currentCamera2:WorldToViewportPoint(shadow.Position)
 
-								if mirror then
-									local span = shadow.X - frames.X
-									local rounds = shadow.Y - frames.Y
+								if trace then
+									local span = pulse.X - frames.X
+									local rounds = pulse.Y - frames.Y
 									local bursts = span * span + rounds * rounds
-									local marks = anchor.Position - request
+									local marks = shadow.Position - request
 									local magnitude = marks.Magnitude
 
-									if bursts <= spread and magnitude > 0.001 and magnitude <= arg + anchor.Size.Magnitude / 2 then
-										local hit = workspace:Raycast(request, marks.Unit * math.min(arg, magnitude + anchor.Size.Magnitude / 2), params)
+									if bursts <= spread and magnitude > 0.001 and magnitude <= arg + shadow.Size.Magnitude / 2 then
+										local hit = workspace:Raycast(request, marks.Unit * math.min(arg, magnitude + shadow.Size.Magnitude / 2), params)
 
-										if hit and hit.Instance:IsDescendantOf(origin) then
+										if hit and hit.Instance:IsDescendantOf(stream) then
 											spread = bursts
 											ticket = hit
 										end
@@ -10270,11 +10471,11 @@ end
 							local ok2, hit = pcall(system.GetSilentAimHit, value.Magnitude, value2, timer)
 
 							if ok2 and hit then
-								local origin = silentAimState
-								local anchor = silentAimState
+								local stream = silentAimState
+								local shadow = silentAimState
 								local now3 = os.clock()
-								origin.Hit = hit
-								anchor.HitTime = now3
+								stream.Hit = hit
+								shadow.HitTime = now3
 								return hit
 							end
 
@@ -10284,13 +10485,13 @@ end
 								silentAimState.Dirty = true
 							end
 
-							local origin = workspace.Raycast(params, table.unpack(ticket, 1, ticket.n))
-							local anchor = silentAimState
-							local stream = silentAimState
+							local stream = workspace.Raycast(params, table.unpack(ticket, 1, ticket.n))
+							local shadow = silentAimState
+							local mirror = silentAimState
 							local now3 = os.clock()
-							anchor.Hit = origin
-							stream.HitTime = now3
-							return origin
+							shadow.Hit = stream
+							mirror.HitTime = now3
+							return stream
 						end
 
 						if newcclosure then
@@ -10435,23 +10636,23 @@ end
 							local position = humanoidRootPart.Position
 
 							if (timer:GetPivot().Position - position).Magnitude < 10 then
-								local origin = system.FindNicePart(timer)
+								local stream = system.FindNicePart(timer)
 
-								if origin then
+								if stream then
 									system.ToggleCollisions(timer, false)
-									system.Grab(origin)
+									system.Grab(stream)
 
 									if not timer:FindFirstChild("StickyPart") then
-										if not origin:FindFirstChild("RscBV") then
+										if not stream:FindFirstChild("RscBV") then
 											local bodyVelocity2 = Instance.new("BodyVelocity")
 											bodyVelocity2.Velocity = Vector3.new(0, -50000, 0)
 											bodyVelocity2.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 											bodyVelocity2.Name = "RscBV"
-											bodyVelocity2.Parent = origin
+											bodyVelocity2.Parent = stream
 										end
 
 										system.PivotTo(timer, CFrame.new(0, -50000, 0))
-										task.delay(1, system.RNO, origin)
+										task.delay(1, system.RNO, stream)
 									end
 								end
 							end
@@ -10464,9 +10665,9 @@ end
 					if hidden and records.GucciAntiGrab then
 						return dispatch("Can't break limbs while in Gucci!")
 					end
-					local ticket, timer, origin = system.Char(arg)
-					local ragdolled = origin and origin:FindFirstChild("Ragdolled")
-					if not (timer and origin and origin.Health ~= 0 and ragdolled) then
+					local ticket, timer, stream = system.Char(arg)
+					local ragdolled = stream and stream:FindFirstChild("Ragdolled")
+					if not (timer and stream and stream.Health ~= 0 and ragdolled) then
 						return
 					end
 					local children = ticket:GetChildren()
@@ -10524,9 +10725,9 @@ end
 						system.Grab(timer)
 						task.wait()
 
-						for _, anchor in children, nil, nil do
-							if anchor.Parent then
-								system.ResetVelocity(anchor)
+						for _, shadow in children, nil, nil do
+							if shadow.Parent then
+								system.ResetVelocity(shadow)
 							end
 						end
 
@@ -10535,7 +10736,7 @@ end
 						workspace.FallenPartsDestroyHeight = -10000
 						system.Teleport(timer, CFrame.new(0, -11000, 0))
 						task.wait()
-						local anchor = workspace
+						local shadow = workspace
 						local fallenPartsDestroyHeight2
 
 						if records.DestroyVoid then
@@ -10544,22 +10745,22 @@ end
 							fallenPartsDestroyHeight2 = -100
 						end
 
-						anchor.FallenPartsDestroyHeight = fallenPartsDestroyHeight2
+						shadow.FallenPartsDestroyHeight = fallenPartsDestroyHeight2
 
 						if timer.Parent then
 							system.Teleport(timer, cFrame2)
 
-							for _, stream in children, nil, nil do
-								if stream.Parent then
-									system.ResetVelocity(stream)
+							for _, mirror in children, nil, nil do
+								if mirror.Parent then
+									system.ResetVelocity(mirror)
 								end
 							end
 
 							RunService.Heartbeat:Wait()
 
-							for _, stream in children, nil, nil do
-								if stream.Parent then
-									system.ResetVelocity(stream)
+							for _, mirror in children, nil, nil do
+								if mirror.Parent then
+									system.ResetVelocity(mirror)
 								end
 							end
 
@@ -10571,25 +10772,25 @@ end
 				end
 
 				system.UpdateWalkSpeed = function(arg)
-					local ticket, timer, origin = system.Char()
+					local ticket, timer, stream = system.Char()
 					local humanoidCreature = parent and parent:FindFirstChild("HumanoidCreature")
 
-					if origin and origin.Parent and origin.Health > 0 then
+					if stream and stream.Parent and stream.Health > 0 then
 						if humanoidCreature then
 							humanoidCreature.WalkSpeed = ledger.WalkSpeed
 							return
 						end
 
-						if origin.MoveDirection.Magnitude > 0 then
-							ticket:TranslateBy(origin.MoveDirection * ledger.WalkSpeed * arg)
+						if stream.MoveDirection.Magnitude > 0 then
+							ticket:TranslateBy(stream.MoveDirection * ledger.WalkSpeed * arg)
 						end
 					end
 				end
 
 				system.UpdateFlight = function()
-					local ticket, timer, origin = system.Char()
+					local ticket, timer, stream = system.Char()
 
-					if not (ticket and timer and origin and origin.Health > 0) then
+					if not (ticket and timer and stream and stream.Health > 0) then
 						if bodyVelocity or bodyGyro then
 							system.StopFly()
 						end
@@ -10602,8 +10803,8 @@ end
 						system.StartFly(timer)
 					end
 
-					if not origin.Sit then
-						origin.PlatformStand = true
+					if not stream.Sit then
+						stream.PlatformStand = true
 					end
 
 					local frames = 0
@@ -10637,11 +10838,11 @@ end
 					end
 
 					if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
-						local anchor = record
+						local shadow = record
 						local ControlModule
 
 						if record then
-							ControlModule = anchor
+							ControlModule = shadow
 						else
 							ControlModule = require(localPlayer.PlayerScripts:WaitForChild("PlayerModule"):WaitForChild("ControlModule"))
 						end
@@ -10651,7 +10852,7 @@ end
 						spread += moveVector.X
 						frames -= moveVector.Z
 
-						if origin.Jump then
+						if stream.Jump then
 							span += 2
 						end
 					end
@@ -10662,7 +10863,7 @@ end
 						rounds = rounds.Unit
 					end
 
-					local anchor = bodyVelocity
+					local shadow = bodyVelocity
 					local velocity = bodyVelocity.Velocity
 					local lerp = velocity.Lerp
 					local bursts = rounds * ledger.FlightSpeed * 50
@@ -10674,7 +10875,7 @@ end
 						marks = 0.12
 					end
 
-					anchor.Velocity = lerp(velocity, bursts, marks)
+					shadow.Velocity = lerp(velocity, bursts, marks)
 					bodyGyro.CFrame = currentCamera.CFrame
 				end
 
@@ -10687,7 +10888,7 @@ end
 					local span = 0
 					system.DesyncSupported = type(sethiddenproperty) == "function" and type(setfflag) == "function" and type(getfflag) == "function"
 
-					local function commit(arg)
+					local function measure(arg)
 						for _, timer in ipairs({ tostring(arg), arg }) do
 							pcall(setfflag, "S2PhysicsSenderRate", timer)
 							local ok, result = pcall(getfflag, "S2PhysicsSenderRate")
@@ -10699,7 +10900,7 @@ end
 						return false
 					end
 
-					local function refresh()
+					local function broadcast()
 						span += 1
 
 						if ticket and ticket.Parent then
@@ -10711,7 +10912,7 @@ end
 						frames = 0
 					end
 
-					local function measure()
+					local function schedule()
 						system.SetDesync(false)
 						local desyncT = toggles.DesyncT
 
@@ -10729,32 +10930,32 @@ end
 						if spread <= now3 then
 							spread = now3 + 1
 							local ok, result = pcall(getfflag, "S2PhysicsSenderRate")
-							if (not ok or tonumber(result) ~= 1000) and not commit(1000) then
-								return measure()
+							if (not ok or tonumber(result) ~= 1000) and not measure(1000) then
+								return schedule()
 							end
 						end
 
-						local timer, origin, anchor = system.Char()
+						local timer, stream, shadow = system.Char()
 						local forced = timer ~= localPlayer.Character
 						local steady
 
 						if forced then
 							steady = forced
 						else
-							steady = not (timer and timer.Parent and origin and anchor and anchor.Health > 0)
+							steady = not (timer and timer.Parent and stream and shadow and shadow.Health > 0)
 						end
 
 						if steady then
 							if ticket then
-								refresh()
+								broadcast()
 							end
 
 							return
 						end
 
-						if origin ~= ticket then
-							refresh()
-							ticket = origin
+						if stream ~= ticket then
+							broadcast()
+							ticket = stream
 							frames = now3 + 0.14
 						end
 
@@ -10764,28 +10965,28 @@ end
 
 						if now3 < frames then
 							if not pcall(sethiddenproperty, ticket, "PhysicsRepRootPart", ticket) then
-								return measure()
+								return schedule()
 							end
 							return
 						end
 
 						hidden = true
-						local stream = ticket
-						local shadow = span
-						if not pcall(sethiddenproperty, stream, "PhysicsRepRootPart", nil) then
-							return measure()
+						local mirror = ticket
+						local pulse = span
+						if not pcall(sethiddenproperty, mirror, "PhysicsRepRootPart", nil) then
+							return schedule()
 						end
 						task.wait(0.1)
-						if shadow ~= span or locked or not records.Desync or stream ~= ticket then
+						if pulse ~= span or locked or not records.Desync or mirror ~= ticket then
 							return
 						end
 
-						if not stream.Parent or timer ~= localPlayer.Character or anchor.Health <= 0 then
-							return refresh()
+						if not mirror.Parent or timer ~= localPlayer.Character or shadow.Health <= 0 then
+							return broadcast()
 						end
 
-						if not pcall(sethiddenproperty, stream, "PhysicsRepRootPart", stream) then
-							return measure()
+						if not pcall(sethiddenproperty, mirror, "PhysicsRepRootPart", mirror) then
+							return schedule()
 						end
 						hidden = false
 						frames = os.clock() + 0.14
@@ -10807,17 +11008,17 @@ end
 							end
 
 							if num == nil then
-								return measure()
+								return schedule()
 							end
 							spread = os.clock() + 1
-							if not commit(1000) then
-								return measure()
+							if not measure(1000) then
+								return schedule()
 							end
 						else
-							refresh()
+							broadcast()
 
 							if num ~= nil then
-								commit(num)
+								measure(num)
 							end
 						end
 
@@ -10868,11 +11069,11 @@ end
 							if lookFigures.Character ~= record or lookFigures.Root ~= rootJoint then
 								system.ClearLookFigureCharacter()
 								local timer = lookFigures
-								local origin = lookFigures
+								local stream = lookFigures
 								local saved = { neck.C0, rootJoint.C0, torso.C0 }
 								lookFigures.Character = record
 								timer.Root = rootJoint
-								origin.Saved = saved
+								stream.Saved = saved
 							end
 
 							local cframe = CFrame.Angles
@@ -10886,26 +11087,26 @@ end
 
 							local timer = lookFigures.Saved[2]
 							local spread = cframe(0, 0, frames) * timer
-							local origin
+							local stream
 
 							if lookFigures.Preview then
-								origin = spread
+								stream = spread
 							else
-								origin = lookFigures.Saved[2]
+								stream = lookFigures.Saved[2]
 							end
 
-							if rootJoint.C0 ~= origin then
-								rootJoint.C0 = origin
+							if rootJoint.C0 ~= stream then
+								rootJoint.C0 = stream
 							end
 
 							lookFigures.Clock = lookFigures.Clock + arg
 							if lookFigures.Clock < 0.05 then
 								return
 							end
-							local anchor = lookFigures
+							local shadow = lookFigures
 							local cycle = lookFigures.Cycle % 20 + 1
 							lookFigures.Clock = lookFigures.Clock % 0.05
-							anchor.Cycle = cycle
+							shadow.Cycle = cycle
 							look:FireServer(lookFigures.Saved[1], spread, lookFigures.Saved[3], "high")
 
 							if lookFigures.Cycle % 5 == 0 then
@@ -11051,10 +11252,10 @@ end
 								system.ResetVelocity(ticket or torso)
 
 								if payload then
-									local origin = torso
-									local anchor = payload
+									local stream = torso
+									local shadow = payload
 									position = payload.Position
-									origin.CFrame = anchor
+									stream.CFrame = shadow
 									payload = nil
 								else
 									torso.CFrame = CFrame.lookAt(position, position + unit)
@@ -11067,9 +11268,9 @@ end
 									system.RepositionLimbs(record, true)
 								end
 
-								for _, origin in ipairs(timer:GetPlayingAnimationTracks()) do
-									if origin.Animation.AnimationId == "rbxassetid://7047322890" then
-										origin:Stop()
+								for _, stream in ipairs(timer:GetPlayingAnimationTracks()) do
+									if stream.Animation.AnimationId == "rbxassetid://7047322890" then
+										stream:Stop()
 									end
 								end
 
@@ -11100,7 +11301,7 @@ end
 						local catalog = nil
 						local hidden = nil
 
-						local function commit(arg)
+						local function measure(arg)
 							if not arg.Parent or arg.Health <= 0 then
 								return
 							end
@@ -11114,7 +11315,7 @@ end
 							task.wait(0.05)
 						end
 
-						local function refresh()
+						local function broadcast()
 							if not catalog then
 								return
 							end
@@ -11152,11 +11353,11 @@ end
 							ticket.Ragdoll = nil
 						end
 
-						local function measure()
+						local function schedule()
 							if not catalog then
 								return
 							end
-							refresh()
+							broadcast()
 
 							if catalog.InvConn then
 								catalog.InvConn:Disconnect()
@@ -11181,19 +11382,19 @@ end
 							catalog = nil
 						end
 
-						local function broadcast()
+						local function prepare()
 							local character = localPlayer.Character
 							local frames = 0
 							local record = nil
-							local ticket, timer, origin, gucciType, ragdolled, object, anchor, seat
+							local ticket, timer, stream, gucciType, ragdolled, object, shadow, seat
 
 							while records.GucciAntiGrab do
 								local exitTo = nil
-								local vehicle, root, forced, schedule, steady, now3, cFrame2, spread, connection, ready, guarded, now4, verified, parent2, stream, bodyPosition, random, parent3, seatPart, armed, occupant, playerFromCharacter
+								local vehicle, root, forced, release, steady, now3, cFrame2, spread, connection, ready, guarded, now4, verified, parent2, mirror, bodyPosition, random, parent3, seatPart, armed, occupant, playerFromCharacter
 
 								while true do
 									task.wait()
-									ticket, timer, origin = system.Char()
+									ticket, timer, stream = system.Char()
 									gucciType = ledger.GucciType
 
 									if ticket ~= character then
@@ -11202,17 +11403,17 @@ end
 									end
 
 									if catalog and (catalog.Type ~= gucciType or not catalog.Vehicle.Parent or not catalog.Seat.Parent or catalog.Char ~= ticket) then
-										measure()
+										schedule()
 									end
 
 									if records.GucciAntiGrab then
-										ragdolled = origin and origin:FindFirstChild("Ragdolled")
+										ragdolled = stream and stream:FindFirstChild("Ragdolled")
 
-										if not (timer and origin and origin.Health > 0 and ragdolled) or isHeld.Value or ragdolled.Value then
+										if not (timer and stream and stream.Health > 0 and ragdolled) or isHeld.Value or ragdolled.Value then
 											exitTo = 1
 											break
 										elseif not catalog then
-											local seat2, shadow, mirror, sealed, quiet, parent4, parent5, prepare
+											local seat2, pulse, trace, sealed, quiet, parent4, parent5, inspect
 
 											if gucciType == "Train" then
 												object = train:FindFirstChild("Object")
@@ -11223,8 +11424,8 @@ end
 													exitTo = 25
 													break
 												else
-													shadow = bundle.ToyAuraReserved[object]
-													mirror = nil
+													pulse = bundle.ToyAuraReserved[object]
+													trace = nil
 													sealed = not records.GucciAntiGrab or ledger.GucciType ~= gucciType or localPlayer.Character ~= ticket
 
 													if sealed then
@@ -11242,10 +11443,10 @@ end
 														catalog = {
 															Vehicle = object,
 															Seat = seat2,
-															Root = mirror,
+															Root = trace,
 															Char = ticket,
 															Type = gucciType,
-															Reserved = shadow,
+															Reserved = pulse,
 															Connections = {},
 															Transparency = seat2.Transparency,
 															CanCollide = seat2.CanCollide,
@@ -11255,44 +11456,44 @@ end
 														record = nil
 
 														if gucciType == "Train" then
-															anchor = catalog
-															vehicle = anchor.Vehicle
-															seat = anchor.Seat
-															root = anchor.Root
-															forced = seat.Occupant and seat.Occupant ~= origin
+															shadow = catalog
+															vehicle = shadow.Vehicle
+															seat = shadow.Seat
+															root = shadow.Root
+															forced = seat.Occupant and seat.Occupant ~= stream
 
 															if forced then
 																exitTo = 32
 																break
 															else
-																schedule = function()
-																	local active3 = catalog == anchor and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and origin.Parent and origin.Health > 0 and not isHeld.Value and not ragdolled.Value
+																release = function()
+																	local active3 = catalog == shadow and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and stream.Parent and stream.Health > 0 and not isHeld.Value and not ragdolled.Value
 
 																	if active3 then
-																		active3 = not (seat.Occupant and seat.Occupant ~= origin)
+																		active3 = not (seat.Occupant and seat.Occupant ~= stream)
 																	end
 
 																	return active3
 																end
 
-																anchor.Hum = origin
-																anchor.HRP = timer
-																anchor.Jumping = origin:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+																shadow.Hum = stream
+																shadow.HRP = timer
+																shadow.Jumping = stream:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 																seat.Transparency = 1
 																seat.CanCollide = false
-																origin.Sit = false
+																stream.Sit = false
 																steady = false
 
-																table.insert(anchor.Connections, seat.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child.Name == "SeatWeld" then
+																table.insert(shadow.Connections, seat.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child.Name == "SeatWeld" then
 																		child.Enabled = false
 																		child:Destroy()
 																		steady = true
 																	end
 																end))
 
-																table.insert(anchor.Connections, ticket.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child:IsA("LocalScript") and child.Name:lower():find("control") then
+																table.insert(shadow.Connections, ticket.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child:IsA("LocalScript") and child.Name:lower():find("control") then
 																		child.Enabled = false
 																		child:Destroy()
 																	end
@@ -11301,14 +11502,14 @@ end
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
 																spread = nil
-																anchor.Ragdoll = true
+																shadow.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
-																	if not schedule() then
+																	if not release() then
 																		connection:Disconnect()
 																	elseif spread and os.clock() >= spread then
-																		anchor.Ragdoll = false
+																		shadow.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
 																	else
@@ -11316,20 +11517,20 @@ end
 																	end
 																end)
 
-																table.insert(anchor.Connections, connection)
+																table.insert(shadow.Connections, connection)
 																context.RagdollRemote:FireServer(timer, 0)
 																task.wait()
 
-																if not schedule() then
+																if not release() then
 																	exitTo = 33
 																	break
 																else
-																	seat:Sit(origin)
+																	seat:Sit(stream)
 
 																	while true do
 																		task.wait()
 
-																		if not schedule() then
+																		if not release() then
 																			break
 																		else
 																			ready = steady or os.clock() - now3 > 0.75
@@ -11340,13 +11541,13 @@ end
 																		end
 																	end
 
-																	guarded = not schedule() or not steady
+																	guarded = not release() or not steady
 
 																	if guarded then
 																		exitTo = 34
 																		break
 																	else
-																		origin.Sit = false
+																		stream.Sit = false
 																		now4 = os.clock()
 																		spread = now4 + 0.15
 
@@ -11358,12 +11559,12 @@ end
 																		parent2 = verified and root.Parent
 
 																		if parent2 then
-																			stream = root:IsDescendantOf(workspace.PlotItems)
-																			parent2 = stream or system.IsNetworkOwner(root) or system.SNO(root)
+																			mirror = root:IsDescendantOf(workspace.PlotItems)
+																			parent2 = mirror or system.IsNetworkOwner(root) or system.SNO(root)
 																		end
 
 																		if parent2 then
-																			if not schedule() then
+																			if not release() then
 																				exitTo = 36
 																				break
 																			else
@@ -11373,39 +11574,39 @@ end
 																				bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 																				random = math.random
 																				bodyPosition.Position = Vector3.new(math.random(-100000, 100000), 100000, random(-100000, 100000))
-																				anchor.BP = bodyPosition
+																				shadow.BP = bodyPosition
 																				vehicle.Name = "GucciRSC"
 																				bodyPosition.Parent = root
-																				origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+																				stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-																				while schedule() do
+																				while release() do
 																					task.wait()
 																				end
 
-																				parent3 = origin.Parent
-																				seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-																				armed = seatPart and origin.SeatPart ~= seat
+																				parent3 = stream.Parent
+																				seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+																				armed = seatPart and stream.SeatPart ~= seat
 
 																				if armed then
 																					dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 																				end
 
-																				if catalog == anchor then
+																				if catalog == shadow then
 																					occupant = seat.Occupant
-																					playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+																					playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 																					if playerFromCharacter then
 																						dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 																					end
 
-																					refresh()
+																					broadcast()
 
 																					if playerFromCharacter then
-																						measure()
+																						schedule()
 																					end
 																				end
 
-																				commit(origin)
+																				measure(stream)
 																				if records.GucciAntiGrab then
 																					continue
 																				end
@@ -11418,7 +11619,7 @@ end
 																end
 															end
 														else
-															prepare = function(descendant)
+															inspect = function(descendant)
 																if descendant:IsA("BasePart") then
 																	descendant.Transparency = 1
 																	descendant.CanCollide = false
@@ -11429,50 +11630,50 @@ end
 																end
 															end
 
-															for _, pulse in object:GetDescendants() do
-																prepare(pulse)
+															for _, probe in object:GetDescendants() do
+																inspect(probe)
 															end
 
-															catalog.InvConn = object.DescendantAdded:Connect(prepare)
+															catalog.InvConn = object.DescendantAdded:Connect(inspect)
 															record = nil
-															anchor = catalog
-															vehicle = anchor.Vehicle
-															seat = anchor.Seat
-															root = anchor.Root
-															forced = seat.Occupant and seat.Occupant ~= origin
+															shadow = catalog
+															vehicle = shadow.Vehicle
+															seat = shadow.Seat
+															root = shadow.Root
+															forced = seat.Occupant and seat.Occupant ~= stream
 
 															if forced then
 																exitTo = 27
 																break
 															else
-																schedule = function()
-																	local active3 = catalog == anchor and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and origin.Parent and origin.Health > 0 and not isHeld.Value and not ragdolled.Value
+																release = function()
+																	local active3 = catalog == shadow and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and stream.Parent and stream.Health > 0 and not isHeld.Value and not ragdolled.Value
 
 																	if active3 then
-																		active3 = not (seat.Occupant and seat.Occupant ~= origin)
+																		active3 = not (seat.Occupant and seat.Occupant ~= stream)
 																	end
 
 																	return active3
 																end
 
-																anchor.Hum = origin
-																anchor.HRP = timer
-																anchor.Jumping = origin:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+																shadow.Hum = stream
+																shadow.HRP = timer
+																shadow.Jumping = stream:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 																seat.Transparency = 1
 																seat.CanCollide = false
-																origin.Sit = false
+																stream.Sit = false
 																steady = false
 
-																table.insert(anchor.Connections, seat.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child.Name == "SeatWeld" then
+																table.insert(shadow.Connections, seat.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child.Name == "SeatWeld" then
 																		child.Enabled = false
 																		child:Destroy()
 																		steady = true
 																	end
 																end))
 
-																table.insert(anchor.Connections, ticket.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child:IsA("LocalScript") and child.Name:lower():find("control") then
+																table.insert(shadow.Connections, ticket.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child:IsA("LocalScript") and child.Name:lower():find("control") then
 																		child.Enabled = false
 																		child:Destroy()
 																	end
@@ -11481,14 +11682,14 @@ end
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
 																spread = nil
-																anchor.Ragdoll = true
+																shadow.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
-																	if not schedule() then
+																	if not release() then
 																		connection:Disconnect()
 																	elseif spread and os.clock() >= spread then
-																		anchor.Ragdoll = false
+																		shadow.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
 																	else
@@ -11496,20 +11697,20 @@ end
 																	end
 																end)
 
-																table.insert(anchor.Connections, connection)
+																table.insert(shadow.Connections, connection)
 																context.RagdollRemote:FireServer(timer, 0)
 																task.wait()
 
-																if not schedule() then
+																if not release() then
 																	exitTo = 28
 																	break
 																else
-																	seat:Sit(origin)
+																	seat:Sit(stream)
 
 																	while true do
 																		task.wait()
 
-																		if not schedule() then
+																		if not release() then
 																			break
 																		else
 																			ready = steady or os.clock() - now3 > 0.75
@@ -11520,13 +11721,13 @@ end
 																		end
 																	end
 
-																	guarded = not schedule() or not steady
+																	guarded = not release() or not steady
 
 																	if guarded then
 																		exitTo = 29
 																		break
 																	else
-																		origin.Sit = false
+																		stream.Sit = false
 																		now4 = os.clock()
 																		spread = now4 + 0.15
 
@@ -11538,12 +11739,12 @@ end
 																		parent2 = verified and root.Parent
 
 																		if parent2 then
-																			stream = root:IsDescendantOf(workspace.PlotItems)
-																			parent2 = stream or system.IsNetworkOwner(root) or system.SNO(root)
+																			mirror = root:IsDescendantOf(workspace.PlotItems)
+																			parent2 = mirror or system.IsNetworkOwner(root) or system.SNO(root)
 																		end
 
 																		if parent2 then
-																			if not schedule() then
+																			if not release() then
 																				exitTo = 31
 																				break
 																			else
@@ -11553,39 +11754,39 @@ end
 																				bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 																				random = math.random
 																				bodyPosition.Position = Vector3.new(math.random(-100000, 100000), 100000, random(-100000, 100000))
-																				anchor.BP = bodyPosition
+																				shadow.BP = bodyPosition
 																				vehicle.Name = "GucciRSC"
 																				bodyPosition.Parent = root
-																				origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+																				stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-																				while schedule() do
+																				while release() do
 																					task.wait()
 																				end
 
-																				parent3 = origin.Parent
-																				seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-																				armed = seatPart and origin.SeatPart ~= seat
+																				parent3 = stream.Parent
+																				seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+																				armed = seatPart and stream.SeatPart ~= seat
 
 																				if armed then
 																					dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 																				end
 
-																				if catalog == anchor then
+																				if catalog == shadow then
 																					occupant = seat.Occupant
-																					playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+																					playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 																					if playerFromCharacter then
 																						dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 																					end
 
-																					refresh()
+																					broadcast()
 
 																					if playerFromCharacter then
-																						measure()
+																						schedule()
 																					end
 																				end
 
-																				commit(origin)
+																				measure(stream)
 																				if records.GucciAntiGrab then
 																					continue
 																				end
@@ -11603,11 +11804,11 @@ end
 											else
 												object = system.SpawnToy(gucciType, CFrame.new(100000, 500000, 0), 2, true)
 												seat2 = object and object:WaitForChild("VehicleSeat", 1.25)
-												shadow = nil
+												pulse = nil
 
 												if seat2 then
-													mirror = system.FindNicePart(object)
-													shadow = nil
+													trace = system.FindNicePart(object)
+													pulse = nil
 													sealed = not records.GucciAntiGrab or ledger.GucciType ~= gucciType or localPlayer.Character ~= ticket
 
 													if sealed then
@@ -11625,10 +11826,10 @@ end
 														catalog = {
 															Vehicle = object,
 															Seat = seat2,
-															Root = mirror,
+															Root = trace,
 															Char = ticket,
 															Type = gucciType,
-															Reserved = shadow,
+															Reserved = pulse,
 															Connections = {},
 															Transparency = seat2.Transparency,
 															CanCollide = seat2.CanCollide,
@@ -11638,44 +11839,44 @@ end
 														record = nil
 
 														if gucciType == "Train" then
-															anchor = catalog
-															vehicle = anchor.Vehicle
-															seat = anchor.Seat
-															root = anchor.Root
-															forced = seat.Occupant and seat.Occupant ~= origin
+															shadow = catalog
+															vehicle = shadow.Vehicle
+															seat = shadow.Seat
+															root = shadow.Root
+															forced = seat.Occupant and seat.Occupant ~= stream
 
 															if forced then
 																exitTo = 20
 																break
 															else
-																schedule = function()
-																	local active3 = catalog == anchor and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and origin.Parent and origin.Health > 0 and not isHeld.Value and not ragdolled.Value
+																release = function()
+																	local active3 = catalog == shadow and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and stream.Parent and stream.Health > 0 and not isHeld.Value and not ragdolled.Value
 
 																	if active3 then
-																		active3 = not (seat.Occupant and seat.Occupant ~= origin)
+																		active3 = not (seat.Occupant and seat.Occupant ~= stream)
 																	end
 
 																	return active3
 																end
 
-																anchor.Hum = origin
-																anchor.HRP = timer
-																anchor.Jumping = origin:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+																shadow.Hum = stream
+																shadow.HRP = timer
+																shadow.Jumping = stream:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 																seat.Transparency = 1
 																seat.CanCollide = false
-																origin.Sit = false
+																stream.Sit = false
 																steady = false
 
-																table.insert(anchor.Connections, seat.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child.Name == "SeatWeld" then
+																table.insert(shadow.Connections, seat.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child.Name == "SeatWeld" then
 																		child.Enabled = false
 																		child:Destroy()
 																		steady = true
 																	end
 																end))
 
-																table.insert(anchor.Connections, ticket.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child:IsA("LocalScript") and child.Name:lower():find("control") then
+																table.insert(shadow.Connections, ticket.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child:IsA("LocalScript") and child.Name:lower():find("control") then
 																		child.Enabled = false
 																		child:Destroy()
 																	end
@@ -11684,14 +11885,14 @@ end
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
 																spread = nil
-																anchor.Ragdoll = true
+																shadow.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
-																	if not schedule() then
+																	if not release() then
 																		connection:Disconnect()
 																	elseif spread and os.clock() >= spread then
-																		anchor.Ragdoll = false
+																		shadow.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
 																	else
@@ -11699,20 +11900,20 @@ end
 																	end
 																end)
 
-																table.insert(anchor.Connections, connection)
+																table.insert(shadow.Connections, connection)
 																context.RagdollRemote:FireServer(timer, 0)
 																task.wait()
 
-																if not schedule() then
+																if not release() then
 																	exitTo = 21
 																	break
 																else
-																	seat:Sit(origin)
+																	seat:Sit(stream)
 
 																	while true do
 																		task.wait()
 
-																		if not schedule() then
+																		if not release() then
 																			break
 																		else
 																			ready = steady or os.clock() - now3 > 0.75
@@ -11723,13 +11924,13 @@ end
 																		end
 																	end
 
-																	guarded = not schedule() or not steady
+																	guarded = not release() or not steady
 
 																	if guarded then
 																		exitTo = 22
 																		break
 																	else
-																		origin.Sit = false
+																		stream.Sit = false
 																		now4 = os.clock()
 																		spread = now4 + 0.15
 
@@ -11741,12 +11942,12 @@ end
 																		parent2 = verified and root.Parent
 
 																		if parent2 then
-																			stream = root:IsDescendantOf(workspace.PlotItems)
-																			parent2 = stream or system.IsNetworkOwner(root) or system.SNO(root)
+																			mirror = root:IsDescendantOf(workspace.PlotItems)
+																			parent2 = mirror or system.IsNetworkOwner(root) or system.SNO(root)
 																		end
 
 																		if parent2 then
-																			if not schedule() then
+																			if not release() then
 																				exitTo = 24
 																				break
 																			else
@@ -11756,39 +11957,39 @@ end
 																				bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 																				random = math.random
 																				bodyPosition.Position = Vector3.new(math.random(-100000, 100000), 100000, random(-100000, 100000))
-																				anchor.BP = bodyPosition
+																				shadow.BP = bodyPosition
 																				vehicle.Name = "GucciRSC"
 																				bodyPosition.Parent = root
-																				origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+																				stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-																				while schedule() do
+																				while release() do
 																					task.wait()
 																				end
 
-																				parent3 = origin.Parent
-																				seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-																				armed = seatPart and origin.SeatPart ~= seat
+																				parent3 = stream.Parent
+																				seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+																				armed = seatPart and stream.SeatPart ~= seat
 
 																				if armed then
 																					dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 																				end
 
-																				if catalog == anchor then
+																				if catalog == shadow then
 																					occupant = seat.Occupant
-																					playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+																					playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 																					if playerFromCharacter then
 																						dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 																					end
 
-																					refresh()
+																					broadcast()
 
 																					if playerFromCharacter then
-																						measure()
+																						schedule()
 																					end
 																				end
 
-																				commit(origin)
+																				measure(stream)
 																				if records.GucciAntiGrab then
 																					continue
 																				end
@@ -11801,7 +12002,7 @@ end
 																end
 															end
 														else
-															prepare = function(arg)
+															inspect = function(arg)
 																if arg:IsA("BasePart") then
 																	arg.Transparency = 1
 																	arg.CanCollide = false
@@ -11812,50 +12013,50 @@ end
 																end
 															end
 
-															for _, pulse in object:GetDescendants() do
-																prepare(pulse)
+															for _, probe in object:GetDescendants() do
+																inspect(probe)
 															end
 
-															catalog.InvConn = object.DescendantAdded:Connect(prepare)
+															catalog.InvConn = object.DescendantAdded:Connect(inspect)
 															record = nil
-															anchor = catalog
-															vehicle = anchor.Vehicle
-															seat = anchor.Seat
-															root = anchor.Root
-															forced = seat.Occupant and seat.Occupant ~= origin
+															shadow = catalog
+															vehicle = shadow.Vehicle
+															seat = shadow.Seat
+															root = shadow.Root
+															forced = seat.Occupant and seat.Occupant ~= stream
 
 															if forced then
 																exitTo = 15
 																break
 															else
-																schedule = function()
-																	local active3 = catalog == anchor and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and origin.Parent and origin.Health > 0 and not isHeld.Value and not ragdolled.Value
+																release = function()
+																	local active3 = catalog == shadow and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and stream.Parent and stream.Health > 0 and not isHeld.Value and not ragdolled.Value
 
 																	if active3 then
-																		active3 = not (seat.Occupant and seat.Occupant ~= origin)
+																		active3 = not (seat.Occupant and seat.Occupant ~= stream)
 																	end
 
 																	return active3
 																end
 
-																anchor.Hum = origin
-																anchor.HRP = timer
-																anchor.Jumping = origin:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+																shadow.Hum = stream
+																shadow.HRP = timer
+																shadow.Jumping = stream:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 																seat.Transparency = 1
 																seat.CanCollide = false
-																origin.Sit = false
+																stream.Sit = false
 																steady = false
 
-																table.insert(anchor.Connections, seat.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child.Name == "SeatWeld" then
+																table.insert(shadow.Connections, seat.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child.Name == "SeatWeld" then
 																		child.Enabled = false
 																		child:Destroy()
 																		steady = true
 																	end
 																end))
 
-																table.insert(anchor.Connections, ticket.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child:IsA("LocalScript") and child.Name:lower():find("control") then
+																table.insert(shadow.Connections, ticket.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child:IsA("LocalScript") and child.Name:lower():find("control") then
 																		child.Enabled = false
 																		child:Destroy()
 																	end
@@ -11864,14 +12065,14 @@ end
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
 																spread = nil
-																anchor.Ragdoll = true
+																shadow.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
-																	if not schedule() then
+																	if not release() then
 																		connection:Disconnect()
 																	elseif spread and os.clock() >= spread then
-																		anchor.Ragdoll = false
+																		shadow.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
 																	else
@@ -11879,20 +12080,20 @@ end
 																	end
 																end)
 
-																table.insert(anchor.Connections, connection)
+																table.insert(shadow.Connections, connection)
 																context.RagdollRemote:FireServer(timer, 0)
 																task.wait()
 
-																if not schedule() then
+																if not release() then
 																	exitTo = 16
 																	break
 																else
-																	seat:Sit(origin)
+																	seat:Sit(stream)
 
 																	while true do
 																		task.wait()
 
-																		if not schedule() then
+																		if not release() then
 																			break
 																		else
 																			ready = steady or os.clock() - now3 > 0.75
@@ -11903,13 +12104,13 @@ end
 																		end
 																	end
 
-																	guarded = not schedule() or not steady
+																	guarded = not release() or not steady
 
 																	if guarded then
 																		exitTo = 17
 																		break
 																	else
-																		origin.Sit = false
+																		stream.Sit = false
 																		now4 = os.clock()
 																		spread = now4 + 0.15
 
@@ -11921,12 +12122,12 @@ end
 																		parent2 = verified and root.Parent
 
 																		if parent2 then
-																			stream = root:IsDescendantOf(workspace.PlotItems)
-																			parent2 = stream or system.IsNetworkOwner(root) or system.SNO(root)
+																			mirror = root:IsDescendantOf(workspace.PlotItems)
+																			parent2 = mirror or system.IsNetworkOwner(root) or system.SNO(root)
 																		end
 
 																		if parent2 then
-																			if not schedule() then
+																			if not release() then
 																				exitTo = 19
 																				break
 																			else
@@ -11936,39 +12137,39 @@ end
 																				bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 																				random = math.random
 																				bodyPosition.Position = Vector3.new(math.random(-100000, 100000), 100000, random(-100000, 100000))
-																				anchor.BP = bodyPosition
+																				shadow.BP = bodyPosition
 																				vehicle.Name = "GucciRSC"
 																				bodyPosition.Parent = root
-																				origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+																				stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-																				while schedule() do
+																				while release() do
 																					task.wait()
 																				end
 
-																				parent3 = origin.Parent
-																				seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-																				armed = seatPart and origin.SeatPart ~= seat
+																				parent3 = stream.Parent
+																				seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+																				armed = seatPart and stream.SeatPart ~= seat
 
 																				if armed then
 																					dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 																				end
 
-																				if catalog == anchor then
+																				if catalog == shadow then
 																					occupant = seat.Occupant
-																					playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+																					playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 																					if playerFromCharacter then
 																						dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 																					end
 
-																					refresh()
+																					broadcast()
 
 																					if playerFromCharacter then
-																						measure()
+																						schedule()
 																					end
 																				end
 
-																				commit(origin)
+																				measure(stream)
 																				if records.GucciAntiGrab then
 																					continue
 																				end
@@ -11983,7 +12184,7 @@ end
 														end
 													end
 												else
-													mirror = seat2
+													trace = seat2
 													sealed = not records.GucciAntiGrab or ledger.GucciType ~= gucciType or localPlayer.Character ~= ticket
 
 													if sealed then
@@ -12001,10 +12202,10 @@ end
 														catalog = {
 															Vehicle = object,
 															Seat = seat2,
-															Root = mirror,
+															Root = trace,
 															Char = ticket,
 															Type = gucciType,
-															Reserved = shadow,
+															Reserved = pulse,
 															Connections = {},
 															Transparency = seat2.Transparency,
 															CanCollide = seat2.CanCollide,
@@ -12014,44 +12215,44 @@ end
 														record = nil
 
 														if gucciType == "Train" then
-															anchor = catalog
-															vehicle = anchor.Vehicle
-															seat = anchor.Seat
-															root = anchor.Root
-															forced = seat.Occupant and seat.Occupant ~= origin
+															shadow = catalog
+															vehicle = shadow.Vehicle
+															seat = shadow.Seat
+															root = shadow.Root
+															forced = seat.Occupant and seat.Occupant ~= stream
 
 															if forced then
 																exitTo = 9
 																break
 															else
-																schedule = function()
-																	local active3 = catalog == anchor and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and origin.Parent and origin.Health > 0 and not isHeld.Value and not ragdolled.Value
+																release = function()
+																	local active3 = catalog == shadow and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and stream.Parent and stream.Health > 0 and not isHeld.Value and not ragdolled.Value
 
 																	if active3 then
-																		active3 = not (seat.Occupant and seat.Occupant ~= origin)
+																		active3 = not (seat.Occupant and seat.Occupant ~= stream)
 																	end
 
 																	return active3
 																end
 
-																anchor.Hum = origin
-																anchor.HRP = timer
-																anchor.Jumping = origin:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+																shadow.Hum = stream
+																shadow.HRP = timer
+																shadow.Jumping = stream:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 																seat.Transparency = 1
 																seat.CanCollide = false
-																origin.Sit = false
+																stream.Sit = false
 																steady = false
 
-																table.insert(anchor.Connections, seat.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child.Name == "SeatWeld" then
+																table.insert(shadow.Connections, seat.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child.Name == "SeatWeld" then
 																		child.Enabled = false
 																		child:Destroy()
 																		steady = true
 																	end
 																end))
 
-																table.insert(anchor.Connections, ticket.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child:IsA("LocalScript") and child.Name:lower():find("control") then
+																table.insert(shadow.Connections, ticket.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child:IsA("LocalScript") and child.Name:lower():find("control") then
 																		child.Enabled = false
 																		child:Destroy()
 																	end
@@ -12060,14 +12261,14 @@ end
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
 																spread = nil
-																anchor.Ragdoll = true
+																shadow.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
-																	if not schedule() then
+																	if not release() then
 																		connection:Disconnect()
 																	elseif spread and os.clock() >= spread then
-																		anchor.Ragdoll = false
+																		shadow.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
 																	else
@@ -12075,20 +12276,20 @@ end
 																	end
 																end)
 
-																table.insert(anchor.Connections, connection)
+																table.insert(shadow.Connections, connection)
 																context.RagdollRemote:FireServer(timer, 0)
 																task.wait()
 
-																if not schedule() then
+																if not release() then
 																	exitTo = 10
 																	break
 																else
-																	seat:Sit(origin)
+																	seat:Sit(stream)
 
 																	while true do
 																		task.wait()
 
-																		if not schedule() then
+																		if not release() then
 																			break
 																		else
 																			ready = steady or os.clock() - now3 > 0.75
@@ -12099,13 +12300,13 @@ end
 																		end
 																	end
 
-																	guarded = not schedule() or not steady
+																	guarded = not release() or not steady
 
 																	if guarded then
 																		exitTo = 11
 																		break
 																	else
-																		origin.Sit = false
+																		stream.Sit = false
 																		now4 = os.clock()
 																		spread = now4 + 0.15
 
@@ -12117,12 +12318,12 @@ end
 																		parent2 = verified and root.Parent
 
 																		if parent2 then
-																			stream = root:IsDescendantOf(workspace.PlotItems)
-																			parent2 = stream or system.IsNetworkOwner(root) or system.SNO(root)
+																			mirror = root:IsDescendantOf(workspace.PlotItems)
+																			parent2 = mirror or system.IsNetworkOwner(root) or system.SNO(root)
 																		end
 
 																		if parent2 then
-																			if not schedule() then
+																			if not release() then
 																				exitTo = 13
 																				break
 																			else
@@ -12132,39 +12333,39 @@ end
 																				bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 																				random = math.random
 																				bodyPosition.Position = Vector3.new(math.random(-100000, 100000), 100000, random(-100000, 100000))
-																				anchor.BP = bodyPosition
+																				shadow.BP = bodyPosition
 																				vehicle.Name = "GucciRSC"
 																				bodyPosition.Parent = root
-																				origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+																				stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-																				while schedule() do
+																				while release() do
 																					task.wait()
 																				end
 
-																				parent3 = origin.Parent
-																				seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-																				armed = seatPart and origin.SeatPart ~= seat
+																				parent3 = stream.Parent
+																				seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+																				armed = seatPart and stream.SeatPart ~= seat
 
 																				if armed then
 																					dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 																				end
 
-																				if catalog == anchor then
+																				if catalog == shadow then
 																					occupant = seat.Occupant
-																					playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+																					playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 																					if playerFromCharacter then
 																						dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 																					end
 
-																					refresh()
+																					broadcast()
 
 																					if playerFromCharacter then
-																						measure()
+																						schedule()
 																					end
 																				end
 
-																				commit(origin)
+																				measure(stream)
 																				if records.GucciAntiGrab then
 																					continue
 																				end
@@ -12177,7 +12378,7 @@ end
 																end
 															end
 														else
-															prepare = function(arg)
+															inspect = function(arg)
 																if arg:IsA("BasePart") then
 																	arg.Transparency = 1
 																	arg.CanCollide = false
@@ -12188,50 +12389,50 @@ end
 																end
 															end
 
-															for _, pulse in object:GetDescendants() do
-																prepare(pulse)
+															for _, probe in object:GetDescendants() do
+																inspect(probe)
 															end
 
-															catalog.InvConn = object.DescendantAdded:Connect(prepare)
+															catalog.InvConn = object.DescendantAdded:Connect(inspect)
 															record = nil
-															anchor = catalog
-															vehicle = anchor.Vehicle
-															seat = anchor.Seat
-															root = anchor.Root
-															forced = seat.Occupant and seat.Occupant ~= origin
+															shadow = catalog
+															vehicle = shadow.Vehicle
+															seat = shadow.Seat
+															root = shadow.Root
+															forced = seat.Occupant and seat.Occupant ~= stream
 
 															if forced then
 																exitTo = 4
 																break
 															else
-																schedule = function()
-																	local active3 = catalog == anchor and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and origin.Parent and origin.Health > 0 and not isHeld.Value and not ragdolled.Value
+																release = function()
+																	local active3 = catalog == shadow and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and stream.Parent and stream.Health > 0 and not isHeld.Value and not ragdolled.Value
 
 																	if active3 then
-																		active3 = not (seat.Occupant and seat.Occupant ~= origin)
+																		active3 = not (seat.Occupant and seat.Occupant ~= stream)
 																	end
 
 																	return active3
 																end
 
-																anchor.Hum = origin
-																anchor.HRP = timer
-																anchor.Jumping = origin:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+																shadow.Hum = stream
+																shadow.HRP = timer
+																shadow.Jumping = stream:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 																seat.Transparency = 1
 																seat.CanCollide = false
-																origin.Sit = false
+																stream.Sit = false
 																steady = false
 
-																table.insert(anchor.Connections, seat.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child.Name == "SeatWeld" then
+																table.insert(shadow.Connections, seat.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child.Name == "SeatWeld" then
 																		child.Enabled = false
 																		child:Destroy()
 																		steady = true
 																	end
 																end))
 
-																table.insert(anchor.Connections, ticket.ChildAdded:Connect(function(child)
-																	if catalog == anchor and child:IsA("LocalScript") and child.Name:lower():find("control") then
+																table.insert(shadow.Connections, ticket.ChildAdded:Connect(function(child)
+																	if catalog == shadow and child:IsA("LocalScript") and child.Name:lower():find("control") then
 																		child.Enabled = false
 																		child:Destroy()
 																	end
@@ -12240,14 +12441,14 @@ end
 																now3 = os.clock()
 																cFrame2 = timer.CFrame
 																spread = nil
-																anchor.Ragdoll = true
+																shadow.Ragdoll = true
 																connection = nil
 
 																connection = RunService.Heartbeat:Connect(function()
-																	if not schedule() then
+																	if not release() then
 																		connection:Disconnect()
 																	elseif spread and os.clock() >= spread then
-																		anchor.Ragdoll = false
+																		shadow.Ragdoll = false
 																		context.RagdollRemote:FireServer(timer, 0.15)
 																		connection:Disconnect()
 																	else
@@ -12255,20 +12456,20 @@ end
 																	end
 																end)
 
-																table.insert(anchor.Connections, connection)
+																table.insert(shadow.Connections, connection)
 																context.RagdollRemote:FireServer(timer, 0)
 																task.wait()
 
-																if not schedule() then
+																if not release() then
 																	exitTo = 5
 																	break
 																else
-																	seat:Sit(origin)
+																	seat:Sit(stream)
 
 																	while true do
 																		task.wait()
 
-																		if not schedule() then
+																		if not release() then
 																			break
 																		else
 																			ready = steady or os.clock() - now3 > 0.75
@@ -12279,13 +12480,13 @@ end
 																		end
 																	end
 
-																	guarded = not schedule() or not steady
+																	guarded = not release() or not steady
 
 																	if guarded then
 																		exitTo = 6
 																		break
 																	else
-																		origin.Sit = false
+																		stream.Sit = false
 																		now4 = os.clock()
 																		spread = now4 + 0.15
 
@@ -12297,12 +12498,12 @@ end
 																		parent2 = verified and root.Parent
 
 																		if parent2 then
-																			stream = root:IsDescendantOf(workspace.PlotItems)
-																			parent2 = stream or system.IsNetworkOwner(root) or system.SNO(root)
+																			mirror = root:IsDescendantOf(workspace.PlotItems)
+																			parent2 = mirror or system.IsNetworkOwner(root) or system.SNO(root)
 																		end
 
 																		if parent2 then
-																			if not schedule() then
+																			if not release() then
 																				exitTo = 8
 																				break
 																			else
@@ -12312,39 +12513,39 @@ end
 																				bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 																				random = math.random
 																				bodyPosition.Position = Vector3.new(math.random(-100000, 100000), 100000, random(-100000, 100000))
-																				anchor.BP = bodyPosition
+																				shadow.BP = bodyPosition
 																				vehicle.Name = "GucciRSC"
 																				bodyPosition.Parent = root
-																				origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+																				stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-																				while schedule() do
+																				while release() do
 																					task.wait()
 																				end
 
-																				parent3 = origin.Parent
-																				seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-																				armed = seatPart and origin.SeatPart ~= seat
+																				parent3 = stream.Parent
+																				seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+																				armed = seatPart and stream.SeatPart ~= seat
 
 																				if armed then
 																					dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 																				end
 
-																				if catalog == anchor then
+																				if catalog == shadow then
 																					occupant = seat.Occupant
-																					playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+																					playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 																					if playerFromCharacter then
 																						dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 																					end
 
-																					refresh()
+																					broadcast()
 
 																					if playerFromCharacter then
-																						measure()
+																						schedule()
 																					end
 																				end
 
-																				commit(origin)
+																				measure(stream)
 																				if records.GucciAntiGrab then
 																					continue
 																				end
@@ -12375,43 +12576,43 @@ end
 									local sealed, quiet
 
 									if exitTo == 2 then
-										anchor = catalog
-										vehicle = anchor.Vehicle
-										seat = anchor.Seat
-										root = anchor.Root
-										forced = seat.Occupant and seat.Occupant ~= origin
+										shadow = catalog
+										vehicle = shadow.Vehicle
+										seat = shadow.Seat
+										root = shadow.Root
+										forced = seat.Occupant and seat.Occupant ~= stream
 
 										if forced then
-											measure()
+											schedule()
 										else
-											schedule = function()
-												local active3 = catalog == anchor and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and origin.Parent and origin.Health > 0 and not isHeld.Value and not ragdolled.Value
+											release = function()
+												local active3 = catalog == shadow and records.GucciAntiGrab and ledger.GucciType == gucciType and localPlayer.Character == ticket and vehicle.Parent and seat.Parent and timer.Parent and stream.Parent and stream.Health > 0 and not isHeld.Value and not ragdolled.Value
 
 												if active3 then
-													active3 = not (seat.Occupant and seat.Occupant ~= origin)
+													active3 = not (seat.Occupant and seat.Occupant ~= stream)
 												end
 
 												return active3
 											end
 
-											anchor.Hum = origin
-											anchor.HRP = timer
-											anchor.Jumping = origin:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+											shadow.Hum = stream
+											shadow.HRP = timer
+											shadow.Jumping = stream:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 											seat.Transparency = 1
 											seat.CanCollide = false
-											origin.Sit = false
+											stream.Sit = false
 											steady = false
 
-											table.insert(anchor.Connections, seat.ChildAdded:Connect(function(child)
-												if catalog == anchor and child.Name == "SeatWeld" then
+											table.insert(shadow.Connections, seat.ChildAdded:Connect(function(child)
+												if catalog == shadow and child.Name == "SeatWeld" then
 													child.Enabled = false
 													child:Destroy()
 													steady = true
 												end
 											end))
 
-											table.insert(anchor.Connections, ticket.ChildAdded:Connect(function(child)
-												if catalog == anchor and child:IsA("LocalScript") and child.Name:lower():find("control") then
+											table.insert(shadow.Connections, ticket.ChildAdded:Connect(function(child)
+												if catalog == shadow and child:IsA("LocalScript") and child.Name:lower():find("control") then
 													child.Enabled = false
 													child:Destroy()
 												end
@@ -12420,14 +12621,14 @@ end
 											now3 = os.clock()
 											cFrame2 = timer.CFrame
 											spread = nil
-											anchor.Ragdoll = true
+											shadow.Ragdoll = true
 											connection = nil
 
 											connection = RunService.Heartbeat:Connect(function()
-												if not schedule() then
+												if not release() then
 													connection:Disconnect()
 												elseif spread and os.clock() >= spread then
-													anchor.Ragdoll = false
+													shadow.Ragdoll = false
 													context.RagdollRemote:FireServer(timer, 0.15)
 													connection:Disconnect()
 												else
@@ -12435,23 +12636,23 @@ end
 												end
 											end)
 
-											table.insert(anchor.Connections, connection)
+											table.insert(shadow.Connections, connection)
 											context.RagdollRemote:FireServer(timer, 0)
 											task.wait()
 
-											if not schedule() then
-												if catalog == anchor then
-													refresh()
+											if not release() then
+												if catalog == shadow then
+													broadcast()
 												end
 
-												commit(origin)
+												measure(stream)
 											else
-												seat:Sit(origin)
+												seat:Sit(stream)
 
 												while true do
 													task.wait()
 
-													if not schedule() then
+													if not release() then
 														break
 													else
 														ready = steady or os.clock() - now3 > 0.75
@@ -12462,21 +12663,21 @@ end
 													end
 												end
 
-												guarded = not schedule() or not steady
+												guarded = not release() or not steady
 
 												if guarded then
-													sealed = origin.Sit and seat.Occupant == origin
+													sealed = stream.Sit and seat.Occupant == stream
 													quiet = not sealed
 
-													if catalog == anchor then
-														measure()
+													if catalog == shadow then
+														schedule()
 													end
 
 													if quiet then
-														commit(origin)
+														measure(stream)
 													end
 												else
-													origin.Sit = false
+													stream.Sit = false
 													now4 = os.clock()
 													spread = now4 + 0.15
 
@@ -12488,17 +12689,17 @@ end
 													parent2 = verified and root.Parent
 
 													if parent2 then
-														stream = root:IsDescendantOf(workspace.PlotItems)
-														parent2 = stream or system.IsNetworkOwner(root) or system.SNO(root)
+														mirror = root:IsDescendantOf(workspace.PlotItems)
+														parent2 = mirror or system.IsNetworkOwner(root) or system.SNO(root)
 													end
 
 													if parent2 then
-														if not schedule() then
-															if catalog == anchor then
-																measure()
+														if not release() then
+															if catalog == shadow then
+																schedule()
 															end
 
-															commit(origin)
+															measure(stream)
 														else
 															bodyPosition = Instance.new("BodyPosition")
 															bodyPosition.Name = "GucciBP"
@@ -12506,71 +12707,71 @@ end
 															bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 															random = math.random
 															bodyPosition.Position = Vector3.new(math.random(-100000, 100000), 100000, random(-100000, 100000))
-															anchor.BP = bodyPosition
+															shadow.BP = bodyPosition
 															vehicle.Name = "GucciRSC"
 															bodyPosition.Parent = root
-															origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+															stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-															while schedule() do
+															while release() do
 																task.wait()
 															end
 
-															parent3 = origin.Parent
-															seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-															armed = seatPart and origin.SeatPart ~= seat
+															parent3 = stream.Parent
+															seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+															armed = seatPart and stream.SeatPart ~= seat
 
 															if armed then
 																dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 															end
 
-															if catalog == anchor then
+															if catalog == shadow then
 																occupant = seat.Occupant
-																playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+																playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 																if playerFromCharacter then
 																	dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 																end
 
-																refresh()
+																broadcast()
 
 																if playerFromCharacter then
-																	measure()
+																	schedule()
 																end
 															end
 
-															commit(origin)
+															measure(stream)
 														end
 													else
-														origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+														stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-														while schedule() do
+														while release() do
 															task.wait()
 														end
 
-														parent3 = origin.Parent
-														seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-														armed = seatPart and origin.SeatPart ~= seat
+														parent3 = stream.Parent
+														seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+														armed = seatPart and stream.SeatPart ~= seat
 
 														if armed then
 															dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 														end
 
-														if catalog == anchor then
+														if catalog == shadow then
 															occupant = seat.Occupant
-															playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+															playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 															if playerFromCharacter then
 																dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 															end
 
-															refresh()
+															broadcast()
 
 															if playerFromCharacter then
-																measure()
+																schedule()
 															end
 														end
 
-														commit(origin)
+														measure(stream)
 													end
 												end
 											end
@@ -12590,128 +12791,128 @@ end
 
 											continue
 										elseif exitTo == 4 then
-											measure()
+											schedule()
 											continue
 										elseif exitTo == 5 then
-											if catalog == anchor then
-												refresh()
+											if catalog == shadow then
+												broadcast()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 6 then
-											sealed = origin.Sit and seat.Occupant == origin
+											sealed = stream.Sit and seat.Occupant == stream
 											quiet = not sealed
 
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
 											if quiet then
-												commit(origin)
+												measure(stream)
 											end
 
 											continue
 										elseif exitTo == 7 then
-											origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+											stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-											while schedule() do
+											while release() do
 												task.wait()
 											end
 
-											parent3 = origin.Parent
-											seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-											armed = seatPart and origin.SeatPart ~= seat
+											parent3 = stream.Parent
+											seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+											armed = seatPart and stream.SeatPart ~= seat
 
 											if armed then
 												dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 											end
 
-											if catalog == anchor then
+											if catalog == shadow then
 												occupant = seat.Occupant
-												playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+												playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 												if playerFromCharacter then
 													dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 												end
 
-												refresh()
+												broadcast()
 
 												if playerFromCharacter then
-													measure()
+													schedule()
 												end
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 8 then
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 9 then
-											measure()
+											schedule()
 											continue
 										elseif exitTo == 10 then
-											if catalog == anchor then
-												refresh()
+											if catalog == shadow then
+												broadcast()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 11 then
-											sealed = origin.Sit and seat.Occupant == origin
+											sealed = stream.Sit and seat.Occupant == stream
 											quiet = not sealed
 
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
 											if quiet then
-												commit(origin)
+												measure(stream)
 											end
 
 											continue
 										elseif exitTo == 12 then
-											origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+											stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-											while schedule() do
+											while release() do
 												task.wait()
 											end
 
-											parent3 = origin.Parent
-											seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-											armed = seatPart and origin.SeatPart ~= seat
+											parent3 = stream.Parent
+											seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+											armed = seatPart and stream.SeatPart ~= seat
 
 											if armed then
 												dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 											end
 
-											if catalog == anchor then
+											if catalog == shadow then
 												occupant = seat.Occupant
-												playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+												playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 												if playerFromCharacter then
 													dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 												end
 
-												refresh()
+												broadcast()
 
 												if playerFromCharacter then
-													measure()
+													schedule()
 												end
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 13 then
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 14 then
 											active3 = object and gucciType ~= "Train"
@@ -12723,132 +12924,132 @@ end
 
 											continue
 										elseif exitTo == 15 then
-											measure()
+											schedule()
 											continue
 										elseif exitTo == 16 then
-											if catalog == anchor then
-												refresh()
+											if catalog == shadow then
+												broadcast()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 17 then
-											sealed = origin.Sit and seat.Occupant == origin
+											sealed = stream.Sit and seat.Occupant == stream
 											quiet = not sealed
 
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
 											if quiet then
-												commit(origin)
+												measure(stream)
 											end
 
 											continue
 										elseif exitTo == 18 then
-											origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+											stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-											while schedule() do
+											while release() do
 												task.wait()
 											end
 
-											parent3 = origin.Parent
-											seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-											armed = seatPart and origin.SeatPart ~= seat
+											parent3 = stream.Parent
+											seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+											armed = seatPart and stream.SeatPart ~= seat
 
 											if armed then
 												dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 											end
 
-											if catalog == anchor then
+											if catalog == shadow then
 												occupant = seat.Occupant
-												playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+												playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 												if playerFromCharacter then
 													dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 												end
 
-												refresh()
+												broadcast()
 
 												if playerFromCharacter then
-													measure()
+													schedule()
 												end
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 19 then
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 20 then
-											measure()
+											schedule()
 											continue
 										elseif exitTo == 21 then
-											if catalog == anchor then
-												refresh()
+											if catalog == shadow then
+												broadcast()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 22 then
-											sealed = origin.Sit and seat.Occupant == origin
+											sealed = stream.Sit and seat.Occupant == stream
 											quiet = not sealed
 
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
 											if quiet then
-												commit(origin)
+												measure(stream)
 											end
 
 											continue
 										elseif exitTo == 23 then
-											origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+											stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-											while schedule() do
+											while release() do
 												task.wait()
 											end
 
-											parent3 = origin.Parent
-											seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-											armed = seatPart and origin.SeatPart ~= seat
+											parent3 = stream.Parent
+											seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+											armed = seatPart and stream.SeatPart ~= seat
 
 											if armed then
 												dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 											end
 
-											if catalog == anchor then
+											if catalog == shadow then
 												occupant = seat.Occupant
-												playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+												playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 												if playerFromCharacter then
 													dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 												end
 
-												refresh()
+												broadcast()
 
 												if playerFromCharacter then
-													measure()
+													schedule()
 												end
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 24 then
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 25 then
 											if record ~= gucciType then
-												local shadow = dispatch
+												local pulse = dispatch
 												local phrase
 
 												if object then
@@ -12857,7 +13058,7 @@ end
 													phrase = "Train doesn't exist!"
 												end
 
-												shadow(phrase)
+												pulse(phrase)
 												record = gucciType
 											end
 
@@ -12872,128 +13073,128 @@ end
 
 											continue
 										elseif exitTo == 27 then
-											measure()
+											schedule()
 											continue
 										elseif exitTo == 28 then
-											if catalog == anchor then
-												refresh()
+											if catalog == shadow then
+												broadcast()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 29 then
-											sealed = origin.Sit and seat.Occupant == origin
+											sealed = stream.Sit and seat.Occupant == stream
 											quiet = not sealed
 
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
 											if quiet then
-												commit(origin)
+												measure(stream)
 											end
 
 											continue
 										elseif exitTo == 30 then
-											origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+											stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-											while schedule() do
+											while release() do
 												task.wait()
 											end
 
-											parent3 = origin.Parent
-											seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-											armed = seatPart and origin.SeatPart ~= seat
+											parent3 = stream.Parent
+											seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+											armed = seatPart and stream.SeatPart ~= seat
 
 											if armed then
 												dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 											end
 
-											if catalog == anchor then
+											if catalog == shadow then
 												occupant = seat.Occupant
-												playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+												playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 												if playerFromCharacter then
 													dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 												end
 
-												refresh()
+												broadcast()
 
 												if playerFromCharacter then
-													measure()
+													schedule()
 												end
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 31 then
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 32 then
-											measure()
+											schedule()
 											continue
 										elseif exitTo == 33 then
-											if catalog == anchor then
-												refresh()
+											if catalog == shadow then
+												broadcast()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 34 then
-											sealed = origin.Sit and seat.Occupant == origin
+											sealed = stream.Sit and seat.Occupant == stream
 											quiet = not sealed
 
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
 											if quiet then
-												commit(origin)
+												measure(stream)
 											end
 
 											continue
 										elseif exitTo == 35 then
-											origin:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+											stream:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 
-											while schedule() do
+											while release() do
 												task.wait()
 											end
 
-											parent3 = origin.Parent
-											seatPart = parent3 and origin.Health > 0 and origin.SeatPart
-											armed = seatPart and origin.SeatPart ~= seat
+											parent3 = stream.Parent
+											seatPart = parent3 and stream.Health > 0 and stream.SeatPart
+											armed = seatPart and stream.SeatPart ~= seat
 
 											if armed then
 												dispatch("You can't sit on other Vehicles while in Gucci!", "Invincibility")
 											end
 
-											if catalog == anchor then
+											if catalog == shadow then
 												occupant = seat.Occupant
-												playerFromCharacter = occupant and occupant ~= origin and Players:GetPlayerFromCharacter(occupant.Parent)
+												playerFromCharacter = occupant and occupant ~= stream and Players:GetPlayerFromCharacter(occupant.Parent)
 
 												if playerFromCharacter then
 													dispatch(playerFromCharacter.DisplayName .. " sat on your gucci!")
 												end
 
-												refresh()
+												broadcast()
 
 												if playerFromCharacter then
-													measure()
+													schedule()
 												end
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										elseif exitTo == 36 then
-											if catalog == anchor then
-												measure()
+											if catalog == shadow then
+												schedule()
 											end
 
-											commit(origin)
+											measure(stream)
 											continue
 										end
 									end
@@ -13006,7 +13207,7 @@ end
 						system.SetGucciAntiGrab = function(arg)
 							records.GucciAntiGrab = arg and not locked
 							if not records.GucciAntiGrab then
-								measure()
+								schedule()
 								return
 							end
 
@@ -13016,8 +13217,8 @@ end
 							hidden = true
 
 							task.spawn(function()
-								local ok, result = pcall(broadcast)
-								measure()
+								local ok, result = pcall(prepare)
+								schedule()
 								hidden = nil
 
 								if not ok then
@@ -13033,7 +13234,7 @@ end
 				end
 
 				do
-					local espConfig, catalog, settings, obj, commit, refresh
+					local espConfig, catalog, settings, obj, measure, broadcast
 
 					do
 						system.IsWaitingPCLD = function(arg)
@@ -13086,9 +13287,9 @@ end
 
 							if hidden then
 								for _, record in ipairs(bundle.PlayerList) do
-									local ticket, timer, origin = system.Char(record)
+									local ticket, timer, stream = system.Char(record)
 
-									if timer and origin and origin.Health > 0 then
+									if timer and stream and stream.Health > 0 then
 										players[#players + 1] = record
 										positions[#positions + 1] = timer.Position
 									end
@@ -13122,7 +13323,7 @@ end
 											system.CreatePCLDESP(k)
 										end
 
-										local position, huge, huge2, record, frames, ticket, timer, origin, forced, pcldesp, updatePCLDESP
+										local position, huge, huge2, record, frames, ticket, timer, stream, forced, pcldesp, updatePCLDESP
 
 										if runtime.Player then
 											if runtime.Player.Parent == Players then
@@ -13152,8 +13353,8 @@ end
 												end
 
 												timer = math.sqrt(huge)
-												origin = math.sqrt(huge2)
-												forced = record and not bundle.PCLD[record] and timer <= pcldTracker.MaxDistance and origin - timer >= pcldTracker.MinMargin
+												stream = math.sqrt(huge2)
+												forced = record and not bundle.PCLD[record] and timer <= pcldTracker.MaxDistance and stream - timer >= pcldTracker.MinMargin
 
 												if forced then
 													if runtime.Candidate == record then
@@ -13201,8 +13402,8 @@ end
 											end
 
 											timer = math.sqrt(huge)
-											origin = math.sqrt(huge2)
-											forced = record and not bundle.PCLD[record] and timer <= pcldTracker.MaxDistance and origin - timer >= pcldTracker.MinMargin
+											stream = math.sqrt(huge2)
+											forced = record and not bundle.PCLD[record] and timer <= pcldTracker.MaxDistance and stream - timer >= pcldTracker.MinMargin
 
 											if forced then
 												if runtime.Candidate == record then
@@ -13256,13 +13457,13 @@ end
 							obj = setmetatable({}, { __mode = "k" })
 							local shell = setmetatable({}, { __mode = "k" })
 
-							local function measure(arg)
+							local function schedule(arg)
 								if typeof(arg) == "Instance" then
 									arg:Destroy()
 								end
 							end
 
-							commit = function(arg, params, request)
+							measure = function(arg, params, request)
 								if arg[params] ~= request then
 									return
 								end
@@ -13278,7 +13479,7 @@ end
 								local instances = request.Instances or {}
 
 								for _, instance in ticket(instances) do
-									measure(instance)
+									schedule(instance)
 								end
 							end
 
@@ -13327,12 +13528,12 @@ end
 								return record
 							end
 
-							refresh = function(arg, params)
+							broadcast = function(arg, params)
 								if shell[params.Player] == params then
 									shell[params.Player] = nil
 								end
 
-								commit(catalog.Players, arg, params)
+								measure(catalog.Players, arg, params)
 							end
 
 							system.UpdatePlayerESP = function(arg)
@@ -13343,7 +13544,7 @@ end
 								end
 
 								if not (arg.Parent and record.Player.Parent and record.Head.Parent and record.Highlight.Parent and record.Billboard.Parent) then
-									return refresh(arg, record)
+									return broadcast(arg, record)
 								end
 								local playerESP = records.PlayerESP
 								record.Highlight.FillColor = player.FillColor
@@ -13376,7 +13577,7 @@ end
 
 								for k, player in pairs(catalog.Players) do
 									if player.Player == arg then
-										refresh(k, player)
+										broadcast(k, player)
 									end
 								end
 							end
@@ -13404,7 +13605,7 @@ end
 									end
 								end)
 
-								local function broadcast(character)
+								local function prepare(character)
 									if locked or not records.PlayerESP or not character then
 										return
 									end
@@ -13465,26 +13666,26 @@ end
 
 									network.Connections[1] = character.AncestryChanged:Connect(function(child, parent2)
 										if not parent2 then
-											refresh(character, network)
+											broadcast(character, network)
 										end
 									end)
 
 									system.UpdatePlayerESP(character)
 								end
 
-								rig[arg] = broadcast
-								obj[arg] = arg.CharacterAdded:Connect(broadcast)
-								task.spawn(broadcast, arg.Character)
+								rig[arg] = prepare
+								obj[arg] = arg.CharacterAdded:Connect(prepare)
+								task.spawn(prepare, arg.Character)
 							end
 						end
 					end
 
-					local measure, broadcast
+					local schedule, prepare
 
 					do
-						measure = function(arg, params)
+						schedule = function(arg, params)
 							settings[params] = nil
-							commit(catalog.PCLDs, arg, params)
+							measure(catalog.PCLDs, arg, params)
 
 							if system.SetSmoothPCLDConnection then
 								system.SetSmoothPCLDConnection()
@@ -13499,7 +13700,7 @@ end
 							end
 
 							if not (arg.Parent and record.Clone.Parent and record.Box.Parent and record.Billboard.Parent) then
-								return measure(arg, record)
+								return schedule(arg, record)
 							end
 							local ticket = system.IsWaitingPCLD(arg)
 							record.Waiting = ticket
@@ -13638,7 +13839,7 @@ end
 
 							runtime.Connections[2] = arg.AncestryChanged:Connect(function(child, parent2)
 								if not parent2 then
-									measure(arg, runtime)
+									schedule(arg, runtime)
 								end
 							end)
 
@@ -13659,7 +13860,7 @@ end
 
 									system.UpdatePCLDESP(k)
 								else
-									measure(k, pclD)
+									schedule(k, pclD)
 								end
 							end
 
@@ -13667,12 +13868,12 @@ end
 							system.SetSmoothPCLDConnection()
 						end
 
-						broadcast = function(arg, params)
-							commit(catalog.Stickies, arg, params)
+						prepare = function(arg, params)
+							measure(catalog.Stickies, arg, params)
 						end
 
 						do
-							local function schedule(arg, adornee)
+							local function release(arg, adornee)
 								if not adornee:IsA("BasePart") or adornee.Transparency >= 1 or adornee.LocalTransparencyModifier >= 1 or arg.Parts[adornee] then
 									return
 								end
@@ -13680,7 +13881,7 @@ end
 								local runtime = {}
 								local frames = adornee.Size * 0.5
 
-								local function prepare(params, request)
+								local function inspect(params, request)
 									local lineHandleAdornment = Instance.new("LineHandleAdornment")
 									local record = adornee
 									local cframe = CFrame.lookAt(params, request)
@@ -13703,17 +13904,17 @@ end
 										local x = frames.X
 										local spread = i * frames.Y
 										local span = pass * frames.Z
-										prepare(Vector3.new(-frames.X, i * frames.Y, pass * frames.Z), vector(x, spread, span))
+										inspect(Vector3.new(-frames.X, i * frames.Y, pass * frames.Z), vector(x, spread, span))
 										local vector2 = Vector3.new
 										local rounds = i * frames.X
 										local y = frames.Y
 										local bursts = pass * frames.Z
-										prepare(Vector3.new(i * frames.X, -frames.Y, pass * frames.Z), vector2(rounds, y, bursts))
+										inspect(Vector3.new(i * frames.X, -frames.Y, pass * frames.Z), vector2(rounds, y, bursts))
 										local vector3 = Vector3.new
 										local marks = i * frames.X
 										local peaks = pass * frames.Y
 										local z = frames.Z
-										prepare(Vector3.new(i * frames.X, pass * frames.Y, -frames.Z), vector3(marks, peaks, z))
+										inspect(Vector3.new(i * frames.X, pass * frames.Y, -frames.Z), vector3(marks, peaks, z))
 									end
 								end
 
@@ -13735,7 +13936,7 @@ end
 								end
 
 								if not (arg.Parent and record.StickyWeld.Parent) then
-									return broadcast(arg, record)
+									return prepare(arg, record)
 								end
 								local part1 = record.StickyWeld.Part1
 								local character = localPlayer.Character
@@ -13755,21 +13956,21 @@ end
 										local visible2 = visible and sticky.OutlineTransparency < 1
 										visible = visible and sticky.FillTransparency < 1
 
-										for _, origin in ipairs(ticket) do
-											if origin.Visible ~= visible2 then
-												origin.Visible = visible2
+										for _, stream in ipairs(ticket) do
+											if stream.Visible ~= visible2 then
+												stream.Visible = visible2
 											end
 
-											if origin.Color3 ~= sticky.OutlineColor then
-												origin.Color3 = sticky.OutlineColor
+											if stream.Color3 ~= sticky.OutlineColor then
+												stream.Color3 = sticky.OutlineColor
 											end
 
-											if origin.Transparency ~= sticky.OutlineTransparency then
-												origin.Transparency = sticky.OutlineTransparency
+											if stream.Transparency ~= sticky.OutlineTransparency then
+												stream.Transparency = sticky.OutlineTransparency
 											end
 
-											if origin.Thickness ~= sticky.OutlineThickness then
-												origin.Thickness = sticky.OutlineThickness
+											if stream.Thickness ~= sticky.OutlineThickness then
+												stream.Thickness = sticky.OutlineThickness
 											end
 										end
 
@@ -13801,7 +14002,7 @@ end
 								catalog.Stickies[arg] = runtime
 
 								for _, record in arg:QueryDescendants("BasePart") do
-									schedule(runtime, record)
+									release(runtime, record)
 								end
 
 								runtime.Connections[1] = stickyPart:GetPropertyChangedSignal("Part1"):Connect(function()
@@ -13810,16 +14011,16 @@ end
 
 								runtime.Connections[2] = arg.AncestryChanged:Connect(function(child, parent2)
 									if not parent2 then
-										broadcast(arg, runtime)
+										prepare(arg, runtime)
 									end
 								end)
 
 								runtime.Connections[3] = stickyPart.Destroying:Connect(function()
-									broadcast(arg, runtime)
+									prepare(arg, runtime)
 								end)
 
 								runtime.Connections[4] = arg.DescendantAdded:Connect(function(descendant)
-									schedule(runtime, descendant)
+									release(runtime, descendant)
 									system.UpdateStickyESP(arg)
 								end)
 
@@ -13829,8 +14030,8 @@ end
 					end
 
 					do
-						local function schedule(arg, params)
-							commit(catalog.BlackHoles, arg, params)
+						local function release(arg, params)
+							measure(catalog.BlackHoles, arg, params)
 						end
 
 						system.UpdateBlackHoleESP = function(arg)
@@ -13841,7 +14042,7 @@ end
 							end
 
 							if not (arg.Parent and record.Hole.Parent and record.Highlight.Parent and record.Billboard.Parent) then
-								return schedule(arg, record)
+								return release(arg, record)
 							end
 							record.Highlight.FillColor = blackhole.FillColor
 							record.Highlight.OutlineColor = blackhole.OutlineColor
@@ -13907,7 +14108,7 @@ end
 
 							runtime.Connections[1] = arg.AncestryChanged:Connect(function(child, parent2)
 								if not parent2 then
-									schedule(arg, runtime)
+									release(arg, runtime)
 								end
 							end)
 
@@ -14005,19 +14206,19 @@ end
 							end
 
 							for k, player in pairs(catalog.Players) do
-								refresh(k, player)
+								broadcast(k, player)
 							end
 
 							for k, pclD in pairs(catalog.PCLDs) do
-								measure(k, pclD)
+								schedule(k, pclD)
 							end
 
 							for k, sticky in pairs(catalog.Stickies) do
-								broadcast(k, sticky)
+								prepare(k, sticky)
 							end
 
 							for k, blackHole in pairs(catalog.BlackHoles) do
-								schedule(k, blackHole)
+								release(k, blackHole)
 							end
 						end
 					end
@@ -14112,7 +14313,7 @@ end
 
 				local catalog = {}
 
-				local function commit(arg, params)
+				local function measure(arg, params)
 					bundle.CharacterHighlightParts[arg] = nil
 					params.MaterialConnection:Disconnect()
 					params.ColorConnection:Disconnect()
@@ -14171,14 +14372,14 @@ end
 							arg.Color = ledger.ForcefieldColor
 						end
 					elseif settings then
-						commit(arg, settings)
+						measure(arg, settings)
 					end
 				end
 
 				system.UpdateCharacterHighlightAffects = function()
 					for k, characterHighlightPart in pairs(bundle.CharacterHighlightParts) do
 						if not k.Parent or locked or not records.ForcefieldChar or not bundle.CharacterHighlightAffects[characterHighlightPart.Affect] then
-							commit(k, characterHighlightPart)
+							measure(k, characterHighlightPart)
 						end
 					end
 
@@ -14305,7 +14506,7 @@ end
 					end
 				end
 
-				local function refresh()
+				local function broadcast()
 					if catalog.Connection then
 						catalog.Connection:Disconnect()
 						catalog.Connection = nil
@@ -14315,28 +14516,28 @@ end
 
 					for k, characterHighlightPart in pairs(bundle.CharacterHighlightParts) do
 						if characterHighlightPart.Affect == "Character" then
-							commit(k, characterHighlightPart)
+							measure(k, characterHighlightPart)
 						end
 					end
 				end
 
-				local function measure(descendant)
+				local function schedule(descendant)
 					if not catalog.Character or not descendant:IsDescendantOf(catalog.Character) then
 						return
 					end
 					system.ApplyCharacterHighlightPart(descendant, "Character")
 				end
 
-				local function broadcast(character)
-					refresh()
+				local function prepare(character)
+					broadcast()
 					if locked or not records.ForcefieldChar or not bundle.CharacterHighlightAffects.Character or not character then
 						return
 					end
 					catalog.Character = character
-					catalog.Connection = character.DescendantAdded:Connect(measure)
+					catalog.Connection = character.DescendantAdded:Connect(schedule)
 
 					for _, record in ipairs(character:QueryDescendants("BasePart")) do
-						measure(record)
+						schedule(record)
 					end
 				end
 
@@ -14349,7 +14550,7 @@ end
 
 					for k, characterHighlightPart in pairs(bundle.CharacterHighlightParts) do
 						if not k.Parent or not bundle.CharacterHighlightAffects[characterHighlightPart.Affect] or characterHighlightPart.Affect == "Character" and (not character or not k:IsDescendantOf(character)) then
-							commit(k, characterHighlightPart)
+							measure(k, characterHighlightPart)
 						elseif k.Color ~= forcefieldColor then
 							k.Color = forcefieldColor
 						end
@@ -14363,7 +14564,7 @@ end
 					local character = forcefieldChar and bundle.CharacterHighlightAffects.Character
 
 					system.SetRuntimeConnection("CharacterHighlightRespawn", localPlayer.CharacterAdded, character, function(arg)
-						task.defer(broadcast, arg)
+						task.defer(prepare, arg)
 					end)
 
 					system.SetRuntimeConnection("CharacterHighlightAppearance", localPlayer.CharacterAppearanceLoaded, character, function(arg)
@@ -14374,9 +14575,9 @@ end
 					end)
 
 					if not character then
-						refresh()
+						broadcast()
 					elseif catalog.Character ~= localPlayer.Character then
-						broadcast(localPlayer.Character)
+						prepare(localPlayer.Character)
 					end
 
 					system.UpdateCharacterHighlightAffects()
@@ -14417,11 +14618,11 @@ end
 					local catalog = {}
 					local ticket = NumberSequenceKeypoint.new(0, 0)
 					local timer = NumberSequenceKeypoint.new(0.1, particleSettings.ParticleSize)
-					local origin = NumberSequenceKeypoint.new(0.9, particleSettings.ParticleSize)
+					local stream = NumberSequenceKeypoint.new(0.9, particleSettings.ParticleSize)
 					local new = NumberSequenceKeypoint.new
 					catalog[1] = ticket
 					catalog[2] = timer
-					catalog[3] = origin
+					catalog[3] = stream
 
 					do
 						local values = table.pack(new(1, 0))
@@ -14464,7 +14665,7 @@ end
 				local ready = false
 				local settings = { Materials = true, Textures = true, Reflections = true, Shadows = true }
 
-				local function commit(arg, params, request)
+				local function measure(arg, params, request)
 					local record = arg[params]
 					if record == request then
 						return
@@ -14479,32 +14680,32 @@ end
 					catalog[arg][params] = catalog[arg][params] or { record, request }
 				end
 
-				local function refresh(arg)
+				local function broadcast(arg)
 					if not hidden then
 						return
 					end
 
 					if arg:IsA("BasePart") and not arg:IsA("Terrain") then
 						if settings.Materials and arg.Material ~= Enum.Material.ForceField then
-							commit(arg, "Material", Enum.Material.SmoothPlastic)
-							commit(arg, "MaterialVariant", "")
+							measure(arg, "Material", Enum.Material.SmoothPlastic)
+							measure(arg, "MaterialVariant", "")
 						end
 
 						if settings.Reflections then
-							commit(arg, "Reflectance", 0)
+							measure(arg, "Reflectance", 0)
 						end
 
 						if settings.Shadows then
-							commit(arg, "CastShadow", false)
+							measure(arg, "CastShadow", false)
 						end
 
 						if settings.Textures and arg:IsA("MeshPart") then
-							commit(arg, "TextureID", "")
+							measure(arg, "TextureID", "")
 						end
 					elseif settings.Textures and (arg:IsA("Decal") or arg:IsA("Texture")) then
-						commit(arg, "Transparency", 1)
+						measure(arg, "Transparency", 1)
 					elseif settings.Textures and arg:IsA("SpecialMesh") then
-						commit(arg, "TextureId", "")
+						measure(arg, "TextureId", "")
 					end
 				end
 
@@ -14533,14 +14734,14 @@ end
 								ready = false
 
 								if settings.Shadows then
-									commit(Lighting, "GlobalShadows", false)
+									measure(Lighting, "GlobalShadows", false)
 								end
 
-								system.SetRuntimeConnection("BoostFPSAdded", workspace.DescendantAdded, true, refresh)
+								system.SetRuntimeConnection("BoostFPSAdded", workspace.DescendantAdded, true, broadcast)
 
 								for _, ticket in workspace:QueryDescendants("BasePart, Decal, Texture, SpecialMesh") do
 									if hidden then
-										refresh(ticket)
+										broadcast(ticket)
 
 										if os.clock() - now3 > 0.004 then
 											task.wait()
@@ -14600,15 +14801,15 @@ end
 
 		do
 			do
-				local anchorSettings, objectStates, objectGroups, catalog, frames, vector, vector2, commit, refresh, measure
-				local broadcast, schedule, prepare, release, inspect, adjust
+				local anchorSettings, objectStates, objectGroups, catalog, frames, vector, vector2, measure, broadcast, schedule
+				local prepare, release, inspect, adjust, evaluate, convert
 
 				do
 					do
-						local evaluate
+						local compose
 
 						do
-							local convert
+							local observe
 
 							do
 								system.SetCameraOcclusionMode = function(devCameraOcclusionMode)
@@ -14718,8 +14919,8 @@ end
 									local spread = 2147483648
 									local span = 1e9
 
-									convert = function(arg)
-										local function compose(params)
+									observe = function(arg)
+										local function trigger(params)
 											if not params or not params:IsA("BasePart") then
 												return false
 											end
@@ -14727,12 +14928,12 @@ end
 											return math.abs(math.abs(position.X) - spread) > span and math.abs(math.abs(position.Z) - spread) > span
 										end
 
-										return compose(arg.Part0) and compose(arg.Part1)
+										return trigger(arg.Part0) and trigger(arg.Part1)
 									end
 								end
 							end
 
-							evaluate = function(arg, params)
+							compose = function(arg, params)
 								local payload = bundle.ShurikenLagWelds[arg]
 								if not payload then
 									return
@@ -14750,14 +14951,14 @@ end
 							end
 
 							do
-								local function compose(arg)
+								local function trigger(arg)
 									if not records.AntiShurikenLag or not arg:IsA("WeldConstraint") or arg.Name ~= "StickyWeld" or bundle.BreakPartWelds[arg] or bundle.ShurikenLagWelds[arg] then
 										return
 									end
 									local settings = { Parent = arg.Parent, Connections = {} }
 									bundle.ShurikenLagWelds[arg] = settings
 
-									local function locate()
+									local function reconcile()
 										if bundle.BreakPartWelds[arg] then
 											if not arg.Parent and settings.Parent and settings.Parent.Parent then
 												arg.Parent = settings.Parent
@@ -14766,7 +14967,7 @@ end
 											return
 										end
 
-										if arg.Part0 and arg.Part1 and not convert(arg) then
+										if arg.Part0 and arg.Part1 and not observe(arg) then
 											if arg.Parent then
 												local payload = arg
 												settings.Parent = arg.Parent
@@ -14778,14 +14979,14 @@ end
 									end
 
 									local connections = {}
-									local connection = arg:GetPropertyChangedSignal("Enabled"):Connect(locate)
-									local connection2 = arg:GetPropertyChangedSignal("Part0"):Connect(locate)
-									local connection3 = arg:GetPropertyChangedSignal("Part1"):Connect(locate)
+									local connection = arg:GetPropertyChangedSignal("Enabled"):Connect(reconcile)
+									local connection2 = arg:GetPropertyChangedSignal("Part0"):Connect(reconcile)
+									local connection3 = arg:GetPropertyChangedSignal("Part1"):Connect(reconcile)
 									local destroying = arg.Destroying
 									local connect = destroying.Connect
 
-									local function observe()
-										evaluate(arg, false)
+									local function generate()
+										compose(arg, false)
 									end
 
 									connections[1] = connection
@@ -14793,25 +14994,25 @@ end
 									connections[3] = connection3
 
 									do
-										local values = table.pack(connect(destroying, observe))
+										local values = table.pack(connect(destroying, generate))
 										table.move(values, 1, values.n, 4, connections)
 									end
 
 									settings.Connections = connections
-									locate()
+									reconcile()
 								end
 
 								system.SetAntiShurikenLag = function(antiShurikenLag)
 									records.AntiShurikenLag = antiShurikenLag
-									system.SetRuntimeConnection("AntiShurikenLag", workspace.DescendantAdded, antiShurikenLag, compose)
+									system.SetRuntimeConnection("AntiShurikenLag", workspace.DescendantAdded, antiShurikenLag, trigger)
 
 									if antiShurikenLag then
 										for _, payload in workspace:QueryDescendants("WeldConstraint#StickyWeld") do
-											compose(payload)
+											trigger(payload)
 										end
 									else
 										for k in table.clone(bundle.ShurikenLagWelds), nil, nil do
-											evaluate(k, true)
+											compose(k, true)
 										end
 									end
 								end
@@ -14820,7 +15021,7 @@ end
 
 						do
 							do
-								local function convert(adornee, arg)
+								local function observe(adornee, arg)
 									if not records.HighlightBrokenParts or not adornee.Parent then
 										if arg.Highlight then
 											arg.Highlight:Destroy()
@@ -14849,7 +15050,7 @@ end
 									records.HighlightBrokenParts = highlightBrokenParts
 
 									for k, payload in bundle.BrokenParts, nil, nil do
-										convert(k, payload)
+										observe(k, payload)
 									end
 								end
 
@@ -14863,8 +15064,8 @@ end
 
 									settings.Welds[params] = true
 									bundle.BreakPartWelds[params] = true
-									evaluate(params, true)
-									convert(arg, settings)
+									compose(params, true)
+									observe(arg, settings)
 								end
 							end
 						end
@@ -15291,13 +15492,13 @@ end
 								timer = timer:Lerp(Vector3.new(deltas.X, timer.Y, deltas.Z), 0.45)
 							end
 
-							local origin = cFrame2:VectorToObjectSpace(timer)
-							local magnitude = Vector3.new(origin.X, 0, origin.Z).Magnitude
+							local stream = cFrame2:VectorToObjectSpace(timer)
+							local magnitude = Vector3.new(stream.X, 0, stream.Z).Magnitude
 							local deltas = math.sin(now3 * 0.72) + math.sin(now3 * 1.31 + 0.8) * 0.45
-							peaks = origin.Magnitude
+							peaks = stream.Magnitude
 							local vector4 = Vector3.new(deltas * 0.18, 0.08 + math.sin(now3 * 0.58 + 1.4) * 0.06, 0.38 + deltas * 0.14)
 							local vector5 = Vector3.new
-							local samples = math.clamp(-origin.X * 0.05, -2.25, 2.25)
+							local samples = math.clamp(-stream.X * 0.05, -2.25, 2.25)
 							local clamp = math.clamp
 							local waves
 
@@ -15307,7 +15508,7 @@ end
 								waves = 0.018
 							end
 
-							local beats = magnitude * waves - origin.Y * 0.025
+							local beats = magnitude * waves - stream.Y * 0.025
 							local laps
 
 							if flight then
@@ -15325,9 +15526,9 @@ end
 								reach = 1.3
 							end
 
-							local anchor = clamp(drift, -0.9, reach)
+							local shadow = clamp(drift, -0.9, reach)
 							local clamp2 = math.clamp
-							local chain = -origin.Z * 0.06 + magnitude * 0.015
+							local chain = -stream.Z * 0.06 + magnitude * 0.015
 							local trail
 
 							if flight then
@@ -15345,7 +15546,7 @@ end
 								coil = 3.5
 							end
 
-							vector3 = vector4 + vector5(samples, anchor, clamp2(bulk, -0.15, coil))
+							vector3 = vector4 + vector5(samples, shadow, clamp2(bulk, -0.15, coil))
 						end
 
 						coconutForms.CapeSpeed = coconutForms.CapeSpeed + (peaks - coconutForms.CapeSpeed) * math.min(spread * 8, 1)
@@ -15394,7 +15595,7 @@ end
 								table.remove(coconutForms.Models, i)
 							elseif system.IsPartOwner(root) then
 								local reach = coconutForms.Offsets[i]
-								local origin
+								local stream
 
 								if wingPhase and i >= coconutForms.WingStart and i < coconutForms.WingStart + 12 then
 									local chain = i - coconutForms.WingStart
@@ -15408,12 +15609,12 @@ end
 
 									local bulk = chain % 6 + 1
 									local coil = (bulk - 1) * coconutForms.WingSpacing
-									local anchor = coconutForms.WingRipple[bulk]
+									local shadow = coconutForms.WingRipple[bulk]
 
 									if trail ~= -1 then
-										origin = marks
+										stream = marks
 									else
-										origin = bursts
+										stream = bursts
 									end
 
 									local cframe = CFrame.new
@@ -15427,9 +15628,9 @@ end
 										gully = 0.16
 									end
 
-									local stream = cframe(drum, 0.05 - ferry * gully + anchor, coil / 1.1 * 0.06 + anchor * 0.35)
+									local mirror = cframe(drum, 0.05 - ferry * gully + shadow, coil / 1.1 * 0.06 + shadow * 0.35)
 									local cframe2 = CFrame.Angles
-									local total3 = anchor * 0.6
+									local total3 = shadow * 0.6
 									local total4
 
 									if flight then
@@ -15438,7 +15639,7 @@ end
 										total4 = -0.18
 									end
 
-									reach = stream * cframe2(total3, trail * total4, trail * (anchor * 0.8 - 0.1))
+									reach = mirror * cframe2(total3, trail * total4, trail * (shadow * 0.8 - 0.1))
 								elseif coconutForms.CapeStart and i >= coconutForms.CapeStart + samples and i < coconutForms.CapeStart + coconutForms.Counts.Cape then
 									local chain = i - coconutForms.CapeStart
 									local trail = chain % samples - (samples - 1) / 2
@@ -15449,12 +15650,12 @@ end
 									local clamp = math.clamp
 									local gully = -drum.X * 0.14 + trail * ferry * 0.06
 									reach = CFrame.new(trail * (1.3 + bulk * 0.12) + drum.X, 0.55 - bulk * 1.65 + drum.Y + ferry * 0.28, 0.55 + coil * 0.65 + drum.Z + ferry + math.abs(trail) * 0.08 * coil) * CFrame.Angles(0.1 + coil * 0.18 + math.clamp(-drum.Y * 0.16 + ferry * 0.3, -0.65, 0.65), math.clamp(trail * ferry * 0.08, -0.18, 0.18), clamp(gully, -0.5, 0.5))
-									origin = cFrame2
+									stream = cFrame2
 								else
-									origin = cFrame2
+									stream = cFrame2
 								end
 
-								local cFrame3 = origin * reach
+								local cFrame3 = stream * reach
 
 								if root.CFrame ~= cFrame3 then
 									root.CFrame = cFrame3
@@ -16151,11 +16352,11 @@ end
 					vector = Vector3.new(0, 0.002, 0)
 					vector2 = Vector3.new(0, 0.05, 0)
 
-					commit = function(arg)
+					measure = function(arg)
 						return system.IsPartOwner(arg) or system.IsNetworkOwner(arg)
 					end
 
-					refresh = function(arg)
+					broadcast = function(arg)
 						if not (arg and arg.Parent) then
 							return
 						end
@@ -16210,7 +16411,7 @@ end
 						return arg
 					end
 
-					measure = function(arg)
+					schedule = function(arg)
 						if not (arg and arg.Parent) then
 							return
 						end
@@ -16241,7 +16442,7 @@ end
 					end
 
 					do
-						local function evaluate(arg)
+						local function compose(arg)
 							local payload = pairs
 							local collisions = arg.Collisions or {}
 
@@ -16256,7 +16457,7 @@ end
 							arg.Collisions = nil
 						end
 
-						broadcast = function(arg)
+						prepare = function(arg)
 							local group = arg.Group
 
 							if group and group.Noclip then
@@ -16279,7 +16480,7 @@ end
 									end
 								end
 							else
-								evaluate(arg)
+								compose(arg)
 							end
 
 							if not (group and group.Highlight) then
@@ -16305,7 +16506,7 @@ end
 							end
 						end
 
-						local function convert(arg)
+						local function observe(arg)
 							arg.Position:Destroy()
 							arg.Orientation:Destroy()
 							arg.Attachment:Destroy()
@@ -16321,7 +16522,7 @@ end
 							end
 						end
 
-						schedule = function(arg, parent2, cFrame2)
+						release = function(arg, parent2, cFrame2)
 							if parent2 then
 								local target = arg.Target
 
@@ -16347,7 +16548,7 @@ end
 							end
 						end
 
-						local function compose(arg)
+						local function trigger(arg)
 							local assemblyRootPart = arg.Root.AssemblyRootPart or arg.Root
 							local payload = ipairs
 							local parts = arg.Parts or {}
@@ -16373,13 +16574,13 @@ end
 							return spread
 						end
 
-						prepare = function(arg, params)
+						inspect = function(arg, params)
 							local payload = nil
 							local record = nil
 
 							for k in pairs(arg.Members) do
 								if k.Root and k.Root.Parent then
-									local ticket = compose(k)
+									local ticket = trigger(k)
 
 									if ticket and (not payload or ticket < payload) then
 										payload = ticket
@@ -16391,7 +16592,7 @@ end
 							return record or params
 						end
 
-						release = function(arg)
+						adjust = function(arg)
 							local assemblyLinearVelocity = arg.AssemblyLinearVelocity
 							local assemblyAngularVelocity = arg.AssemblyAngularVelocity
 
@@ -16404,7 +16605,7 @@ end
 							end
 						end
 
-						inspect = function(arg)
+						evaluate = function(arg)
 							local payload = ipairs
 							local grabConnections = arg.GrabConnections or {}
 
@@ -16415,14 +16616,14 @@ end
 							arg.GrabConnections = nil
 							arg.Held = nil
 							arg.HeldRoot = nil
-							evaluate(arg)
+							compose(arg)
 
 							for _, connection in ipairs(arg.Connections) do
 								connection:Disconnect()
 							end
 
 							for _, node in pairs(arg.Nodes) do
-								convert(node)
+								observe(node)
 							end
 
 							table.clear(arg.Connections)
@@ -16438,19 +16639,19 @@ end
 							arg.Parts = nil
 						end
 
-						adjust = function(arg, model, root)
+						convert = function(arg, model, root)
 							if arg.Model ~= model then
-								inspect(arg)
+								evaluate(arg)
 								arg.Model = model
 
-								local function locate(descendant)
+								local function reconcile(descendant)
 									if descendant:IsA("BasePart") then
 										arg.Dirty = true
 									end
 								end
 
-								arg.Connections[1] = model.DescendantAdded:Connect(locate)
-								arg.Connections[2] = model.DescendantRemoving:Connect(locate)
+								arg.Connections[1] = model.DescendantAdded:Connect(reconcile)
+								arg.Connections[2] = model.DescendantRemoving:Connect(reconcile)
 							end
 
 							arg.Root = root
@@ -16506,7 +16707,7 @@ end
 
 							for k, node in pairs(arg.Nodes) do
 								if not settings[k] then
-									convert(node)
+									observe(node)
 									arg.Nodes[k] = nil
 								end
 							end
@@ -16550,27 +16751,27 @@ end
 								group.CollisionDirty = true
 
 								if not arg.Held and (not group.Driver or group.Driver == arg) then
-									local record = prepare(group, arg)
+									local record = inspect(group, arg)
 									group.Leader = record
 									group.Driver = record
 								end
 							end
 
-							broadcast(arg)
+							prepare(arg)
 						end
 					end
 				end
 
 				do
-					local evaluate, convert, compose
+					local compose, observe, trigger
 
 					do
 						do
-							local function locate()
+							local function reconcile()
 								system.SetRuntimeConnection("Anchors", RunService.Heartbeat, not locked and next(objectStates) ~= nil, system.UpdateAnchors)
 							end
 
-							evaluate = function(arg)
+							compose = function(arg)
 								local payload = objectStates[arg]
 
 								if payload then
@@ -16584,7 +16785,7 @@ end
 								if arg:IsA("Player") and catalog[arg.UserId] then
 									return
 								end
-								local record, ticket = measure(arg)
+								local record, ticket = schedule(arg)
 								if not (record and ticket and ticket.Parent) or ticket.Anchored then
 									return
 								end
@@ -16595,11 +16796,11 @@ end
 								end
 
 								objectStates[arg] = settings
-								adjust(settings, record, ticket)
+								convert(settings, record, ticket)
 
 								if not next(settings.Nodes) then
 									objectStates[arg] = nil
-									inspect(settings)
+									evaluate(settings)
 									return
 								end
 
@@ -16607,15 +16808,15 @@ end
 								local grabPart = grabParts and grabParts:FindFirstChild("GrabPart")
 								local weldConstraint = grabPart and grabPart:FindFirstChild("WeldConstraint")
 
-								if weldConstraint and refresh(weldConstraint.Part1) == arg then
+								if weldConstraint and broadcast(weldConstraint.Part1) == arg then
 									system.HandleAnchorGrab(weldConstraint.Part1, grabParts)
 								end
 
-								locate()
+								reconcile()
 								return settings
 							end
 
-							convert = function(arg, anchored)
+							observe = function(arg, anchored)
 								if arg.Anchored == anchored then
 									return
 								end
@@ -16663,10 +16864,10 @@ end
 									end
 								end
 
-								broadcast(arg)
+								prepare(arg)
 							end
 
-							compose = function(arg)
+							trigger = function(arg)
 								objectStates[arg.Target] = nil
 								bundle.Anchored[arg.Target] = nil
 
@@ -16674,8 +16875,8 @@ end
 									catalog[arg.Target.UserId] = nil
 								end
 
-								inspect(arg)
-								locate()
+								evaluate(arg)
+								reconcile()
 							end
 						end
 					end
@@ -16685,7 +16886,7 @@ end
 						local grabPart = grabParts and grabParts:FindFirstChild("GrabPart")
 						grabPart = grabPart and grabPart:FindFirstChild("WeldConstraint")
 						local part1 = grabPart and grabPart.Part1
-						return refresh(part1 or system.GetTarget()), part1 and grabParts
+						return broadcast(part1 or system.GetTarget()), part1 and grabParts
 					end
 
 					system.SetAnchored = function(arg, anchored)
@@ -16694,7 +16895,7 @@ end
 						if objectStates[arg] then
 							payload = arg
 						else
-							payload = refresh(arg)
+							payload = broadcast(arg)
 						end
 
 						if not payload or anchored and locked then
@@ -16706,7 +16907,7 @@ end
 						if record then
 							ticket = record
 						elseif anchored then
-							ticket = evaluate(payload)
+							ticket = compose(payload)
 						else
 							ticket = nil
 						end
@@ -16720,13 +16921,13 @@ end
 							group.Anchored = anchored
 
 							for k in pairs(group.Members) do
-								convert(k, anchored)
+								observe(k, anchored)
 							end
 						else
-							convert(ticket, anchored)
+							observe(ticket, anchored)
 
 							if not anchored then
-								compose(ticket)
+								trigger(ticket)
 							end
 						end
 
@@ -16741,7 +16942,7 @@ end
 					end
 
 					do
-						local function locate(arg, params, request)
+						local function reconcile(arg, params, request)
 							if objectStates[arg.Target] ~= arg or arg.Held ~= params then
 								return
 							end
@@ -16758,7 +16959,7 @@ end
 									k.CFrame = spread * member
 								end
 
-								local payload = prepare(group, arg)
+								local payload = inspect(group, arg)
 								group.Leader = payload
 								group.Driver = payload
 							end
@@ -16782,7 +16983,7 @@ end
 						end
 
 						system.HandleAnchorGrab = function(heldRoot, held)
-							local payload = objectStates[refresh(heldRoot)]
+							local payload = objectStates[broadcast(heldRoot)]
 							if not payload or payload.Held == held then
 								return
 							end
@@ -16815,7 +17016,7 @@ end
 
 							payload.GrabConnections = {
 								held.Destroying:Connect(function()
-									locate(payload, held)
+									reconcile(payload, held)
 								end),
 							}
 
@@ -16826,14 +17027,14 @@ end
 								payload.GrabConnections[2] = weldConstraint:GetPropertyChangedSignal("Part1"):Connect(function()
 									local target = payload.Target
 
-									if refresh(weldConstraint.Part1) ~= target then
-										locate(payload, held)
+									if broadcast(weldConstraint.Part1) ~= target then
+										reconcile(payload, held)
 									end
 								end)
 							end
 						end
 
-						local function observe(arg, params, request, response)
+						local function generate(arg, params, request, response)
 							local hidden = arg.HeldRoot and response.AssemblyRootPart == arg.HeldRoot.AssemblyRootPart
 
 							if arg.Held then
@@ -16859,7 +17060,7 @@ end
 									if playerByUserId then
 										objectStates[payload.Target] = nil
 										bundle.Anchored[payload.Target] = nil
-										inspect(payload)
+										evaluate(payload)
 										payload.Target = playerByUserId
 										payload.RetryAt = 0
 										objectStates[playerByUserId] = payload
@@ -16869,23 +17070,23 @@ end
 							end
 
 							for k, objectState in pairs(objectStates) do
-								local payload, record = measure(k)
+								local payload, record = schedule(k)
 
 								if not (payload and record and record.Parent) then
 									if k:IsA("Player") and (k.Parent or objectState.Anchored) then
 										if objectState.Root then
-											inspect(objectState)
+											evaluate(objectState)
 										end
 									else
 										system.RemoveObjectFromGroup(k)
 
 										if objectStates[k] then
-											compose(objectState)
+											trigger(objectState)
 										end
 									end
 								else
 									if payload ~= objectState.Model or record ~= objectState.Root or objectState.Dirty and not objectState.Held then
-										adjust(objectState, payload, record)
+										convert(objectState, payload, record)
 									end
 
 									if objectState.Held then
@@ -16896,8 +17097,8 @@ end
 											objectState.CFrame = objectState.HeldRoot.CFrame * objectState.HeldOffset:Inverse()
 										end
 
-										if not objectState.Held.Parent or not grabPart or refresh(grabPart.Part1) ~= k then
-											locate(objectState, objectState.Held, true)
+										if not objectState.Held.Parent or not grabPart or broadcast(grabPart.Part1) ~= k then
+											reconcile(objectState, objectState.Held, true)
 										end
 									end
 								end
@@ -16937,7 +17138,7 @@ end
 									for k in pairs(objectGroup.Members) do
 										for mark in pairs(k.Nodes) do
 											if mark.Parent then
-												release(mark)
+												adjust(mark)
 											end
 										end
 									end
@@ -16963,14 +17164,14 @@ end
 									end
 
 									if anchored then
-										broadcast(objectState)
+										prepare(objectState)
 									end
 
 									local settings = nil
 
 									for mark in pairs(objectState.Nodes) do
 										if mark.Parent then
-											local payload, hidden = observe(objectState, group, root, mark)
+											local payload, hidden = generate(objectState, group, root, mark)
 											local forced = (mark.AssemblyRootPart or mark) == mark or payload
 
 											if forced then
@@ -16979,7 +17180,7 @@ end
 												hidden = forced
 											end
 
-											if hidden and not commit(mark) then
+											if hidden and not measure(mark) then
 												settings = settings or {}
 												settings[#settings + 1] = mark
 											end
@@ -16998,15 +17199,15 @@ end
 											task.spawn(function()
 												local model = objectState.Model
 
-												local function trigger(arg)
+												local function capture(arg)
 													return objectStates[k] == objectState and objectState.Model == model and (not arg or objectState.Nodes[arg] ~= nil)
 												end
 
 												for _, payload in ipairs(settings) do
-													if trigger() then
-														if payload.Parent and trigger(payload) and not commit(payload) then
+													if capture() then
+														if payload.Parent and capture(payload) and not measure(payload) then
 															if pcall(system.SNO, payload, 0.75, function()
-																return trigger(payload)
+																return capture(payload)
 															end) then
 																continue
 															end
@@ -17027,14 +17228,14 @@ end
 											if not mark.Parent then
 												objectState.Dirty = true
 											else
-												local payload, record = observe(objectState, group, root, mark)
+												local payload, record = generate(objectState, group, root, mark)
 
 												if (mark.AssemblyRootPart or mark) ~= mark and not payload then
 													objectState.Dirty = true
 												elseif not record then
 													node.Position.Enabled = false
 													node.Orientation.Enabled = false
-													schedule(node)
+													release(node)
 
 													if mark.CustomPhysicalProperties ~= node.Physics then
 														mark.CustomPhysicalProperties = node.Physics
@@ -17081,9 +17282,9 @@ end
 															span = driver.HeldOffset:Inverse() * span
 														end
 
-														schedule(node, heldRoot, span)
+														release(node, heldRoot, span)
 													else
-														schedule(node)
+														release(node)
 														node.Position.Position = spread.Position
 														node.Orientation.CFrame = spread.Rotation
 													end
@@ -17128,17 +17329,17 @@ end
 						end
 
 						for _, objectState in pairs(objectStates) do
-							convert(objectState, false)
+							observe(objectState, false)
 
 							if not objectState.Group then
-								compose(objectState)
+								trigger(objectState)
 							end
 						end
 					end
 
 					system.UpdateAnchorColors = function()
 						for _, payload in pairs(bundle.Anchored) do
-							broadcast(payload)
+							prepare(payload)
 						end
 					end
 
@@ -17180,7 +17381,7 @@ end
 
 					system.UpdateObjectGroup = function(arg)
 						for k in pairs(arg.Members) do
-							broadcast(k)
+							prepare(k)
 						end
 					end
 
@@ -17248,7 +17449,7 @@ end
 
 					system.RemoveObjectFromGroup = function(arg)
 						if not objectStates[arg] then
-							arg = refresh(arg) or arg
+							arg = broadcast(arg) or arg
 						end
 
 						local payload = objectStates[arg]
@@ -17259,7 +17460,7 @@ end
 						group.Members[payload] = nil
 						payload.Group = nil
 						system.UpdateGroupCollisions(group)
-						broadcast(payload)
+						prepare(payload)
 
 						if group.Leader == payload then
 							group.Leader = next(group.Members)
@@ -17270,7 +17471,7 @@ end
 						end
 
 						if not payload.Anchored then
-							compose(payload)
+							trigger(payload)
 						end
 
 						system.RefreshObjectGroups()
@@ -17290,7 +17491,7 @@ end
 						if not payload or payload:IsA("Player") then
 							return dispatch("Grab a movable toy first.")
 						end
-						local ticket = evaluate(payload)
+						local ticket = compose(payload)
 						if not ticket then
 							return dispatch("This object cannot be grouped.")
 						end
@@ -17326,7 +17527,7 @@ end
 						ticket.Group = record
 
 						if not record.Driver then
-							local timer = prepare(record, ticket)
+							local timer = inspect(record, ticket)
 							record.Leader = timer
 							record.Driver = timer
 						end
@@ -17337,11 +17538,11 @@ end
 							record.Anchored = true
 
 							for k in pairs(record.Members) do
-								convert(k, true)
+								observe(k, true)
 							end
 						end
 
-						broadcast(ticket)
+						prepare(ticket)
 						system.RefreshObjectGroups()
 					end
 
@@ -17366,14 +17567,14 @@ end
 
 					system.ReleaseObject = function(arg)
 						if not objectStates[arg] then
-							arg = refresh(arg) or arg
+							arg = broadcast(arg) or arg
 						end
 
 						system.RemoveObjectFromGroup(arg)
 						local payload = objectStates[arg]
 
 						if payload then
-							compose(payload)
+							trigger(payload)
 						end
 					end
 				end
@@ -17388,10 +17589,10 @@ end
 
 						system.BananaRagdoll = function(arg)
 							local payload, record, ticket = system.Char()
-							local rightLeg, timer, origin = system.Char(arg)
+							local rightLeg, timer, stream = system.Char(arg)
 							rightLeg = rightLeg and rightLeg:FindFirstChild("Right Leg")
 
-							if rightLeg and timer and origin and origin.Health > 0 and record and ticket.Health > 0 and system.GetMagnitude(timer, workspace.SpawnLocation) < 3000 then
+							if rightLeg and timer and stream and stream.Health > 0 and record and ticket.Health > 0 and system.GetMagnitude(timer, workspace.SpawnLocation) < 3000 then
 								local rscBanana = slot:FindFirstChild("RSCBanana") or system.SpawnToy("FoodBanana")
 								local weight = rscBanana and rscBanana:WaitForChild("Weight", 0.25)
 								local hitboxPart = weight and rscBanana:WaitForChild("HitboxPart", 0.25)
@@ -17432,9 +17633,9 @@ end
 
 						system.MakeBlack = function(arg)
 							local payload, record, ticket = system.Char()
-							local timer, origin, anchor = system.Char(arg)
+							local timer, stream, shadow = system.Char(arg)
 
-							if ticket and ticket.Health > 0 and record and origin and anchor and anchor.Health > 0 and system.GetMagnitude(origin, workspace.SpawnLocation) < 3000 and (not localPlayer.InPlot.Value or ledger.IsBarrierBroken) then
+							if ticket and ticket.Health > 0 and record and stream and shadow and shadow.Health > 0 and system.GetMagnitude(stream, workspace.SpawnLocation) < 3000 and (not localPlayer.InPlot.Value or ledger.IsBarrierBroken) then
 								local rscOven = slot:FindFirstChild("RSCOven") or system.SpawnToy("OvenDarkGray")
 								if not rscOven then
 									return
@@ -17447,8 +17648,8 @@ end
 								if not main then
 									return system.DestroyToy(rscOven)
 								end
-								local stream = system.FindNicePart(rscOven)
-								if not system.SNO(stream) then
+								local mirror = system.FindNicePart(rscOven)
+								if not system.SNO(mirror) then
 									return system.DestroyToy(rscOven)
 								end
 
@@ -17460,12 +17661,12 @@ end
 								end
 
 								if rscOven.Name ~= "RSCOven" then
-									for _, shadow in rscOven:GetChildren() do
-										if shadow:IsA("BasePart") or shadow:IsA("MeshPart") then
-											shadow.CanCollide = false
-											shadow.CanTouch = true
-											shadow.CanQuery = true
-											shadow.Transparency = 1
+									for _, pulse in rscOven:GetChildren() do
+										if pulse:IsA("BasePart") or pulse:IsA("MeshPart") then
+											pulse.CanCollide = false
+											pulse.CanTouch = true
+											pulse.CanQuery = true
+											pulse.Transparency = 1
 										end
 									end
 
@@ -17475,7 +17676,7 @@ end
 								local now3 = tick()
 
 								while tick() - now3 <= 0.1 do
-									system.Teleport(main, origin)
+									system.Teleport(main, stream)
 									RunService.Heartbeat:Wait()
 								end
 							end
@@ -17483,9 +17684,9 @@ end
 
 						system.Microwave = function(arg)
 							local payload, record, ticket = system.Char()
-							local timer, origin, anchor = system.Char(arg)
+							local timer, stream, shadow = system.Char(arg)
 
-							if ticket and ticket.Health > 0 and record and origin and anchor and anchor.Health > 0 and system.GetMagnitude(origin, workspace.SpawnLocation) < 3000 and (not localPlayer.InPlot.Value or ledger.IsBarrierBroken) then
+							if ticket and ticket.Health > 0 and record and stream and shadow and shadow.Health > 0 and system.GetMagnitude(stream, workspace.SpawnLocation) < 3000 and (not localPlayer.InPlot.Value or ledger.IsBarrierBroken) then
 								local rscMicrowave = slot:FindFirstChild("RSCMicrowave") or system.SpawnToy("OvenMicrowaveWhite")
 								if not rscMicrowave then
 									return
@@ -17495,8 +17696,8 @@ end
 								if not (button and primaryPart) then
 									return system.DestroyToy(rscMicrowave)
 								end
-								local stream = system.FindNicePart(rscMicrowave)
-								if not system.SNO(stream) then
+								local mirror = system.FindNicePart(rscMicrowave)
+								if not system.SNO(mirror) then
 									return system.DestroyToy(rscMicrowave)
 								end
 
@@ -17508,12 +17709,12 @@ end
 								end
 
 								if rscMicrowave.Name ~= "RSCMicrowave" then
-									for _, shadow in rscMicrowave:GetChildren() do
-										if shadow:IsA("BasePart") then
-											shadow.CanCollide = false
-											shadow.CanTouch = true
-											shadow.CanQuery = true
-											shadow.Transparency = 1
+									for _, pulse in rscMicrowave:GetChildren() do
+										if pulse:IsA("BasePart") then
+											pulse.CanCollide = false
+											pulse.CanTouch = true
+											pulse.CanQuery = true
+											pulse.Transparency = 1
 										end
 									end
 
@@ -17523,7 +17724,7 @@ end
 								local now3 = tick()
 
 								while tick() - now3 <= 0.1 do
-									system.Teleport(primaryPart, origin)
+									system.Teleport(primaryPart, stream)
 									RunService.Heartbeat:Wait()
 								end
 							end
@@ -17531,13 +17732,13 @@ end
 
 						system.Campfire = function(arg)
 							local payload, record, ticket = system.Char()
-							local timer, origin, anchor = system.Char(arg)
+							local timer, stream, shadow = system.Char(arg)
 
-							if origin and anchor and anchor.Health > 0 and record and ticket.Health > 0 and system.GetMagnitude(origin, workspace.SpawnLocation) < 3000 then
+							if stream and shadow and shadow.Health > 0 and record and ticket.Health > 0 and system.GetMagnitude(stream, workspace.SpawnLocation) < 3000 then
 								local rscCampfire = slot:FindFirstChild("RSCCampfire") or system.SpawnToy("Campfire")
 								local soundPart = rscCampfire and rscCampfire:WaitForChild("SoundPart", 0.25)
 								local main = soundPart and rscCampfire:WaitForChild("Main", 0.25)
-								if not main or not origin or not system.SNO(soundPart) then
+								if not main or not stream or not system.SNO(soundPart) then
 									return system.DestroyToy(rscCampfire)
 								end
 
@@ -17556,7 +17757,7 @@ end
 								local now3 = tick()
 
 								while tick() - now3 <= 0.1 do
-									system.Teleport(main, origin.CFrame - Vector3.new(0, 2, 0))
+									system.Teleport(main, stream.CFrame - Vector3.new(0, 2, 0))
 									RunService.Heartbeat:Wait()
 								end
 							end
@@ -17591,8 +17792,8 @@ end
 
 								local ok, result = pcall(function()
 									local payload, record, ticket = system.Char()
-									local timer, origin, anchor = system.Char(arg)
-									if not (record and ticket and ticket.Health > 0 and origin and anchor and anchor.Health > 0 and system.GetMagnitude(origin, workspace.SpawnLocation) < 3000) then
+									local timer, stream, shadow = system.Char(arg)
+									if not (record and ticket and ticket.Health > 0 and stream and shadow and shadow.Health > 0 and system.GetMagnitude(stream, workspace.SpawnLocation) < 3000) then
 										return
 									end
 									local method = flingState.Method
@@ -17602,11 +17803,11 @@ end
 									if not (toy and toy.Parent and part4 and part4.Parent and flingState.ActiveMethod == method) then
 										system.ClearFling()
 										toy = system.SpawnToy(method, nil, 1)
-										local stream
+										local mirror
 
 										if toy then
-											local shadow = toy
-											local waitForChild = shadow.WaitForChild
+											local pulse = toy
+											local waitForChild = pulse.WaitForChild
 											local phrase
 
 											if method == "YouDecoy" then
@@ -17615,14 +17816,14 @@ end
 												phrase = "Main"
 											end
 
-											stream = waitForChild(shadow, phrase, 0.5)
+											mirror = waitForChild(pulse, phrase, 0.5)
 										else
-											stream = toy
+											mirror = toy
 										end
 
 										if toy then
-											local shadow = toy
-											local waitForChild = shadow.WaitForChild
+											local pulse = toy
+											local waitForChild = pulse.WaitForChild
 											local phrase
 
 											if method == "YouDecoy" then
@@ -17631,20 +17832,20 @@ end
 												phrase = "SoundPart"
 											end
 
-											part4 = waitForChild(shadow, phrase, 0.5)
+											part4 = waitForChild(pulse, phrase, 0.5)
 										else
 											part4 = toy
 										end
 
-										if not (stream and part4 and system.SNO(part4)) or flingState.Method ~= method or locked then
+										if not (mirror and part4 and system.SNO(part4)) or flingState.Method ~= method or locked then
 											system.DestroyToy(toy)
 											return
 										end
-										local shadow = flingState
-										local mirror = flingState
+										local pulse = flingState
+										local trace = flingState
 										flingState.Toy = toy
-										shadow.Part = part4
-										mirror.ActiveMethod = method
+										pulse.Part = part4
+										trace.ActiveMethod = method
 									elseif not system.IsPartOwner(part4) and not system.SNO(part4, 0.35) then
 										system.ClearFling()
 										return
@@ -17659,12 +17860,12 @@ end
 										local hidden = locked or flingState.Toy ~= toy or flingState.Method ~= method
 
 										if not hidden then
-											hidden = not (toy.Parent and origin.Parent and anchor.Health > 0)
+											hidden = not (toy.Parent and stream.Parent and shadow.Health > 0)
 										end
 
 										if not hidden then
 											spread = -spread
-											system.PivotTo(toy, system.PredictCFrame(origin) * CFrame.new(spread * 0.75, 0, 0), BasePart, settings)
+											system.PivotTo(toy, system.PredictCFrame(stream) * CFrame.new(spread * 0.75, 0, 0), BasePart, settings)
 											part4.AssemblyLinearVelocity = Vector3.new(spread * 250, 120, -spread * 250)
 											part4.AssemblyAngularVelocity = Vector3.new(spread * 1500, 1500, -spread * 1500)
 											RunService.Heartbeat:Wait()
@@ -18646,11 +18847,11 @@ end
 										steady = roster.GetRoot(timer) == parent2
 									end
 
-									local origin = locked
+									local stream = locked
 									local ready
 
 									if locked then
-										ready = origin
+										ready = stream
 									else
 										ready = not toysAuraSettings.Enabled
 									end
@@ -18703,8 +18904,8 @@ end
 									timer *= CFrame.new(0, math.sin(settings.BobPhase) * (toysAuraSettings.BobHeight or 0), 0)
 								end
 
-								local origin = roster.GetShape(span)
-								local rounds = #origin
+								local stream = roster.GetShape(span)
+								local rounds = #stream
 								if rounds == 0 then
 									return
 								end
@@ -18720,9 +18921,9 @@ end
 									if toysAuraSettings.AutoMove and rounds > 1 then
 										local marks = i + settings.MovePhase
 										local peaks = math.floor(marks)
-										bursts = origin[(peaks - 1) % rounds + 1]:Lerp(origin[(peaks + 1 - 1) % rounds + 1], marks - peaks)
+										bursts = stream[(peaks - 1) % rounds + 1]:Lerp(stream[(peaks + 1 - 1) % rounds + 1], marks - peaks)
 									else
-										bursts = origin[(i - 1) % rounds + 1]
+										bursts = stream[(i - 1) % rounds + 1]
 									end
 
 									if toysAuraSettings.AutoRotate then
@@ -18858,12 +19059,12 @@ end
 							setValue(record, table.unpack(ticket, 1, ticket.n))
 							local timer = options["ACRSecYO" .. k]
 							local setValue2 = timer.SetValue
-							local origin = table.pack(tonumber(string.format("%.1f", tonumber(y) or 0)))
-							setValue2(timer, table.unpack(origin, 1, origin.n))
-							local anchor = options["ACRSecZO" .. k]
-							local setValue3 = anchor.SetValue
-							local stream = table.pack(tonumber(string.format("%.1f", tonumber(z) or 0)))
-							setValue3(anchor, table.unpack(stream, 1, stream.n))
+							local stream = table.pack(tonumber(string.format("%.1f", tonumber(y) or 0)))
+							setValue2(timer, table.unpack(stream, 1, stream.n))
+							local shadow = options["ACRSecZO" .. k]
+							local setValue3 = shadow.SetValue
+							local mirror = table.pack(tonumber(string.format("%.1f", tonumber(z) or 0)))
+							setValue3(shadow, table.unpack(mirror, 1, mirror.n))
 						end
 					end
 
@@ -18902,12 +19103,12 @@ end
 								setValue(record, table.unpack(ticket, 1, ticket.n))
 								local timer = options["ACOSecYO" .. k]
 								local setValue2 = timer.SetValue
-								local origin = table.pack(tonumber(string.format("%.1f", tonumber(y) or 0)))
-								setValue2(timer, table.unpack(origin, 1, origin.n))
-								local anchor = options["ACOSecZO" .. k]
-								local setValue3 = anchor.SetValue
-								local stream = table.pack(tonumber(string.format("%.1f", tonumber(z) or 0)))
-								setValue3(anchor, table.unpack(stream, 1, stream.n))
+								local stream = table.pack(tonumber(string.format("%.1f", tonumber(y) or 0)))
+								setValue2(timer, table.unpack(stream, 1, stream.n))
+								local shadow = options["ACOSecZO" .. k]
+								local setValue3 = shadow.SetValue
+								local mirror = table.pack(tonumber(string.format("%.1f", tonumber(z) or 0)))
+								setValue3(shadow, table.unpack(mirror, 1, mirror.n))
 							end
 						end
 					else
@@ -18923,11 +19124,11 @@ end
 
 				system.BringPlayer = function(arg)
 					local payload, record, ticket = system.Char(arg)
-					local timer, origin, anchor = system.Char()
+					local timer, stream, shadow = system.Char()
 					local hidden = arg == localPlayer or system.IsProtectedPlayer(arg)
 
 					if not hidden then
-						hidden = not (record and ticket and ticket.Health > 0 and origin and anchor and anchor.Health > 0)
+						hidden = not (record and ticket and ticket.Health > 0 and stream and shadow and shadow.Health > 0)
 					end
 
 					if hidden then
@@ -18937,7 +19138,7 @@ end
 					if not system.IsNetworkOwner(record) and not system.SNO(record) then
 						return
 					end
-					local frames = origin.CFrame * CFrame.new(0, 0, -5)
+					local frames = stream.CFrame * CFrame.new(0, 0, -5)
 					local BasePart = payload:QueryDescendants("BasePart")
 					local catalog = {}
 
@@ -18951,8 +19152,8 @@ end
 						if not (forced or ticket.Health <= 0) then
 							system.PivotTo(payload, frames * record.CFrame:Inverse() * payload:GetPivot(), BasePart, catalog)
 
-							for _, stream in BasePart, nil, nil do
-								system.ResetVelocity(stream)
+							for _, mirror in BasePart, nil, nil do
+								system.ResetVelocity(mirror)
 							end
 
 							RunService.Heartbeat:Wait()
@@ -18962,9 +19163,9 @@ end
 						break
 					end
 
-					for _, stream in BasePart, nil, nil do
-						if stream.Parent then
-							system.ResetVelocity(stream)
+					for _, mirror in BasePart, nil, nil do
+						if mirror.Parent then
+							system.ResetVelocity(mirror)
 						end
 					end
 
@@ -19015,9 +19216,9 @@ end
 					local record, ticket, timer = system.Char()
 
 					if leftArm and timer and timer.Health ~= 0 then
-						for _, origin in pairs(leftArm:GetConnectedParts()) do
-							if origin.Name == "HoldPart" and not origin:IsDescendantOf(slot) then
-								system.BreakHoldable(origin.Parent, 1, true)
+						for _, stream in pairs(leftArm:GetConnectedParts()) do
+							if stream.Name == "HoldPart" and not stream:IsDescendantOf(slot) then
+								system.BreakHoldable(stream.Parent, 1, true)
 							end
 						end
 					end
@@ -19034,19 +19235,19 @@ end
 
 				system.RemoveGucci = function(arg)
 					local payload, record, ticket = system.Char()
-					local timer, origin, anchor = system.Char(arg)
-					local stream, shadow = system.GetInventory(arg)
+					local timer, stream, shadow = system.Char(arg)
+					local mirror, pulse = system.GetInventory(arg)
 					local gucciAntiGrab = records.GucciAntiGrab
 
 					if not gucciAntiGrab then
-						gucciAntiGrab = not (ticket and ticket.Health > 0 and record and stream)
+						gucciAntiGrab = not (ticket and ticket.Health > 0 and record and mirror)
 					end
 
 					if gucciAntiGrab then
 						return false
 					end
 
-					local function commit(params)
+					local function measure(params)
 						if not (params and params.Parent) or rig[params] then
 							return
 						end
@@ -19058,8 +19259,8 @@ end
 						if (params:IsA("VehicleSeat") or params:IsA("Seat")) and not params.Occupant then
 							rig[params] = true
 
-							if records.RagdollInRG and origin then
-								system.SNO(origin, 1.5)
+							if records.RagdollInRG and stream then
+								system.SNO(stream, 1.5)
 							end
 
 							if ticket.Sit then
@@ -19120,10 +19321,10 @@ end
 							connection:Disconnect()
 
 							connection = params.ChildAdded:Connect(function(child)
-								local mirror
-								mirror, mirror = system.Char()
+								local trace
+								trace, trace = system.Char()
 
-								if child.Name == "SeatWeld" and child.Part1 ~= mirror then
+								if child.Name == "SeatWeld" and child.Part1 ~= trace then
 									obj[params] = nil
 									connection:Disconnect()
 								end
@@ -19131,29 +19332,29 @@ end
 						end
 					end
 
-					local seatPart = anchor and anchor.SeatPart
-					if seatPart and not anchor.Sit then
+					local seatPart = shadow and shadow.SeatPart
+					if seatPart and not shadow.Sit then
 						obj[seatPart] = nil
-						return commit(seatPart)
+						return measure(seatPart)
 					end
 
-					for _, mirror in stream:GetChildren() do
-						if mirror:IsA("Model") then
-							local vehicleSeat = mirror:FindFirstChildWhichIsA("VehicleSeat") or mirror:FindFirstChildWhichIsA("Seat")
+					for _, trace in mirror:GetChildren() do
+						if trace:IsA("Model") then
+							local vehicleSeat = trace:FindFirstChildWhichIsA("VehicleSeat") or trace:FindFirstChildWhichIsA("Seat")
 
 							if vehicleSeat then
-								commit(vehicleSeat)
+								measure(vehicleSeat)
 							end
 						end
 					end
 
-					if shadow then
-						for _, mirror in shadow:GetChildren() do
-							if mirror:IsA("Model") then
-								local vehicleSeat = mirror:FindFirstChildWhichIsA("VehicleSeat") or mirror:FindFirstChildWhichIsA("Seat")
+					if pulse then
+						for _, trace in pulse:GetChildren() do
+							if trace:IsA("Model") then
+								local vehicleSeat = trace:FindFirstChildWhichIsA("VehicleSeat") or trace:FindFirstChildWhichIsA("Seat")
 
 								if vehicleSeat then
-									commit(vehicleSeat)
+									measure(vehicleSeat)
 								end
 							end
 						end
@@ -19169,7 +19370,7 @@ end
 				return false
 			end
 
-			local function commit(params)
+			local function measure(params)
 				if params:IsA("Model") then
 					local primaryPart = params.PrimaryPart or system.FindNicePart(params)
 					if not primaryPart or not primaryPart:IsA("BasePart") or primaryPart.Velocity.Magnitude > 100 then
@@ -19183,8 +19384,8 @@ end
 				end
 			end
 
-			for _, origin in timer:GetChildren() do
-				commit(origin)
+			for _, stream in timer:GetChildren() do
+				measure(stream)
 			end
 		end
 
@@ -19284,7 +19485,7 @@ end
 				return
 			end
 
-			local function commit(params, request)
+			local function measure(params, request)
 				for _, timer in params:QueryDescendants("BasePart") do
 					controlCharacter.Parts[timer] = { CanCollide = timer.CanCollide, CanQuery = timer.CanQuery }
 					timer.CanCollide = false
@@ -19295,8 +19496,8 @@ end
 				end
 			end
 
-			commit(payload, false)
-			commit(arg, true)
+			measure(payload, false)
+			measure(arg, true)
 			humanoid.AutoRotate = false
 			currentCamera.CameraSubject = humanoid
 
@@ -19350,7 +19551,7 @@ end
 			local bodyPosition = nil
 			local bodyGyro = nil
 
-			local function commit()
+			local function measure()
 				if bodyPosition then
 					bodyPosition:Destroy()
 					bodyPosition = nil
@@ -19391,7 +19592,7 @@ end
 					local humanoidRootPart = parent and parent:FindFirstChild("HumanoidRootPart")
 
 					if humanoidRootPart ~= payload then
-						commit()
+						measure()
 						if not humanoidRootPart then
 							return
 						end
@@ -19406,14 +19607,14 @@ end
 						ticket.MaxForce = Vector3.one * math.huge
 						timer.D = 500
 						bodyGyro = Instance.new("BodyGyro", humanoidRootPart)
-						local origin = bodyGyro
-						local anchor = bodyGyro
 						local stream = bodyGyro
+						local shadow = bodyGyro
+						local mirror = bodyGyro
 						local cFrame2 = humanoidRootPart.CFrame
 						bodyGyro.Name = "FreezeBG"
-						origin.CFrame = cFrame2
-						anchor.MaxTorque = Vector3.one * math.huge
-						stream.D = 500
+						stream.CFrame = cFrame2
+						shadow.MaxTorque = Vector3.one * math.huge
+						mirror.D = 500
 					end
 
 					system.ResetVelocity(humanoidRootPart)
@@ -19423,7 +19624,7 @@ end
 					system.SetRuntimeConnection("FreezeBlobman", RunService.Heartbeat, freezeBlobman, profile.UpdateFreeze)
 
 					if not freezeBlobman then
-						commit()
+						measure()
 					end
 				end,
 			}
@@ -19489,28 +19690,28 @@ end
 			if not (ticket and timer and timer.Health > 0) or not parent then
 				return
 			end
-			local origin, anchor, stream = system.Char(arg)
-			local rootAttachment = anchor and anchor:FindFirstChild("RootAttachment")
-			if not (rootAttachment and stream and stream.Health > 0) or not parent then
+			local stream, shadow, mirror = system.Char(arg)
+			local rootAttachment = shadow and shadow:FindFirstChild("RootAttachment")
+			if not (rootAttachment and mirror and mirror.Health > 0) or not parent then
 				return
 			end
 			local now3 = tick()
 
-			if system.GetMagnitude(ticket, anchor) > 40 then
+			if system.GetMagnitude(ticket, shadow) > 40 then
 				local cFrame2 = ticket.CFrame
 				currentCamera.CameraType = Enum.CameraType.Scriptable
 
 				while true do
-					local hidden = parent and anchor and anchor.Parent and timer.Health > 0 and stream.Health > 0 and rootAttachment and payload.RightWeld.Attachment0 ~= rootAttachment
+					local hidden = parent and shadow and shadow.Parent and timer.Health > 0 and mirror.Health > 0 and rootAttachment and payload.RightWeld.Attachment0 ~= rootAttachment
 
 					if hidden then
 						hidden = tick() - now3 < (params or 0.7)
 					end
 
 					if hidden then
-						system.Teleport(ticket, system.PredictCFrame(anchor) - Vector3.new(0, 15, 0))
+						system.Teleport(ticket, system.PredictCFrame(shadow) - Vector3.new(0, 15, 0))
 						task.wait()
-						payload.CreatureGrab:FireServer(nil, anchor, payload.RightWeld)
+						payload.CreatureGrab:FireServer(nil, shadow, payload.RightWeld)
 						continue
 					end
 
@@ -19520,7 +19721,7 @@ end
 				system.Teleport(ticket, cFrame2, CFrame.new(0, 5, 0))
 				currentCamera.CameraType = Enum.CameraType.Custom
 			else
-				payload.CreatureGrab:FireServer(nil, anchor, payload.RightWeld)
+				payload.CreatureGrab:FireServer(nil, shadow, payload.RightWeld)
 				task.wait(0.1)
 			end
 
@@ -19541,16 +19742,16 @@ end
 			if not (ticket and timer and timer.Health > 0) or not parent then
 				return
 			end
-			local origin, anchor, stream = system.Char(arg)
-			if not (anchor and stream and stream.Health > 0) or not parent then
+			local stream, shadow, mirror = system.Char(arg)
+			if not (shadow and mirror and mirror.Health > 0) or not parent then
 				return
 			end
 
-			if system.IsNetworkOwner(anchor) then
+			if system.IsNetworkOwner(shadow) then
 				return true
 			end
 			local now3 = tick()
-			local hidden = system.GetMagnitude(ticket, anchor) >= 40
+			local hidden = system.GetMagnitude(ticket, shadow) >= 40
 			if hidden and bundle.States.Owning then
 				return
 			end
@@ -19560,7 +19761,7 @@ end
 			local connection = nil
 			bundle.States.Owning = true
 
-			local function commit()
+			local function measure()
 				cframe = ticket.CFrame
 				cframe2 = ticket.CFrame
 
@@ -19574,7 +19775,7 @@ end
 				end)
 			end
 
-			local function refresh()
+			local function broadcast()
 				RunService:UnbindFromRenderStep("ClientVision")
 
 				if connection then
@@ -19587,29 +19788,29 @@ end
 				end
 			end
 
-			if system.GetMagnitude(workspace.SpawnLocation, anchor) < 15000 then
+			if system.GetMagnitude(workspace.SpawnLocation, shadow) < 15000 then
 				pcall(function()
 					if hidden then
-						commit()
+						measure()
 					end
 
 					while true do
-						local forced = parent and anchor and anchor.Parent and timer.Health > 0 and stream.Health > 0 and not system.IsNetworkOwner(anchor)
+						local forced = parent and shadow and shadow.Parent and timer.Health > 0 and mirror.Health > 0 and not system.IsNetworkOwner(shadow)
 
 						if forced then
 							forced = tick() - now3 < (params or 0.7)
 						end
 
 						if forced then
-							local shadow = system.PredictCFrame(anchor)
+							local pulse = system.PredictCFrame(shadow)
 							payload.RightWeld.Enabled = false
 
 							if hidden then
-								cframe2 = shadow - Vector3.new(0, 15, 0)
+								cframe2 = pulse - Vector3.new(0, 15, 0)
 							end
 
 							task.wait(0.011111111111111112)
-							payload.CreatureGrab:FireServer(nil, anchor, payload.RightWeld)
+							payload.CreatureGrab:FireServer(nil, shadow, payload.RightWeld)
 							task.wait(0.011111111111111112)
 							payload.CreatureRelease:FireServer(payload.RightWeld)
 							continue
@@ -19620,7 +19821,7 @@ end
 				end)
 
 				if hidden then
-					pcall(refresh)
+					pcall(broadcast)
 				end
 			end
 
@@ -19631,7 +19832,7 @@ end
 
 			bundle.States.Owning = false
 			task.wait()
-			if anchor and system.IsNetworkOwner(anchor) then
+			if shadow and system.IsNetworkOwner(shadow) then
 				return true
 			end
 		end
@@ -19648,28 +19849,28 @@ end
 			local settings = {}
 			payload.CreatureDrop:FireServer(payload.RightWeld)
 
-			for _, origin in ipairs(arg) do
+			for _, stream in ipairs(arg) do
 				local hidden
 
 				if params then
-					hidden = os.clock() - (profile.KickServerCooldowns[origin] or -math.huge) < 7
+					hidden = os.clock() - (profile.KickServerCooldowns[stream] or -math.huge) < 7
 				else
 					hidden = params
 				end
 
 				if not hidden then
-					local anchor, stream, shadow = system.Char(origin)
-					local forced = origin ~= localPlayer and not system.IsProtectedPlayer(origin, params) and stream and shadow and shadow.Health > 0
+					local shadow, mirror, pulse = system.Char(stream)
+					local forced = stream ~= localPlayer and not system.IsProtectedPlayer(stream, params) and mirror and pulse and pulse.Health > 0
 
 					if forced then
-						forced = not (stream.AssemblyRootPart or stream).Massless
+						forced = not (mirror.AssemblyRootPart or mirror).Massless
 					end
 
-					if forced and not shadow.SeatPart and profile.Release(origin) then
-						catalog[#catalog + 1] = { Character = anchor, Root = stream }
+					if forced and not pulse.SeatPart and profile.Release(stream) then
+						catalog[#catalog + 1] = { Character = shadow, Root = mirror }
 
 						if params then
-							profile.KickServerCooldowns[origin] = os.clock()
+							profile.KickServerCooldowns[stream] = os.clock()
 						end
 					end
 				end
@@ -19680,31 +19881,31 @@ end
 			end
 			payload.RightWeld.Enabled = false
 
-			for i, origin in ipairs(catalog) do
+			for i, stream in ipairs(catalog) do
 				local cFrame2 = ticket.CFrame * CFrame.Angles(0, i / #catalog * 3.1415926535897931 * 2, 0) * CFrame.new(0, 5, -20)
-				origin.CFrame = cFrame2
-				system.Teleport(origin.Root, cFrame2)
-				local anchor, stream = system.CreateAlign(origin.Root, true)
+				stream.CFrame = cFrame2
+				system.Teleport(stream.Root, cFrame2)
+				local shadow, mirror = system.CreateAlign(stream.Root, true)
 				local position = cFrame2.Position
 				local cFrame3 = cFrame2 - cFrame2.Position
-				anchor.Position = position
-				stream.CFrame = cFrame3
+				shadow.Position = position
+				mirror.CFrame = cFrame3
 				local frames = #settings + 1
 				local spread = #settings + 2
-				settings[frames] = anchor
-				settings[spread] = stream
+				settings[frames] = shadow
+				settings[spread] = mirror
 			end
 
 			task.wait(0.35)
 
-			for _, origin in ipairs(catalog) do
-				if origin.Root.Parent then
-					system.Grab(origin.Root)
-					system.RNO(origin.Root)
-					payload.CreatureGrab:FireServer(nil, origin.Root, payload.RightWeld)
+			for _, stream in ipairs(catalog) do
+				if stream.Root.Parent then
+					system.Grab(stream.Root)
+					system.RNO(stream.Root)
+					payload.CreatureGrab:FireServer(nil, stream.Root, payload.RightWeld)
 
 					if records.DeleteShurInBlobK then
-						task.spawn(system.RemoveSticky, origin.Character)
+						task.spawn(system.RemoveSticky, stream.Character)
 					end
 
 					task.wait()
@@ -19713,16 +19914,16 @@ end
 
 			payload.CreatureGrab:FireServer(nil, ticket, payload.RightWeld)
 
-			local function commit()
+			local function measure()
 				if payload.RightWeld.Parent then
 					local rightWeld = payload.RightWeld
 					payload.RightWeld.Attachment0 = nil
 					rightWeld.Enabled = true
 				end
 
-				for _, origin in ipairs(settings) do
-					if origin.Parent then
-						origin:Destroy()
+				for _, stream in ipairs(settings) do
+					if stream.Parent then
+						stream:Destroy()
 					end
 				end
 			end
@@ -19730,10 +19931,10 @@ end
 			local frames = os.clock() + 2
 
 			while true do
-				for _, origin in ipairs(catalog) do
-					if origin.Root.Parent then
-						origin.Root.CFrame = origin.CFrame
-						system.ResetVelocity(origin.Root)
+				for _, stream in ipairs(catalog) do
+					if stream.Root.Parent then
+						stream.Root.CFrame = stream.CFrame
+						system.ResetVelocity(stream.Root)
 					end
 				end
 
@@ -19744,7 +19945,7 @@ end
 				break
 			end
 
-			commit()
+			measure()
 			return true
 		end
 
@@ -19816,22 +20017,22 @@ end
 
 				for i, timer in ipairs(catalog) do
 					if not locked then
-						local origin, anchor, stream = system.Char(timer)
+						local stream, shadow, mirror = system.Char(timer)
 
-						if anchor and stream and stream.Health > 0 then
+						if shadow and mirror and mirror.Health > 0 then
 							if arg then
 								bundle.KickServerCooldowns[timer] = os.clock()
 							end
 
-							if system.SNO(anchor) then
+							if system.SNO(shadow) then
 								local frames = i / #catalog * 3.1415926535897931 * 2
-								local shadow = settings
+								local pulse = settings
 								local spread = #settings + 1
-								local mirror = runtime
+								local trace = runtime
 								local cframe = CFrame.new(position + Vector3.new(math.cos(frames) * 15, 15, math.sin(frames) * 15))
-								shadow[spread] = anchor
-								mirror[anchor] = cframe
-								system.Teleport(anchor, runtime[anchor])
+								pulse[spread] = shadow
+								trace[shadow] = cframe
+								system.Teleport(shadow, runtime[shadow])
 							end
 						end
 
@@ -19900,8 +20101,8 @@ end
 			if not (record and ticket and ticket.Health > 0) then
 				return
 			end
-			local timer, origin, anchor = system.Char(arg)
-			if not (origin and anchor and anchor.Health > 0) then
+			local timer, stream, shadow = system.Char(arg)
+			if not (stream and shadow and shadow.Health > 0) then
 				return
 			end
 
@@ -19918,19 +20119,19 @@ end
 			if not (record and ticket and ticket.Health > 0) then
 				return
 			end
-			local timer, origin, anchor = system.Char(arg)
-			if not (origin and anchor and anchor.Health > 0) then
+			local timer, stream, shadow = system.Char(arg)
+			if not (stream and shadow and shadow.Health > 0) then
 				return
 			end
 
-			if not (anchor.Sit and anchor.SeatPart) and profile.Release(arg) then
-				anchor.BreakJointsOnDeath = false
-				anchor:ChangeState(Enum.HumanoidStateType.Dead)
+			if not (shadow.Sit and shadow.SeatPart) and profile.Release(arg) then
+				shadow.BreakJointsOnDeath = false
+				shadow:ChangeState(Enum.HumanoidStateType.Dead)
 				task.wait()
 				return true
 			end
 
-			if anchor.Sit and anchor.SeatPart and profile.Bring(arg) then
+			if shadow.Sit and shadow.SeatPart and profile.Bring(arg) then
 				system.Kill(arg)
 				return true
 			end
@@ -19944,11 +20145,11 @@ end
 			if not (record and ticket and ticket.Health > 0) then
 				return
 			end
-			local timer, origin, anchor = system.Char(arg)
-			local hidden = origin and anchor and anchor.Health > 0
+			local timer, stream, shadow = system.Char(arg)
+			local hidden = stream and shadow and shadow.Health > 0
 
 			if hidden then
-				hidden = not (anchor.Sit and anchor.SeatPart)
+				hidden = not (shadow.Sit and shadow.SeatPart)
 			end
 
 			if not hidden then
@@ -19956,10 +20157,10 @@ end
 			end
 
 			if profile.Release(arg) then
-				anchor.Sit = true
+				shadow.Sit = true
 
 				task.delay(0.1, function()
-					anchor.Sit = false
+					shadow.Sit = false
 				end)
 			end
 		end
@@ -19976,8 +20177,8 @@ end
 			if not (ticket and timer and timer.Health > 0) then
 				return
 			end
-			local origin, anchor, stream = system.Char(arg)
-			if not (anchor and stream and stream.Health > 0) then
+			local stream, shadow, mirror = system.Char(arg)
+			if not (shadow and mirror and mirror.Health > 0) then
 				return
 			end
 
@@ -19986,7 +20187,7 @@ end
 				task.wait(0.45)
 				timer.Sit = false
 				task.wait(0.45)
-				payload.RightWeld.Attachment0 = anchor.RootAttachment
+				payload.RightWeld.Attachment0 = shadow.RootAttachment
 			end
 		end
 
@@ -19998,19 +20199,19 @@ end
 			if not (record and ticket and ticket.Health > 0) then
 				return
 			end
-			local timer, origin, anchor = system.Char(arg)
-			if not (origin and anchor and anchor.Health > 0) then
+			local timer, stream, shadow = system.Char(arg)
+			if not (stream and shadow and shadow.Health > 0) then
 				return
 			end
 
 			if profile.Release(arg) then
 				task.spawn(function()
-					while record.Parent and ticket.Health > 0 and anchor.Parent and anchor.Health > 0 and system.IsNetworkOwner(origin) do
-						if system.GetMagnitude(origin, record) > 50 then
-							system.Teleport(origin, record, CFrame.new(0, 10, 0))
+					while record.Parent and ticket.Health > 0 and shadow.Parent and shadow.Health > 0 and system.IsNetworkOwner(stream) do
+						if system.GetMagnitude(stream, record) > 50 then
+							system.Teleport(stream, record, CFrame.new(0, 10, 0))
 						end
 
-						anchor.WalkToPoint = record.Position
+						shadow.WalkToPoint = record.Position
 						task.wait()
 					end
 				end)
@@ -20025,100 +20226,100 @@ end
 			if not (record and ticket and ticket.SeatPart) then
 				return
 			end
-			local timer, origin, anchor = system.Char(arg)
-			local rootAttachment = origin and origin:FindFirstChild("RootAttachment")
-			local hidden = origin and anchor and anchor.Health > 0
+			local timer, stream, shadow = system.Char(arg)
+			local rootAttachment = stream and stream:FindFirstChild("RootAttachment")
+			local hidden = stream and shadow and shadow.Health > 0
 
 			if hidden then
-				hidden = not (origin.AssemblyRootPart or origin).Massless
+				hidden = not (stream.AssemblyRootPart or stream).Massless
 			end
 
 			if not (hidden and rootAttachment) then
 				return
 			end
-			local firePlayerPart = origin:FindFirstChild("FirePlayerPart")
+			local firePlayerPart = stream:FindFirstChild("FirePlayerPart")
 			local weldConstraint = firePlayerPart and firePlayerPart:FindFirstChild("WeldConstraint")
 			if not (firePlayerPart and weldConstraint and weldConstraint.Enabled) then
 				return
 			end
-			local stream = profile.GetBlobmanComponents()
-			if not (stream.CreatureGrab and stream.CreatureDrop and stream.CreatureRelease and stream.RightWeld and stream.RightOri) then
+			local mirror = profile.GetBlobmanComponents()
+			if not (mirror.CreatureGrab and mirror.CreatureDrop and mirror.CreatureRelease and mirror.RightWeld and mirror.RightOri) then
 				return
 			end
-			stream.RightWeld.Enabled = false
-			stream.RightOri.Enabled = false
+			mirror.RightWeld.Enabled = false
+			mirror.RightOri.Enabled = false
 
-			if system.SNO(origin) or profile.Release(arg) then
-				anchor.Sit = true
+			if system.SNO(stream) or profile.Release(arg) then
+				shadow.Sit = true
 
 				task.delay(0.5, function()
-					anchor.Sit = false
+					shadow.Sit = false
 				end)
 
 				local frames = record.CFrame * CFrame.new(options.BlobKickX.Value, options.BlobKickY.Value, options.BlobKickZ.Value)
-				system.Teleport(origin, frames)
-				local shadow, mirror = system.CreateAlign(origin, true)
-				shadow.Position = frames.Position
+				system.Teleport(stream, frames)
+				local pulse, trace = system.CreateAlign(stream, true)
+				pulse.Position = frames.Position
 
 				task.delay(0.2, function()
-					system.Grab(origin)
-					system.RNO(origin)
+					system.Grab(stream)
+					system.RNO(stream)
 				end)
 
-				stream.CreatureDrop:FireServer(stream.RightWeld)
-				stream.CreatureDrop:FireServer(stream.LeftWeld)
+				mirror.CreatureDrop:FireServer(mirror.RightWeld)
+				mirror.CreatureDrop:FireServer(mirror.LeftWeld)
 				task.wait(0.06)
 				rootAttachment.Parent = timer
 
-				while arg.Parent and origin.Parent and anchor.Parent and anchor.Health > 0 and parent and parent.Parent and bundle.SelectedPlayersBlob[arg] and records.LoopApplyMethod and ledger.BlobMethod == "Kick" and system.GetMagnitude(record, origin) <= 41 and not anchor.SeatPart and ticket.Sit do
+				while arg.Parent and stream.Parent and shadow.Parent and shadow.Health > 0 and parent and parent.Parent and bundle.SelectedPlayersBlob[arg] and records.LoopApplyMethod and ledger.BlobMethod == "Kick" and system.GetMagnitude(record, stream) <= 41 and not shadow.SeatPart and ticket.Sit do
 					task.spawn(function()
-						anchor.RequiresNeck = false
+						shadow.RequiresNeck = false
 						system.ToggleMotor6D(timer, false, true)
 						system.RepositionLimbs(timer)
 					end)
 
 					task.spawn(system.ToggleCollisions, timer, false)
-					stream.RightOri.Enabled = false
-					stream.RightWeld.Enabled = false
-					stream.RightOri.Attachment0 = nil
-					stream.RightWeld.Attachment0 = nil
-					shadow.Position = (record.CFrame * CFrame.new(options.BlobKickX.Value, options.BlobKickY.Value, options.BlobKickZ.Value)).Position
-					system.ResetVelocity(origin)
+					mirror.RightOri.Enabled = false
+					mirror.RightWeld.Enabled = false
+					mirror.RightOri.Attachment0 = nil
+					mirror.RightWeld.Attachment0 = nil
+					pulse.Position = (record.CFrame * CFrame.new(options.BlobKickX.Value, options.BlobKickY.Value, options.BlobKickZ.Value)).Position
+					system.ResetVelocity(stream)
 
 					if records.DeleteShurInBlobK then
 						task.spawn(system.RemoveSticky, timer)
 					end
 
 					if ledger.BKMethod == 1 then
-						stream.CreatureGrab:FireServer(nil, origin, stream.RightWeld)
+						mirror.CreatureGrab:FireServer(nil, stream, mirror.RightWeld)
 						task.wait()
-						stream.CreatureDrop:FireServer(stream.RightWeld)
+						mirror.CreatureDrop:FireServer(mirror.RightWeld)
 						task.wait()
 
 						if records.NetworkOwnerInKick then
-							system.Grab(origin)
-							system.RNO(origin)
+							system.Grab(stream)
+							system.RNO(stream)
 						end
 					else
-						stream.CreatureGrab:FireServer(nil, origin, stream.RightWeld)
+						mirror.CreatureGrab:FireServer(nil, stream, mirror.RightWeld)
 						task.wait()
-						stream.CreatureRelease:FireServer(stream.RightWeld)
-						system.Grab(origin)
+						mirror.CreatureRelease:FireServer(mirror.RightWeld)
+						system.Grab(stream)
 						task.spawn(system.Ragdoll, timer)
 
 						if weldConstraint.Enabled then
-							system.RNO(origin)
+							system.RNO(stream)
 						end
 
 						task.wait()
 					end
 				end
 
-				rootAttachment.Parent = origin
+				rootAttachment.Parent = stream
 				task.spawn(system.ToggleMotor6D, timer, true)
 				task.spawn(system.ToggleCollisions, timer, true)
-				mirror:Destroy()
-				shadow:Destroy()
+				trace:Destroy()
+				pulse:Destroy()
 			end
 		end
 
@@ -20127,8 +20328,8 @@ end
 				return
 			end
 			local payload, record = system.Char()
-			local ticket, timer, origin = system.Char(arg)
-			if not origin or origin.Health == 0 or not timer then
+			local ticket, timer, stream = system.Char(arg)
+			if not stream or stream.Health == 0 or not timer then
 				return false
 			end
 			local blobmanSeatAndOwnerScript = parent.BlobmanSeatAndOwnerScript
@@ -20136,7 +20337,7 @@ end
 			local creatureRelease = blobmanSeatAndOwnerScript.CreatureRelease
 			local leftWeld = parent.LeftDetector.LeftWeld
 
-			if (not timer.Massless or origin.Sit and origin.SeatPart) and profile.Release(arg) then
+			if (not timer.Massless or stream.Sit and stream.SeatPart) and profile.Release(arg) then
 				system.Teleport(timer, record, CFrame.new(0, 0, -5))
 				local bodyPosition = Instance.new("BodyPosition")
 				bodyPosition.Name = "BlobLockBP"
@@ -20147,7 +20348,7 @@ end
 				system.ResetVelocity(timer)
 				leftWeld.Enabled = false
 
-				while arg.Parent and timer.Parent and origin.Health ~= 0 and records[params] and parent and ledger.BlobMethod == "Lock" and system.GetMagnitude(record, timer) < 45 do
+				while arg.Parent and timer.Parent and stream.Health ~= 0 and records[params] and parent and ledger.BlobMethod == "Lock" and system.GetMagnitude(record, timer) < 45 do
 					bodyPosition.Position = (record.CFrame * CFrame.new(0, 0, -5)).Position
 					system.ResetVelocity(timer)
 					creatureGrab:FireServer(nil, timer, leftWeld)
@@ -20170,15 +20371,15 @@ end
 			end
 			local id = arg.Id or arg.id
 			local num = tonumber(arg.Playing or arg.playing)
-			local factor = tonumber(arg.MaxPlayers or arg.maxPlayers)
-			if type(id) ~= "string" or not num or not factor or factor <= 0 then
+			local quota = tonumber(arg.MaxPlayers or arg.maxPlayers)
+			if type(id) ~= "string" or not num or not quota or quota <= 0 then
 				return
 			end
 
 			return {
 				Id = id,
 				Playing = math.max(0, num),
-				MaxPlayers = factor,
+				MaxPlayers = quota,
 				Ping = tonumber(arg.Ping or arg.ping),
 				FPS = tonumber(arg.FPS or arg.fps),
 			}
@@ -20407,26 +20608,26 @@ end
 			end
 
 			local num = tonumber(match)
-			local factor = tonumber(payload)
+			local quota = tonumber(payload)
 			local record = serverHop.CountryCoordinates[automaticCountry]
 
 			if not num and record then
 				num = record.X
-				factor = record.Y
+				quota = record.Y
 			end
 
 			serverHop.AutomaticCountry = automaticCountry
 			local vector2
 
-			if num and factor then
-				vector2 = Vector2.new(num, factor)
+			if num and quota then
+				vector2 = Vector2.new(num, quota)
 			else
 				vector2 = nil
 			end
 
 			serverHop.PlayerCoordinates = vector2
 			table.clear(serverHop.ResolvedRegions)
-			return num, factor, automaticCountry
+			return num, quota, automaticCountry
 		end
 
 		system.GetServerHopRegions = function()
@@ -20456,15 +20657,15 @@ end
 			end
 			local timer = payload and math.rad(payload)
 
-			local function commit(arg)
+			local function measure(arg)
 				if not (timer and arg.Latitude and arg.Longitude) then
 					return math.huge
 				end
-				local origin = math.rad(arg.Latitude - payload)
-				local anchor = math.rad(arg.Longitude - record)
-				local stream = math.sin(origin / 2)
-				local shadow = math.sin(anchor / 2)
-				return stream * stream + math.cos(timer) * math.cos(math.rad(arg.Latitude)) * shadow * shadow
+				local stream = math.rad(arg.Latitude - payload)
+				local shadow = math.rad(arg.Longitude - record)
+				local mirror = math.sin(stream / 2)
+				local pulse = math.sin(shadow / 2)
+				return mirror * mirror + math.cos(timer) * math.cos(math.rad(arg.Latitude)) * pulse * pulse
 			end
 
 			if serverHopRegion == "Automatic" then
@@ -20474,33 +20675,33 @@ end
 					local huge = math.huge
 
 					for i = 2, #serverHop.RegionNames do
-						local origin = serverHop.RegionNames[i]
-						local anchor = ipairs
-						local catalog = serverHop.Regions[origin] or {}
+						local stream = serverHop.RegionNames[i]
+						local shadow = ipairs
+						local catalog = serverHop.Regions[stream] or {}
 
-						for _, stream in anchor(catalog) do
-							local shadow = commit(stream)
+						for _, mirror in shadow(catalog) do
+							local pulse = measure(mirror)
 
-							if shadow < huge then
-								huge = shadow
-								serverHopRegion = origin
+							if pulse < huge then
+								huge = pulse
+								serverHopRegion = stream
 							end
 						end
 					end
 				end
 			end
 
-			local origin = serverHop.Regions[serverHopRegion]
-			if not origin or #origin == 0 then
+			local stream = serverHop.Regions[serverHopRegion]
+			if not stream or #stream == 0 then
 				return
 			end
-			local anchor = table.clone(origin)
+			local shadow = table.clone(stream)
 
-			table.sort(anchor, function(arg, params)
-				local stream = commit(arg)
-				local shadow = commit(params)
+			table.sort(shadow, function(arg, params)
+				local mirror = measure(arg)
+				local pulse = measure(params)
 
-				if stream == shadow then
+				if mirror == pulse then
 					local hidden = arg.Country == ticket
 					if hidden ~= params.Country == ticket then
 						return hidden
@@ -20508,14 +20709,14 @@ end
 					return tostring(arg.City) < tostring(params.City)
 				end
 
-				return stream < shadow
+				return mirror < pulse
 			end)
 
 			if phrase then
-				serverHop.ResolvedRegions[phrase] = anchor
+				serverHop.ResolvedRegions[phrase] = shadow
 			end
 
-			return anchor
+			return shadow
 		end
 
 		system.FetchServerHopRegionIds = function(arg)
@@ -20712,7 +20913,7 @@ end
 			serverHop.Token = serverHop.Token + 1
 			local token = bundle.ServerHop.Token
 
-			local function commit()
+			local function measure()
 				return not locked and token == bundle.ServerHop.Token
 			end
 
@@ -20730,7 +20931,7 @@ end
 				IconColor = Color3.new(1, 1, 1),
 			})
 
-			if not commit() then
+			if not measure() then
 				payload:Destroy()
 				return false
 			end
@@ -20738,7 +20939,7 @@ end
 
 			local ok, result = pcall(function()
 				local record, ticket = system.GetServerHopRegions()
-				if not commit() then
+				if not measure() then
 					return false
 				end
 
@@ -20757,7 +20958,7 @@ end
 				end
 
 				local catalog, now3, timer, cachedRegions = system.LoadServerHopCache()
-				if not commit() then
+				if not measure() then
 					return false
 				end
 
@@ -20766,7 +20967,7 @@ end
 				end
 
 				local settings = {}
-				local origin = nil
+				local stream = nil
 				local frames = 0
 				local spread = 0
 				local runtime = {}
@@ -20780,37 +20981,37 @@ end
 				serverHop2.CachedRegions = cachedRegions
 				bundle.ServerHop.LastFetchError = nil
 
-				for _, anchor in ipairs(catalog) do
-					network[anchor.Id] = true
+				for _, shadow in ipairs(catalog) do
+					network[shadow.Id] = true
 				end
 
-				local function refresh(request)
-					for _, anchor in ipairs(record) do
-						if not commit() then
+				local function broadcast(request)
+					for _, shadow in ipairs(record) do
+						if not measure() then
 							return {}
 						end
-						local phrase = anchor.Country .. "\0" .. tostring(anchor.City or "")
-						local stream = bundle.ServerHop.CachedRegions[phrase]
+						local phrase = shadow.Country .. "\0" .. tostring(shadow.City or "")
+						local mirror = bundle.ServerHop.CachedRegions[phrase]
 
-						if not stream then
+						if not mirror then
 							if spread > 0 then
 								task.wait(1)
 							end
 
-							if not commit() then
+							if not measure() then
 								return {}
 							end
-							local shadow
-							stream, shadow = system.FetchServerHopRegionIds(anchor)
-							origin = shadow
-							if not commit() then
+							local pulse
+							mirror, pulse = system.FetchServerHopRegionIds(shadow)
+							stream = pulse
+							if not measure() then
 								return {}
 							end
 							spread += 1
-							if not stream then
+							if not mirror then
 								return {}
 							end
-							bundle.ServerHop.CachedRegions[phrase] = stream
+							bundle.ServerHop.CachedRegions[phrase] = mirror
 						end
 
 						if not runtime[phrase] then
@@ -20818,9 +21019,9 @@ end
 							frames += 1
 						end
 
-						local shadow = system.FilterServerHopServers(request, stream)
-						if #shadow > 0 then
-							return shadow
+						local pulse = system.FilterServerHopServers(request, mirror)
+						if #pulse > 0 then
+							return pulse
 						end
 					end
 
@@ -20828,10 +21029,10 @@ end
 				end
 
 				if timer and #system.FilterServerHopServers(catalog) > 0 then
-					settings = refresh(catalog)
+					settings = broadcast(catalog)
 				end
 
-				if #settings == 0 and not origin then
+				if #settings == 0 and not stream then
 					table.clear(catalog)
 					table.clear(network)
 					local phrase = ""
@@ -20841,51 +21042,51 @@ end
 							task.wait(1)
 						end
 
-						if not commit() then
+						if not measure() then
 							return false
 						end
-						local anchor, stream = system.FetchServerHopServersPage(phrase, token)
-						if not commit() then
+						local shadow, mirror = system.FetchServerHopServersPage(phrase, token)
+						if not measure() then
 							return false
 						end
 
-						if not anchor then
+						if not shadow then
 							break
 						end
 						now3 = os.time()
 
-						for _, shadow in ipairs(anchor) do
-							if not network[shadow.Id] then
-								network[shadow.Id] = true
-								catalog[#catalog + 1] = shadow
+						for _, pulse in ipairs(shadow) do
+							if not network[pulse.Id] then
+								network[pulse.Id] = true
+								catalog[#catalog + 1] = pulse
 							end
 						end
 
-						if #system.FilterServerHopServers(anchor) > 0 then
-							settings = refresh(anchor)
-							if #settings > 0 or origin then
+						if #system.FilterServerHopServers(shadow) > 0 then
+							settings = broadcast(shadow)
+							if #settings > 0 or stream then
 								break
 							end
 						end
 
-						if type(stream) ~= "string" or stream == "" then
+						if type(mirror) ~= "string" or mirror == "" then
 							break
 						end
-						phrase = stream
+						phrase = mirror
 					end
 				end
 
-				if not commit() then
+				if not measure() then
 					return false
 				end
 
 				if #settings == 0 then
-					if origin then
-						dispatch("Region search failed. Error: " .. origin)
+					if stream then
+						dispatch("Region search failed. Error: " .. stream)
 					elseif bundle.ServerHop.LastFetchError then
 						dispatch("Roblox server search stopped. Error: " .. bundle.ServerHop.LastFetchError)
 					elseif #catalog == 0 then
-						local anchor = dispatch
+						local shadow = dispatch
 						local phrase
 
 						if bundle.ServerHop.LastFetchError then
@@ -20894,7 +21095,7 @@ end
 							phrase = ""
 						end
 
-						anchor("Roblox didn't return any public servers. Try again in a few seconds." .. phrase)
+						shadow("Roblox didn't return any public servers. Try again in a few seconds." .. phrase)
 					else
 						local serverHopRegion = ledger.ServerHopRegion
 						dispatch(("Checked %d servers across %d datacenters, but none matched %d-%d players in %s."):format(#catalog, frames, math.min(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers), math.max(ledger.ServerHopMinPlayers, ledger.ServerHopMaxPlayers), serverHopRegion))
@@ -20907,31 +21108,31 @@ end
 					return false
 				end
 
-				local anchor = system.SelectServerHopServer(settings)
+				local shadow = system.SelectServerHopServer(settings)
 
 				for i = #catalog, 1, -1 do
-					if catalog[i].Id == anchor.Id then
+					if catalog[i].Id == shadow.Id then
 						table.remove(catalog, i)
 						break
 					end
 				end
 
-				local stream = system.SaveServerHopCache(catalog, now3)
-				if not commit() then
+				local mirror = system.SaveServerHopCache(catalog, now3)
+				if not measure() then
 					return false
 				end
 
-				if not stream then
+				if not mirror then
 					dispatch("Server cache couldn't be saved: " .. tostring(bundle.ServerHop.LastCacheError))
 				end
 
 				system.QueueTeleport(arg, params)
-				if not commit() then
+				if not measure() then
 					return false
 				end
-				bundle.ServerHop.Pending = { ServerId = anchor.Id, AntiLag = arg, RestartScript = params }
-				local ok, result = pcall(TeleportService.TeleportToPlaceInstance, TeleportService, placeId, anchor.Id, localPlayer)
-				if not commit() then
+				bundle.ServerHop.Pending = { ServerId = shadow.Id, AntiLag = arg, RestartScript = params }
+				local ok, result = pcall(TeleportService.TeleportToPlaceInstance, TeleportService, placeId, shadow.Id, localPlayer)
+				if not measure() then
 					return false
 				end
 
@@ -20947,7 +21148,7 @@ end
 				return ok
 			end)
 
-			if not commit() then
+			if not measure() then
 				return false
 			end
 			bundle.ServerHop.Busy = false
@@ -21121,7 +21322,7 @@ end
 			catalog.Dropdown = payload
 			table.insert(bundle.PlayerDropdowns, catalog)
 
-			local function commit(binding)
+			local function measure(binding)
 				if system.IsProtectedPlayer(binding) then
 					return dispatch("This player has Valkyrie immunity.")
 				end
@@ -21170,7 +21371,7 @@ end
 						if not record then
 							return
 						end
-						commit(record)
+						measure(record)
 					end,
 				})
 			end
@@ -21377,7 +21578,7 @@ end
 		}
 
 		system.ProcessPlayer = function(arg, params, request, response, carrier)
-			local function commit(receiver, sender)
+			local function measure(receiver, sender)
 				system.RunPlayerMethod(receiver, sender, arg, params, carrier)
 			end
 
@@ -21385,25 +21586,25 @@ end
 				local blobMethod = ledger.BlobMethod
 
 				if blobMethod == "Bring" then
-					commit("Blob_Bring", profile.Bring)
+					measure("Blob_Bring", profile.Bring)
 				elseif blobMethod == "Kill" then
-					commit("Blob_Kill", profile.Kill)
+					measure("Blob_Kill", profile.Kill)
 				elseif blobMethod == "Follow" then
-					commit("Blob_Follow", profile.Follow)
+					measure("Blob_Follow", profile.Follow)
 				elseif blobMethod == "Remove Gucci" then
-					commit("Blob_RemoveGucci", profile.RemoveGucci)
+					measure("Blob_RemoveGucci", profile.RemoveGucci)
 				elseif blobMethod == "Lock" then
-					local refresh
+					local broadcast
 
 					if params then
-						refresh = function(receiver)
+						broadcast = function(receiver)
 							profile.LoopLock(receiver, carrier)
 						end
 					else
-						refresh = profile.Lock
+						broadcast = profile.Lock
 					end
 
-					commit("Blob_Lock", refresh)
+					measure("Blob_Lock", broadcast)
 				elseif blobMethod == "Kick" and not request then
 					local loopKick
 
@@ -21413,7 +21614,7 @@ end
 						loopKick = profile.Kick
 					end
 
-					commit("Blob_Kick", loopKick)
+					measure("Blob_Kick", loopKick)
 				end
 
 				return
@@ -21427,7 +21628,7 @@ end
 			end
 
 			if targetMethods.Bring then
-				commit("Bring", system.BringPlayer)
+				measure("Bring", system.BringPlayer)
 			end
 
 			local kick = targetMethods.Kick
@@ -21446,27 +21647,27 @@ end
 			end
 
 			if hidden then
-				commit("Kick", system.Void)
+				measure("Kick", system.Void)
 			end
 
 			if targetMethods.Kill then
-				commit("Kill", system.Kill)
+				measure("Kill", system.Kill)
 			end
 
 			if targetMethods.Void then
-				commit("Void", system.Void)
+				measure("Void", system.Void)
 			end
 
 			if targetMethods["Remove Gucci"] then
-				commit("Remove Gucci", system.RemoveGucci)
+				measure("Remove Gucci", system.RemoveGucci)
 			end
 
 			if targetMethods["Destroy Food"] then
-				commit("Destroy Food", system.EatAntiInput)
+				measure("Destroy Food", system.EatAntiInput)
 			end
 
 			if targetMethods["Delete Seatables"] then
-				commit("Delete Seatables", system.DeleteSeatables)
+				measure("Delete Seatables", system.DeleteSeatables)
 			end
 
 			-- VALKYRIE: the full action set, dispatched in a fixed order so a repeated
@@ -21478,7 +21679,7 @@ end
 			if targetExtras and targetExtrasOrder then
 				for _, targetAction in ipairs(targetExtrasOrder) do
 					if targetMethods[targetAction] then
-						commit("Target " .. targetAction, targetExtras[targetAction])
+						measure("Target " .. targetAction, targetExtras[targetAction])
 					end
 				end
 			end
@@ -21712,7 +21913,7 @@ end
 		task.spawn(function()
 			local connection = nil
 
-			local function commit()
+			local function measure()
 				local payload, record, ticket = system.Char()
 
 				if connection then
@@ -21729,7 +21930,7 @@ end
 				end)
 			end
 
-			commit()
+			measure()
 
 			localPlayer.CharacterAdded:Connect(function(character)
 				while true do
@@ -21749,7 +21950,7 @@ end
 				if locked then
 					return
 				end
-				commit()
+				measure()
 			end)
 		end)
 
@@ -21823,7 +22024,7 @@ end
 		end)
 
 		do
-			local function commit(arg)
+			local function measure(arg)
 				local payload = workspace:FindFirstChild(arg)
 
 				if payload and not payload.Name:find(localPlayer.Name) then
@@ -21845,7 +22046,7 @@ end
 			end
 
 			for _, payload in pairs(bundle.PlayerList) do
-				commit(payload.Name .. "SpawnedInToys")
+				measure(payload.Name .. "SpawnedInToys")
 			end
 
 			for _, payload in {
@@ -21867,18 +22068,18 @@ end
 				"Robloxians",
 				"Rollers",
 			}, nil, nil do
-				commit(payload)
+				measure(payload)
 			end
 
 			workspace.ChildAdded:Connect(function(child)
 				if child:IsA("Folder") then
-					commit(child.Name)
+					measure(child.Name)
 				end
 			end)
 		end
 
 		do
-			local function commit()
+			local function measure()
 				return records.PCLDESP or records.AntiKick
 			end
 
@@ -21888,7 +22089,7 @@ end
 						return
 					end
 
-					if not commit() and not system.WaitForRuntimeCondition("PCLDTracking", commit) then
+					if not measure() and not system.WaitForRuntimeCondition("PCLDTracking", measure) then
 						return
 					end
 					system.UpdatePCLDAssignments()
@@ -21912,26 +22113,26 @@ end
 				for _, ticket in pairs(bundle.PlayerList) do
 					if not (records.ExcludeTarget and (bundle.SelectedPlayers[ticket] or bundle.SelectedPlayersAC[ticket] or bundle.SelectedPlayersBlob[ticket])) then
 						if ticket ~= localPlayer and not system.IsProtectedPlayer(ticket, true) and ticket.Character then
-							local timer, origin, anchor = system.Char(ticket)
+							local timer, stream, shadow = system.Char(ticket)
 
-							if position and origin and anchor and anchor.Health ~= 0 then
-								local spread = position - origin.Position
+							if position and stream and shadow and shadow.Health ~= 0 then
+								local spread = position - stream.Position
 
 								if spread:Dot(spread) <= frames then
 									if bundle.Auras["Kick [Slow]"] then
-										if not origin:FindFirstChild("KickBP") then
+										if not stream:FindFirstChild("KickBP") then
 											local bodyPosition = Instance.new("BodyPosition")
 											bodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-											bodyPosition.Position = origin.Position + Vector3.new(0, 7, 0)
+											bodyPosition.Position = stream.Position + Vector3.new(0, 7, 0)
 											bodyPosition.Name = "KickBP"
-											bodyPosition.Parent = origin
+											bodyPosition.Parent = stream
 
 											task.spawn(function()
-												while collect() and not locked and origin.Parent and ticket.Parent and system.GetMagnitude(record, origin) <= 33 and bundle.Auras["Kick [Slow]"] do
-													system.Grab(origin)
+												while collect() and not locked and stream.Parent and ticket.Parent and system.GetMagnitude(record, stream) <= 33 and bundle.Auras["Kick [Slow]"] do
+													system.Grab(stream)
 													task.spawn(system.Ragdoll, timer)
 													collect()
-													system.RNO(origin)
+													system.RNO(stream)
 													task.wait()
 												end
 
@@ -21941,7 +22142,7 @@ end
 									end
 
 									if bundle.Auras.Grab then
-										system.Grab(origin)
+										system.Grab(stream)
 									end
 
 									if bundle.Auras.Anchor and not bundle.Anchored[ticket] then
@@ -21961,14 +22162,14 @@ end
 										local rightWeld = parent and parent:FindFirstChild("RightDetector") and parent.RightDetector:FindFirstChild("RightWeld")
 
 										if creatureGrab and rightWeld then
-											system.Grab(origin)
+											system.Grab(stream)
 											task.wait()
 
-											if system.IsPartOwner(origin) then
-												origin.CFrame = origin.CFrame + Vector3.new(0, 15, 0)
-												system.RNO(origin)
+											if system.IsPartOwner(stream) then
+												stream.CFrame = stream.CFrame + Vector3.new(0, 15, 0)
+												system.RNO(stream)
 												task.wait()
-												creatureGrab:FireServer(nil, origin, rightWeld)
+												creatureGrab:FireServer(nil, stream, rightWeld)
 												task.wait()
 												creatureGrab:FireServer(nil, record, rightWeld)
 											end
@@ -21981,13 +22182,13 @@ end
 										local rightWeld = parent and parent:FindFirstChild("RightDetector") and parent.RightDetector:FindFirstChild("RightWeld")
 
 										if creatureGrab and creatureRelease and rightWeld then
-											creatureGrab:FireServer(nil, origin, rightWeld)
+											creatureGrab:FireServer(nil, stream, rightWeld)
 											task.wait()
 											creatureRelease:FireServer(rightWeld)
 											task.wait()
 
-											if system.IsNetworkOwner(origin) then
-												anchor:ChangeState(Enum.HumanoidStateType.Dead)
+											if system.IsNetworkOwner(stream) then
+												shadow:ChangeState(Enum.HumanoidStateType.Dead)
 											end
 										end
 									end
@@ -21998,7 +22199,7 @@ end
 										local rightWeld = parent and parent:FindFirstChild("RightDetector") and parent.RightDetector:FindFirstChild("RightWeld")
 
 										if creatureGrab and creatureDrop and rightWeld then
-											creatureGrab:FireServer(nil, origin, rightWeld)
+											creatureGrab:FireServer(nil, stream, rightWeld)
 											task.wait()
 											creatureDrop:FireServer(rightWeld)
 										end
@@ -22008,38 +22209,38 @@ end
 										system.RemoveSticky(timer)
 									end
 
-									if bundle.Auras.Fling and system.SNO(origin) then
-										origin.Velocity = record.CFrame.LookVector * 100 + Vector3.new(0, 25, 0)
+									if bundle.Auras.Fling and system.SNO(stream) then
+										stream.Velocity = record.CFrame.LookVector * 100 + Vector3.new(0, 25, 0)
 									end
 
-									if bundle.Auras.Ragdoll and system.SNO(origin) then
+									if bundle.Auras.Ragdoll and system.SNO(stream) then
 										system.Ragdoll(timer)
 									end
 
-									if bundle.Auras.Sky and not origin:FindFirstChild("SkyBV") and system.SNO(origin) then
+									if bundle.Auras.Sky and not stream:FindFirstChild("SkyBV") and system.SNO(stream) then
 										local bodyVelocity = Instance.new("BodyVelocity")
 										bodyVelocity.Velocity = Vector3.new(0, 50, 0)
 										bodyVelocity.Name = "SkyBV"
-										bodyVelocity.Parent = origin
+										bodyVelocity.Parent = stream
 
 										task.spawn(function()
 											local now3 = tick()
 
 											while true do
 												task.wait()
-												if not (not system.IsPartOwner(origin) or tick() - now3 > 2.5) then
+												if not (not system.IsPartOwner(stream) or tick() - now3 > 2.5) then
 													continue
 												end
 												break
 											end
 
 											bodyVelocity:Destroy()
-											system.RNO(origin)
+											system.RNO(stream)
 										end)
 									end
 
-									if bundle.Auras["Teleport to Spawn"] and system.SNO(origin) then
-										system.Teleport(origin, CFrame.new(0, 100, 0))
+									if bundle.Auras["Teleport to Spawn"] and system.SNO(stream) then
+										system.Teleport(stream, CFrame.new(0, 100, 0))
 									end
 
 									if bundle.Auras["Banana Ragdoll"] then
@@ -22098,46 +22299,46 @@ end
 							roster.Candidates[k] = nil
 							bundle.ToyAuraRoots[k] = nil
 						else
-							local origin = roster.GetRoot(k)
-							local spread = origin and origin.Position - record.Position
+							local stream = roster.GetRoot(k)
+							local spread = stream and stream.Position - record.Position
 
 							if not (not spread or spread:Dot(spread) > frames) then
 								if hidden and (not ownInventoryOnly or candidate == slot) then
-									roster.AddModel(k, true, 0.25, origin)
+									roster.AddModel(k, true, 0.25, stream)
 								end
 
 								if forced and candidate ~= slot then
-									local anchor = bundle.Anchored[k] or system.SNO(origin)
+									local shadow = bundle.Anchored[k] or system.SNO(stream)
 
-									if bundle.ToyAuras.Destroy and anchor then
+									if bundle.ToyAuras.Destroy and shadow then
 										system.DestroyObject(k)
 									else
-										if bundle.ToyAuras.Anchor and anchor and not bundle.Anchored[k] then
+										if bundle.ToyAuras.Anchor and shadow and not bundle.Anchored[k] then
 											task.spawn(system.SetAnchored, k, true)
 										end
 
-										if bundle.ToyAuras.Fling and anchor then
-											origin.Velocity = record.CFrame.LookVector * 50 + Vector3.new(0, 25, 0)
+										if bundle.ToyAuras.Fling and shadow then
+											stream.Velocity = record.CFrame.LookVector * 50 + Vector3.new(0, 25, 0)
 										end
 
-										if bundle.ToyAuras["Teleport to Spawn"] and anchor then
-											system.Teleport(origin, workspace.SpawnLocation.Position + Vector3.new(0, 25, 0))
+										if bundle.ToyAuras["Teleport to Spawn"] and shadow then
+											system.Teleport(stream, workspace.SpawnLocation.Position + Vector3.new(0, 25, 0))
 										end
 
-										if bundle.ToyAuras.Bounce and not origin:FindFirstChild("SmashBV") then
+										if bundle.ToyAuras.Bounce and not stream:FindFirstChild("SmashBV") then
 											local bodyVelocity = Instance.new("BodyVelocity")
 											bodyVelocity.Name = "SmashBV"
 											bodyVelocity.Velocity = Vector3.new(0, 100, 0)
 											bodyVelocity.MaxForce = Vector3.new(0, math.huge, 0)
-											bodyVelocity.Parent = origin
+											bodyVelocity.Parent = stream
 
 											task.delay(0.75, function()
-												if not origin.Parent or not bodyVelocity.Parent then
+												if not stream.Parent or not bodyVelocity.Parent then
 													return
 												end
 												bodyVelocity.Velocity = Vector3.zero
 												bodyVelocity.MaxForce = Vector3.zero
-												origin.Velocity = Vector3.new(0, -120, 0)
+												stream.Velocity = Vector3.new(0, -120, 0)
 												task.wait(0.4)
 
 												if bodyVelocity.Parent then
@@ -22238,7 +22439,7 @@ end
 				if part1 and part1:IsA("BasePart") then
 					system.HandleAnchorGrab(part1, child)
 
-					local function commit()
+					local function measure()
 						local bodyVelocity = Instance.new("BodyVelocity", part1)
 						bodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 						bodyVelocity.Velocity = currentCamera.CFrame.lookVector * ledger.SuperStrength
@@ -22249,7 +22450,7 @@ end
 
 					system.SetRuntimeConnection("MobileSuperStrength", button and button.InputBegan, not not button, function(arg)
 						if arg.UserInputType == Enum.UserInputType.Touch and records.SuperStrength then
-							commit()
+							measure()
 						end
 					end)
 
@@ -22270,7 +22471,7 @@ end
 								end
 
 								if input.UserInputType == Enum.UserInputType.MouseButton2 then
-									commit()
+									measure()
 								end
 							end)
 
@@ -22406,8 +22607,8 @@ Escape Timer: %*]]
 											value = "N/A"
 										end
 
-										local origin = format(notice, ticket, frames, timer, value)
-										setText(record, origin)
+										local stream = format(notice, ticket, frames, timer, value)
+										setText(record, stream)
 									end
 
 									task.wait()
@@ -22721,7 +22922,7 @@ Escape Timer: %*]]
 			local payload = nil
 			local boolValue = nil
 
-			local function commit()
+			local function measure()
 				local record
 				record, record = system.Char()
 
@@ -22744,13 +22945,13 @@ Escape Timer: %*]]
 
 			while task.wait() do
 				if locked then
-					commit()
+					measure()
 					return
 				end
 
 				if not records.AntiBlobman then
 					if payload or boolValue then
-						commit()
+						measure()
 					end
 
 					if not system.WaitForRuntimeToggle("AntiBlobman") then
@@ -22820,7 +23021,7 @@ Escape Timer: %*]]
 						record = system.DisableEndGrabEarly()
 					end
 
-					local ticket, timer, origin = system.Char()
+					local ticket, timer, stream = system.Char()
 
 					if not payload or not payload.Parent then
 						payload = system.SpawnToy(ledger.AntiInputType, CFrame.new(0, 1e20, 0), nil, true)
@@ -22844,16 +23045,16 @@ Escape Timer: %*]]
 					end)
 
 					task.spawn(function()
-						for _, anchor in pairs(payload:QueryDescendants("BasePart")) do
-							anchor.CanCollide = false
+						for _, shadow in pairs(payload:QueryDescendants("BasePart")) do
+							shadow.CanCollide = false
 
-							if anchor:IsA("MeshPart") or anchor.Name == "Part" then
-								anchor.Transparency = ledger.AILTransparency
+							if shadow:IsA("MeshPart") or shadow.Name == "Part" then
+								shadow.Transparency = ledger.AILTransparency
 							end
 						end
 					end)
 
-					if ticket and origin and origin.Health ~= 0 and holdItemRemoteFunction and dropItemRemoteFunction then
+					if ticket and stream and stream.Health ~= 0 and holdItemRemoteFunction and dropItemRemoteFunction then
 						task.spawn(function()
 							local vector = Vector3.new
 							dropItemRemoteFunction:InvokeServer(payload, CFrame.new(0, 1e20, 0), vector())
@@ -22908,7 +23109,7 @@ Escape Timer: %*]]
 
 			extinguishPart.Transparency = 1
 
-			local function commit(character)
+			local function measure(character)
 				if locked then
 					return
 				end
@@ -22952,11 +23153,11 @@ Escape Timer: %*]]
 				end)
 			end
 
-			localPlayer.CharacterAdded:Connect(commit)
+			localPlayer.CharacterAdded:Connect(measure)
 			local payload = system.Char()
 
 			if payload then
-				commit(payload)
+				measure(payload)
 			end
 		end)
 
@@ -22987,7 +23188,7 @@ Escape Timer: %*]]
 		end)
 
 		do
-			local function commit()
+			local function measure()
 				local frames = os.clock() + 0.35
 
 				repeat
@@ -22999,7 +23200,7 @@ Escape Timer: %*]]
 				until locked or not records.AntiKick or os.clock() >= frames
 			end
 
-			local function refresh(arg)
+			local function broadcast(arg)
 				local NinjaShuriken = system.SpawnToy("NinjaShuriken", arg.CFrame + Vector3.new(0, 15, 0), 3, true)
 				local stickyPart = NinjaShuriken and NinjaShuriken:WaitForChild("StickyPart", 1.5)
 				local stickyWeld = stickyPart and stickyPart:WaitForChild("StickyWeld", 1.5)
@@ -23051,19 +23252,19 @@ Escape Timer: %*]]
 								if not buffer or not buffer.Parent then
 									system.DestroyToy(buffer)
 									buffer = nil
-									local timer = commit()
+									local timer = measure()
 									stickyWeld = nil
 
 									if timer then
-										local origin
-										origin, stickyPart, stickyWeld = refresh(timer)
-										buffer = origin
+										local stream
+										stream, stickyPart, stickyWeld = broadcast(timer)
+										buffer = stream
 									end
 
 									if not buffer then
-										local origin
-										origin, stickyPart, stickyWeld = refresh(record)
-										buffer = origin
+										local stream
+										stream, stickyPart, stickyWeld = broadcast(record)
+										buffer = stream
 
 										if buffer then
 											buffer.Name = "ShurikenRSC"
@@ -23682,7 +23883,7 @@ Escape Timer: %*]]
 		do
 			local connection = nil
 
-			local function commit()
+			local function measure()
 				local payload, head = system.Char()
 				head = head and payload:FindFirstChild("Head")
 				if not head then
@@ -23752,10 +23953,10 @@ Escape Timer: %*]]
 				if locked then
 					return
 				end
-				commit()
+				measure()
 			end)
 
-			commit()
+			measure()
 		end
 
 		system.SetRuntimeConnection("ESPPlayerAdded", Players.PlayerAdded, true, function(arg)
@@ -24108,7 +24309,7 @@ Escape Timer: %*]]
 				Head = Vector3.new(0, 1, 0),
 			}
 
-			local function commit(arg)
+			local function measure(arg)
 				local autoClickerTransparency = ledger.AutoClickerTransparency
 
 				for _, payload in ipairs(arg.Character:QueryDescendants("BasePart")) do
@@ -24122,7 +24323,7 @@ Escape Timer: %*]]
 				arg.TransparencyValue = autoClickerTransparency
 			end
 
-			local function refresh(arg)
+			local function broadcast(arg)
 				local payload = obj[arg]
 				obj[arg] = nil
 
@@ -24184,7 +24385,7 @@ Escape Timer: %*]]
 
 			system.CleanupAutoClicker = function()
 				for k in obj, nil, nil do
-					refresh(k)
+					broadcast(k)
 				end
 			end
 
@@ -24193,7 +24394,7 @@ Escape Timer: %*]]
 
 				if locked then
 					for k in selectedPlayersAC, nil, nil do
-						refresh(k)
+						broadcast(k)
 					end
 
 					return
@@ -24201,14 +24402,14 @@ Escape Timer: %*]]
 
 				for k in catalog, nil, nil do
 					if not selectedPlayersAC[k] then
-						refresh(k)
+						broadcast(k)
 						catalog[k] = nil
 					end
 				end
 
 				if not records.AutoClicker then
 					for k in selectedPlayersAC, nil, nil do
-						refresh(k)
+						broadcast(k)
 					end
 
 					if not system.WaitForRuntimeToggle("AutoClicker") then
@@ -24226,14 +24427,14 @@ Escape Timer: %*]]
 					selectedACPoseCenter = localPlayer
 				end
 
-				local torso2, timer, origin
+				local torso2, timer, stream
 
 				if selectedACPoseCenter == localPlayer then
 					torso2 = payload
 					timer = record
-					origin = ticket
+					stream = ticket
 				else
-					torso2, timer, origin = system.Char(selectedACPoseCenter)
+					torso2, timer, stream = system.Char(selectedACPoseCenter)
 				end
 
 				torso2 = torso2 and torso2:FindFirstChild("Torso")
@@ -24252,30 +24453,30 @@ Escape Timer: %*]]
 
 				for k in selectedPlayersAC, nil, nil do
 					if record and ticket and ticket.Health > 0 and torso then
-						if timer and origin and origin.Health > 0 and torso2 then
+						if timer and stream and stream.Health > 0 and torso2 then
 							if k == selectedACPoseCenter then
 								if catalog[k] then
-									refresh(k)
+									broadcast(k)
 									catalog[k] = nil
 								end
 							else
 								catalog[k] = true
-								local anchor, stream, shadow = system.Char(k)
+								local shadow, mirror, pulse = system.Char(k)
 								local network = obj[k]
 
-								if network and network.Character ~= anchor then
-									refresh(k)
+								if network and network.Character ~= shadow then
+									broadcast(k)
 									network = nil
 								end
 
-								local torso3 = network and network.Character == anchor and network.Parts.Torso or anchor and anchor:FindFirstChild("Torso")
+								local torso3 = network and network.Character == shadow and network.Parts.Torso or shadow and shadow:FindFirstChild("Torso")
 
-								if shadow and torso3 then
-									local mirror, pulse, trace = system.GetACPose(k)
+								if pulse and torso3 then
+									local trace, probe, layer = system.GetACPose(k)
 
-									if not network or network.Character ~= anchor then
+									if not network or network.Character ~= shadow then
 										network = {
-											Character = anchor,
+											Character = shadow,
 											Gyros = {},
 											GyroTargets = {},
 											Parts = {},
@@ -24289,14 +24490,14 @@ Escape Timer: %*]]
 										}
 
 										obj[k] = network
-										local probe = network
-										local layer = k
+										local factor = network
+										local phase = k
 
-										probe.TransparencyConnection = anchor.DescendantAdded:Connect(function(descendant)
-											if obj[layer] ~= probe or not descendant:IsA("BasePart") then
+										factor.TransparencyConnection = shadow.DescendantAdded:Connect(function(descendant)
+											if obj[phase] ~= factor or not descendant:IsA("BasePart") then
 												return
 											end
-											probe.Transparency[descendant] = descendant.LocalTransparencyModifier
+											factor.Transparency[descendant] = descendant.LocalTransparencyModifier
 											descendant.LocalTransparencyModifier = ledger.AutoClickerTransparency
 										end)
 
@@ -24310,13 +24511,13 @@ Escape Timer: %*]]
 											torso.CanCollide = false
 										end
 
-										for _, phase in anchor:GetChildren() do
-											if phase:IsA("BasePart") then
-												if phase.CanCollide then
-													phase.CanCollide = false
+										for _, joint in shadow:GetChildren() do
+											if joint:IsA("BasePart") then
+												if joint.CanCollide then
+													joint.CanCollide = false
 												end
 
-												local ragdollLimbPart = phase:FindFirstChild("RagdollLimbPart")
+												local ragdollLimbPart = joint:FindFirstChild("RagdollLimbPart")
 
 												if ragdollLimbPart and ragdollLimbPart.CanCollide then
 													ragdollLimbPart.CanCollide = false
@@ -24324,21 +24525,21 @@ Escape Timer: %*]]
 											end
 										end
 
-										for _, phase in ipairs(settings) do
-											local joint = anchor:FindFirstChild(phase)
+										for _, joint in ipairs(settings) do
+											local sector = shadow:FindFirstChild(joint)
 
-											if joint then
-												network.Parts[phase] = joint
-												network.RagdollParts[phase] = joint:FindFirstChild("RagdollLimbPart")
-												local ballSocketConstraint = joint:FindFirstChild("BallSocketConstraint")
-												network.Sockets[phase] = ballSocketConstraint
-												network.SocketAttachments[phase] = ballSocketConstraint and ballSocketConstraint.Attachment1
+											if sector then
+												network.Parts[joint] = sector
+												network.RagdollParts[joint] = sector:FindFirstChild("RagdollLimbPart")
+												local ballSocketConstraint = sector:FindFirstChild("BallSocketConstraint")
+												network.Sockets[joint] = ballSocketConstraint
+												network.SocketAttachments[joint] = ballSocketConstraint and ballSocketConstraint.Attachment1
 											end
 										end
 									end
 
 									if network.TransparencyValue ~= ledger.AutoClickerTransparency then
-										commit(network)
+										measure(network)
 									end
 
 									local bodyPosition = network.BodyPosition
@@ -24353,7 +24554,7 @@ Escape Timer: %*]]
 										network.BodyTarget = nil
 									end
 
-									local position = (timer.CFrame * mirror).Position
+									local position = (timer.CFrame * trace).Position
 
 									if network.BodyTarget ~= position then
 										bodyPosition.Position = position
@@ -24362,43 +24563,43 @@ Escape Timer: %*]]
 
 									local cframe = CFrame.lookAt(torso3.Position, Vector3.new(torso2.Position.X, torso3.Position.Y, torso2.Position.Z))
 
-									for _, probe in ipairs(settings) do
-										local layer = network.Parts[probe]
+									for _, factor in ipairs(settings) do
+										local phase = network.Parts[factor]
 
-										if not layer or layer.Parent ~= anchor then
-											layer = anchor:FindFirstChild(probe)
-											network.Parts[probe] = layer
-											network.RagdollParts[probe] = layer and layer:FindFirstChild("RagdollLimbPart")
-											network.Sockets[probe] = layer and layer:FindFirstChild("BallSocketConstraint")
-											network.SocketAttachments[probe] = network.Sockets[probe] and network.Sockets[probe].Attachment1
-											network.Gyros[probe] = nil
-											network.GyroTargets[probe] = nil
-											network.LimbOffsets[probe] = nil
+										if not phase or phase.Parent ~= shadow then
+											phase = shadow:FindFirstChild(factor)
+											network.Parts[factor] = phase
+											network.RagdollParts[factor] = phase and phase:FindFirstChild("RagdollLimbPart")
+											network.Sockets[factor] = phase and phase:FindFirstChild("BallSocketConstraint")
+											network.SocketAttachments[factor] = network.Sockets[factor] and network.Sockets[factor].Attachment1
+											network.Gyros[factor] = nil
+											network.GyroTargets[factor] = nil
+											network.LimbOffsets[factor] = nil
 										end
 
-										if layer then
-											if layer.CanCollide then
-												layer.CanCollide = false
+										if phase then
+											if phase.CanCollide then
+												phase.CanCollide = false
 											end
 
-											local ragdollLimbPart = network.RagdollParts[probe]
+											local ragdollLimbPart = network.RagdollParts[factor]
 
 											if not ragdollLimbPart or not ragdollLimbPart.Parent then
-												ragdollLimbPart = layer:FindFirstChild("RagdollLimbPart")
-												network.RagdollParts[probe] = ragdollLimbPart
+												ragdollLimbPart = phase:FindFirstChild("RagdollLimbPart")
+												network.RagdollParts[factor] = ragdollLimbPart
 											end
 
 											if ragdollLimbPart and ragdollLimbPart.CanCollide then
 												ragdollLimbPart.CanCollide = false
 											end
 
-											local ballSocketConstraint = network.Sockets[probe]
+											local ballSocketConstraint = network.Sockets[factor]
 
 											if not ballSocketConstraint or not ballSocketConstraint.Parent then
-												ballSocketConstraint = layer:FindFirstChild("BallSocketConstraint")
-												network.Sockets[probe] = ballSocketConstraint
-												network.SocketAttachments[probe] = ballSocketConstraint and ballSocketConstraint.Attachment1
-												network.LimbOffsets[probe] = nil
+												ballSocketConstraint = phase:FindFirstChild("BallSocketConstraint")
+												network.Sockets[factor] = ballSocketConstraint
+												network.SocketAttachments[factor] = ballSocketConstraint and ballSocketConstraint.Attachment1
+												network.LimbOffsets[factor] = nil
 											end
 
 											if ballSocketConstraint then
@@ -24410,47 +24611,47 @@ Escape Timer: %*]]
 													ballSocketConstraint.TwistLimitsEnabled = false
 												end
 
-												local phase = trace[probe]
-												local joint = network.SocketAttachments[probe]
+												local joint = layer[factor]
+												local sector = network.SocketAttachments[factor]
 
-												if phase and joint and network.LimbOffsets[probe] ~= phase then
-													joint.Position = phase
-													network.LimbOffsets[probe] = phase
+												if joint and sector and network.LimbOffsets[factor] ~= joint then
+													sector.Position = joint
+													network.LimbOffsets[factor] = joint
 												end
 											end
 
-											local autoClickerBG = network.Gyros[probe]
+											local autoClickerBG = network.Gyros[factor]
 
-											if not autoClickerBG or autoClickerBG.Parent ~= layer then
-												autoClickerBG = layer:FindFirstChild("AutoClickerBG") or Instance.new("BodyGyro")
+											if not autoClickerBG or autoClickerBG.Parent ~= phase then
+												autoClickerBG = phase:FindFirstChild("AutoClickerBG") or Instance.new("BodyGyro")
 												autoClickerBG.Name = "AutoClickerBG"
 												autoClickerBG.D = 500
 												autoClickerBG.P = 7500
 												autoClickerBG.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
-												autoClickerBG.Parent = layer
-												network.Gyros[probe] = autoClickerBG
-												network.GyroTargets[probe] = nil
+												autoClickerBG.Parent = phase
+												network.Gyros[factor] = autoClickerBG
+												network.GyroTargets[factor] = nil
 											end
 
-											local phase = pulse[probe]
+											local joint = probe[factor]
 
-											if network.RotationValues[probe] ~= phase then
-												network.RotationValues[probe] = phase
-												network.RotationFrames[probe] = CFrame.Angles(math.rad(phase.X), math.rad(phase.Y), math.rad(phase.Z))
+											if network.RotationValues[factor] ~= joint then
+												network.RotationValues[factor] = joint
+												network.RotationFrames[factor] = CFrame.Angles(math.rad(joint.X), math.rad(joint.Y), math.rad(joint.Z))
 											end
 
-											local joint = network.RotationFrames[probe]
+											local sector = network.RotationFrames[factor]
 											local cFrame2
 
-											if probe == "Torso" then
-												cFrame2 = cframe * joint
+											if factor == "Torso" then
+												cFrame2 = cframe * sector
 											else
-												cFrame2 = torso3.CFrame * joint
+												cFrame2 = torso3.CFrame * sector
 											end
 
-											if network.GyroTargets[probe] ~= cFrame2 then
+											if network.GyroTargets[factor] ~= cFrame2 then
 												autoClickerBG.CFrame = cFrame2
-												network.GyroTargets[probe] = cFrame2
+												network.GyroTargets[factor] = cFrame2
 											end
 										end
 									end
@@ -24459,10 +24660,10 @@ Escape Timer: %*]]
 
 									if frames:Dot(frames) < 900 or system.SNO(torso3) then
 										system.Grab(torso3)
-										local ragdolled = shadow:FindFirstChild("Ragdolled")
+										local ragdolled = pulse:FindFirstChild("Ragdolled")
 
 										if records.RagdollInAC and ragdolled and not ragdolled.Value then
-											task.spawn(system.Ragdoll, anchor)
+											task.spawn(system.Ragdoll, shadow)
 										end
 									end
 								end
@@ -24476,11 +24677,11 @@ Escape Timer: %*]]
 		do
 			local obj = setmetatable({}, { __mode = "k" })
 
-			local function commit()
+			local function measure()
 				return records.ImmunityAntiGrab or records.ImmunityAntiExplosion
 			end
 
-			local function refresh(arg, params)
+			local function broadcast(arg, params)
 				local catalog = obj[arg]
 
 				if not catalog or catalog.Root ~= params then
@@ -24491,7 +24692,7 @@ Escape Timer: %*]]
 				return catalog
 			end
 
-			local function measure(arg)
+			local function schedule(arg)
 				local root = arg.Root
 				local cFrame2 = arg.CFrame
 				local restoring = arg.Restoring
@@ -24534,9 +24735,9 @@ Escape Timer: %*]]
 						return
 					end
 
-					if not commit() then
+					if not measure() then
 						table.clear(obj)
-						if not system.WaitForRuntimeCondition("ImmunityPosition", commit) then
+						if not system.WaitForRuntimeCondition("ImmunityPosition", measure) then
 							return
 						end
 					end
@@ -24549,18 +24750,18 @@ Escape Timer: %*]]
 						local inPlot2 = k:FindFirstChild("InPlot")
 
 						if payload and record and record.Health > 0 and inPlot2 and not inPlot2.Value then
-							local ticket = refresh(k, payload)
+							local ticket = broadcast(k, payload)
 
 							if value and value ~= "" then
 								if value ~= localPlayer.Name and not ticket.OwnGrab and not ticket.Held and records.ImmunityAntiGrab then
 									ticket.Held = true
-									measure(ticket)
+									schedule(ticket)
 								end
 							elseif ticket.Held then
 								local lockUntil = os.clock() + 0.35
 								ticket.Held = false
 								ticket.LockUntil = lockUntil
-								measure(ticket)
+								schedule(ticket)
 							elseif ticket.OwnGrab then
 								if not ticket.Restoring then
 									ticket.OwnGrab = nil
@@ -24589,9 +24790,9 @@ Escape Timer: %*]]
 					local inPlot2 = k:FindFirstChild("InPlot")
 
 					if record and ticket and ticket.Health > 0 and inPlot2 and not inPlot2.Value and (child.Position - record.Position).Magnitude <= 20 then
-						local timer = refresh(k, record)
+						local timer = broadcast(k, record)
 						timer.LockUntil = os.clock() + 0.5
-						measure(timer)
+						schedule(timer)
 					end
 				end
 			end))
@@ -24616,13 +24817,13 @@ Escape Timer: %*]]
 
 				for k in bundle.ImmunePlayers, nil, nil do
 					local payload, record, ticket = system.Char()
-					local timer, ragdollTouchedHitbox, origin = system.Char(k)
+					local timer, ragdollTouchedHitbox, stream = system.Char(k)
 					ragdollTouchedHitbox = ragdollTouchedHitbox and ragdollTouchedHitbox:FindFirstChild("RagdollTouchedHitbox")
 					local inPlot2 = k:FindFirstChild("InPlot")
 
 					if not (not timer or not record or not ticket or ticket.Health == 0 or not ragdollTouchedHitbox or inPlot2 and inPlot2.Value) then
-						local anchor = bundle.ImmuneShurikens[k]
-						local stickyWeld = anchor and anchor:FindFirstChild("StickyPart") and anchor.StickyPart:FindFirstChild("StickyWeld")
+						local shadow = bundle.ImmuneShurikens[k]
+						local stickyWeld = shadow and shadow:FindFirstChild("StickyPart") and shadow.StickyPart:FindFirstChild("StickyWeld")
 
 						if not (stickyWeld and stickyWeld.Part1 == ragdollTouchedHitbox) then
 							system.DestroyToy(bundle.ImmuneShurikens[k])
@@ -24646,7 +24847,7 @@ Escape Timer: %*]]
 
 								while true do
 									collect()
-									if not (stickyWeld2.Part1 == ragdollTouchedHitbox or not stickyWeld2.Parent or not ragdollTouchedHitbox.Parent or not origin.Parent or origin.Health == 0 or tick() - now3 > 0.5) then
+									if not (stickyWeld2.Part1 == ragdollTouchedHitbox or not stickyWeld2.Parent or not ragdollTouchedHitbox.Parent or not stream.Parent or stream.Health == 0 or tick() - now3 > 0.5) then
 										continue
 									end
 									break
@@ -24663,7 +24864,7 @@ Escape Timer: %*]]
 		task.spawn(function()
 			local catalog = {}
 
-			local function commit(arg, params)
+			local function measure(arg, params)
 				if not arg or not records.EKI then
 					return
 				end
@@ -24673,7 +24874,7 @@ Escape Timer: %*]]
 				end)
 			end
 
-			local function refresh(arg)
+			local function broadcast(arg)
 				if not arg then
 					return
 				end
@@ -24697,7 +24898,7 @@ Escape Timer: %*]]
 					end
 
 					if system.IsNetworkOwner(record) then
-						commit(record, nil)
+						measure(record, nil)
 					end
 				end
 
@@ -24707,7 +24908,7 @@ Escape Timer: %*]]
 				end
 			end
 
-			local function measure(arg, params, request)
+			local function schedule(arg, params, request)
 				local frames = 6.2831853071795862 / request * (params - 1)
 				local nkOffset = ledger.NKOffset
 				return arg.Position + Vector3.new(math.cos(frames) * 10, nkOffset, math.sin(frames) * 10)
@@ -24716,7 +24917,7 @@ Escape Timer: %*]]
 			while task.wait() do
 				if locked then
 					for k in catalog, nil, nil do
-						refresh(k)
+						broadcast(k)
 					end
 
 					return
@@ -24724,7 +24925,7 @@ Escape Timer: %*]]
 
 				if not records.LoopApplyMethodT then
 					for k in catalog, nil, nil do
-						refresh(k)
+						broadcast(k)
 						catalog[k] = nil
 					end
 
@@ -24739,7 +24940,7 @@ Escape Timer: %*]]
 
 				for k in catalog, nil, nil do
 					if k and (not k.Parent or not targetMethods.Kick or inPlot.Value or not loopApplyMethodT or not selectedPlayers[k]) then
-						refresh(k)
+						broadcast(k)
 						catalog[k] = nil
 					end
 				end
@@ -24760,16 +24961,16 @@ Escape Timer: %*]]
 						if #settings ~= 0 then
 							for i, timer in ipairs(settings) do
 								if record and ticket and ticket.Health > 0 and not inPlot.Value then
-									local origin, anchor, stream = system.Char(timer)
-									local torso = origin and origin:FindFirstChild("Torso")
+									local stream, shadow, mirror = system.Char(timer)
+									local torso = stream and stream:FindFirstChild("Torso")
 
-									if not (anchor and stream and torso and stream.Health > 0) then
-										refresh(timer)
+									if not (shadow and mirror and torso and mirror.Health > 0) then
+										broadcast(timer)
 									else
-										local shadow = measure(record, i, #settings)
-										local kickAP = anchor:FindFirstChild("KickAP")
-										local kickAO = anchor:FindFirstChild("KickAO")
-										local weldHRP = anchor:FindFirstChild("WeldHRP")
+										local pulse = schedule(record, i, #settings)
+										local kickAP = shadow:FindFirstChild("KickAP")
+										local kickAO = shadow:FindFirstChild("KickAO")
+										local weldHRP = shadow:FindFirstChild("WeldHRP")
 
 										if not kickAP or not kickAO then
 											if kickAP then
@@ -24784,12 +24985,12 @@ Escape Timer: %*]]
 											local bodyGyro = Instance.new("BodyGyro")
 											kickAP.D = 200
 											kickAP.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-											kickAP.Position = shadow
-											kickAP.Parent = anchor
+											kickAP.Position = pulse
+											kickAP.Parent = shadow
 											bodyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
 											bodyGyro.D = 200
 											bodyGyro.CFrame = CFrame.new()
-											bodyGyro.Parent = anchor
+											bodyGyro.Parent = shadow
 											kickAP.Name = "KickAP"
 											bodyGyro.Name = "KickAO"
 										end
@@ -24798,70 +24999,70 @@ Escape Timer: %*]]
 											weldHRP.Enabled = false
 										end
 
-										kickAP.Position = shadow
+										kickAP.Position = pulse
 										local hidden
 
-										if not (system.GetMagnitude(record, anchor) > 33) then
-											system.Grab(anchor)
+										if not (system.GetMagnitude(record, shadow) > 33) then
+											system.Grab(shadow)
 											hidden = ledger.NKDelayMode == "Faster but worse" or not ledger.NKDelayMode
 
 											if hidden then
-												task.delay(0.2, system.RNO, anchor)
+												task.delay(0.2, system.RNO, shadow)
 											elseif ledger.NKDelayMode == "Normal" then
 												task.spawn(function()
 													task.wait()
-													system.RNO(anchor)
+													system.RNO(shadow)
 												end)
 											end
 
 											if records.RagdollInNK then
-												task.spawn(system.Ragdoll, origin)
+												task.spawn(system.Ragdoll, stream)
 											end
 
 											if records.DeleteShurInNK then
-												task.spawn(system.RemoveSticky, origin)
+												task.spawn(system.RemoveSticky, stream)
 											end
 
-											system.ToggleCollisions(origin, false)
-											system.RepositionLimbs(origin, true)
+											system.ToggleCollisions(stream, false)
+											system.RepositionLimbs(stream, true)
 
 											task.delay(0.6, function()
-												if records.LoopApplyMethodT and bundle.TargetMethods.Kick and bundle.SelectedPlayers[timer] and system.IsNetworkOwner(anchor) then
-													commit(anchor, anchor)
+												if records.LoopApplyMethodT and bundle.TargetMethods.Kick and bundle.SelectedPlayers[timer] and system.IsNetworkOwner(shadow) then
+													measure(shadow, shadow)
 												end
 											end)
-										elseif system.SNO(anchor) then
-											system.Teleport(anchor, shadow)
-											system.Grab(anchor)
+										elseif system.SNO(shadow) then
+											system.Teleport(shadow, pulse)
+											system.Grab(shadow)
 											hidden = ledger.NKDelayMode == "Faster but worse" or not ledger.NKDelayMode
 
 											if hidden then
-												task.delay(0.2, system.RNO, anchor)
+												task.delay(0.2, system.RNO, shadow)
 											elseif ledger.NKDelayMode == "Normal" then
 												task.spawn(function()
 													task.wait()
-													system.RNO(anchor)
+													system.RNO(shadow)
 												end)
 											end
 
 											if records.RagdollInNK then
-												task.spawn(system.Ragdoll, origin)
+												task.spawn(system.Ragdoll, stream)
 											end
 
 											if records.DeleteShurInNK then
-												task.spawn(system.RemoveSticky, origin)
+												task.spawn(system.RemoveSticky, stream)
 											end
 
-											system.ToggleCollisions(origin, false)
-											system.RepositionLimbs(origin, true)
+											system.ToggleCollisions(stream, false)
+											system.RepositionLimbs(stream, true)
 
 											task.delay(0.6, function()
-												if records.LoopApplyMethodT and bundle.TargetMethods.Kick and bundle.SelectedPlayers[timer] and system.IsNetworkOwner(anchor) then
-													commit(anchor, anchor)
+												if records.LoopApplyMethodT and bundle.TargetMethods.Kick and bundle.SelectedPlayers[timer] and system.IsNetworkOwner(shadow) then
+													measure(shadow, shadow)
 												end
 											end)
 										else
-											commit(anchor, nil)
+											measure(shadow, nil)
 										end
 									end
 								end
@@ -24946,7 +25147,7 @@ Escape Timer: %*]]
 				frame2.Parent = marker.MainFrame
 				payload.Parent = frame2
 
-				local function commit()
+				local function measure()
 					frame2.Size = record.Size
 					local offset = uiCorner.CornerRadius.Offset
 					local udim2 = UDim2.new(1, 0, 0, math.max(record.Size.Y.Offset + offset, offset * 2))
@@ -24956,10 +25157,10 @@ Escape Timer: %*]]
 					end
 				end
 
-				lib:GiveSignal(payload:GetPropertyChangedSignal("Size"):Connect(commit))
-				lib:GiveSignal(record:GetPropertyChangedSignal("Size"):Connect(commit))
-				lib:GiveSignal(uiCorner:GetPropertyChangedSignal("CornerRadius"):Connect(commit))
-				commit()
+				lib:GiveSignal(payload:GetPropertyChangedSignal("Size"):Connect(measure))
+				lib:GiveSignal(record:GetPropertyChangedSignal("Size"):Connect(measure))
+				lib:GiveSignal(uiCorner:GetPropertyChangedSignal("CornerRadius"):Connect(measure))
+				measure()
 			end
 		end
 
@@ -24993,19 +25194,24 @@ Escape Timer: %*]]
 		end)
 
 		handles = {}
-		handles.Mark = marker:AddTab("Targets", "crosshair", "what you do to other players")
-		handles.Grip = marker:AddTab("Grab", "hand-helping", "hold, orbit, drag and pin")
-		handles.Ward = marker:AddTab("Defense", "shield-ellipsis", "stay untouched")
-		handles.Core = marker:AddTab("Character", "person-standing", "your own frame")
-		handles.Fold = marker:AddTab("Movement", "footprints", "move through the map")
-		handles.Focus = marker:AddTab("Aim", "aperture", "lock, ring and pull")
-		handles.Props = marker:AddTab("Objects", "toy-brick", "objects, cues and sets")
-		handles.Bloom = marker:AddTab("Effects", "flower-2", "look, effects and noise")
-		handles.Scene = marker:AddTab("World", "mountain", "world, sky and camera")
-		handles.Puppet = marker:AddTab("Blobman", "accessibility", "the blobman rig")
-		handles.Loop = marker:AddTab("Automation", "recycle", "things that repeat for you")
-		handles.Keys = marker:AddTab("Bindings", "key-round", "what each key does")
-		handles.Vault = marker:AddTab("System", "vault", "guests, shell, signals and exit")
+		handles.Home = marker:AddTab("Overview", "layout-dashboard", "Overview")
+		handles.Player = marker:AddTab("Character", "fingerprint-pattern", "Character")
+		handles.Travel = marker:AddTab("Travel", "route", "Travel")
+		handles.Target = marker:AddTab("Target actions", "scan-face", "Target actions")
+		handles.Combat = marker:AddTab("Grab & auras", "orbit", "Grab & auras")
+		handles.Invincibility = marker:AddTab("Defense", "shield-half", "Defense")
+		handles.Aim = marker:AddTab("Aim controls", "focus", "Aim controls")
+		handles.Toys = marker:AddTab("Object tools", "blocks", "Object tools")
+		handles.Effects = marker:AddTab("Effects", "sparkles", "Effects")
+		handles.Blobman = marker:AddTab("Blobman", "bot", "Blobman")
+		handles.AutoClicker = marker:AddTab("Automation", "workflow", "Automation")
+		handles.Visual = marker:AddTab("Visual overlays", "radar", "Visual overlays")
+		handles.World = marker:AddTab("World & camera", "sun-moon", "World & camera")
+		handles.House = marker:AddTab("House", "map", "House")
+		handles.Lists = marker:AddTab("Access lists", "list-filter", "Access lists")
+		handles.Admin = marker:AddTab("Admin", "user-check", "Admin")
+		handles.Misc = marker:AddTab("Utilities", "toolbox", "Utilities")
+		handles.Settings = marker:AddTab("Preferences", "sliders-horizontal", "Preferences")
 
 		local valkyrieBuiltSections = 0
 		for _, page in pairs(handles) do
@@ -25021,36 +25227,12 @@ Escape Timer: %*]]
 					return box
 				end
 			end
-		end
-
--- sections were regrouped under a new structure; the old handles stay valid
-		handles.Aim = handles.Focus
-		handles.AutoClicker = handles.Loop
-		handles.Blobman = handles.Puppet
-		handles.Combat = handles.Grip
-		handles.Effects = handles.Bloom
-		handles.Home = handles.Vault
-		handles.Invincibility = handles.Ward
-		handles.Keybinds = handles.Keys
-		handles.Lists = handles.Vault
-		handles.Misc = handles.Vault
-		handles.Player = handles.Core
-		handles.Settings = handles.Vault
-		handles.Target = handles.Mark
-		handles.Toys = handles.Props
-		handles.Travel = handles.Fold
-		handles.Visual = handles.Bloom
-		handles.World = handles.Scene
-
-
-
-
-		-- the session telemetry panel is gone, so the counter it fed has nothing to write
+		end		-- the session telemetry panel is gone, so the counter it fed has nothing to write
 		system.UpdateEnabledToggleCount = function() end
 
 
 		do
-			local Script = handles.Home:AddRightGroupbox("Session controls", "power-off")
+			local Script = handles.Home:AddRightGroupbox("Session controls", "power")
 
 			Script:AddButton({
 				Text = "Unload Script",
@@ -25202,7 +25384,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Values = handles.Player:AddLeftGroupbox("Movement values", "hourglass")
+			local Values = handles.Player:AddLeftGroupbox("Movement values", "gauge")
 
 			Values:AddSlider("WalkspeedS", {
 				Text = "Movement values",
@@ -25246,7 +25428,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Character = handles.Player:AddRightGroupbox("Character behavior", "layers")
+			local Character = handles.Player:AddRightGroupbox("Character behavior", "fingerprint-pattern")
 
 			Character:AddToggle("FlyT", {
 				Text = "Flight",
@@ -25358,12 +25540,12 @@ Escape Timer: %*]]
 					animation.Name = "JerkOff"
 					local animator = timer:WaitForChild("Animator", 2)
 					animation.AnimationId = "rbxassetid://168268306"
-					local origin = animator:LoadAnimation(animation)
-					origin:Play()
+					local stream = animator:LoadAnimation(animation)
+					stream:Play()
 
 					while task.wait(0.1) and records.JerkOff and not locked do
 						if timer.Health == 0 then
-							origin:Stop()
+							stream:Stop()
 							local result = localPlayer.CharacterAdded:Wait()
 
 							while true do
@@ -25374,16 +25556,16 @@ Escape Timer: %*]]
 								break
 							end
 
-							local anchor, stream, shadow = system.Char()
-							timer = shadow
-							origin = timer:WaitForChild("Animator", 2):LoadAnimation(animation)
-							origin:Play()
+							local shadow, mirror, pulse = system.Char()
+							timer = pulse
+							stream = timer:WaitForChild("Animator", 2):LoadAnimation(animation)
+							stream:Play()
 						end
 
-						origin.TimePosition = 0.3
+						stream.TimePosition = 0.3
 					end
 
-					origin:Stop()
+					stream:Stop()
 				end,
 			}):AddKeyPicker("JerkOffK", { Text = "Snap", Mode = "Toggle", NoUI = false, SyncToggleState = true })
 
@@ -25409,7 +25591,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Teleporting = handles.Travel:AddLeftGroupbox("Locations & travel", "git-commit-horizontal")
+			local Teleporting = handles.Travel:AddLeftGroupbox("Locations & travel", "route")
 
 			Teleporting:AddDropdown("TeleportToDropdown", {
 				Values = bundle.TeleportLocations,
@@ -25469,7 +25651,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Players2 = handles.Travel:AddRightGroupbox("Player destinations", "compass")
+			local Players2 = handles.Travel:AddRightGroupbox("Player destinations", "map-pin")
 			system.CreatePlayerDropdown(Players2, "TeleportTargets", bundle.SelectedTeleportPlayers, false, false)
 
 			Players2:AddToggle("LoopSpectatePlayer", {
@@ -25479,10 +25661,10 @@ Escape Timer: %*]]
 					task.spawn(function()
 						while toggles.LoopSpectatePlayer.Value and task.wait() do
 							local payload, record, ticket = system.Char()
-							local timer, origin, anchor = system.Char(options.TeleportTargetsDropdown.Value)
+							local timer, stream, shadow = system.Char(options.TeleportTargetsDropdown.Value)
 
-							if record and origin and anchor then
-								currentCamera.CameraSubject = anchor
+							if record and stream and shadow then
+								currentCamera.CameraSubject = shadow
 							else
 								currentCamera.CameraSubject = ticket
 							end
@@ -25515,7 +25697,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local payload = handles.Player:AddRightGroupbox("Character poses", "vector-square")
+			local payload = handles.Player:AddRightGroupbox("Character poses", "scan-face")
 
 			payload:AddDropdown("LookFigure", {
 				Text = "Figure",
@@ -25547,7 +25729,7 @@ Escape Timer: %*]]
 		end
 
 		do
-			local Animations = handles.Player:AddLeftGroupbox("Animation controls", "rotate-cw")
+			local Animations = handles.Player:AddLeftGroupbox("Animation controls", "clapperboard")
 
 			local catalog = {
 				Struggle = "rbxassetid://7047322890",
@@ -25601,7 +25783,7 @@ Escape Timer: %*]]
 			local payload = nil
 			local phrase = "Struggle"
 
-			local function commit()
+			local function measure()
 				if payload then
 					payload:Stop()
 					payload:Destroy()
@@ -25609,8 +25791,8 @@ Escape Timer: %*]]
 				end
 			end
 
-			local function refresh(arg)
-				commit()
+			local function broadcast(arg)
+				measure()
 				if not (toggles.AnimationToggle and toggles.AnimationToggle.Value) then
 					return
 				end
@@ -25639,9 +25821,9 @@ Escape Timer: %*]]
 				phrase = arg
 			end
 
-			local function measure()
+			local function schedule()
 				if phrase then
-					refresh(phrase)
+					broadcast(phrase)
 				end
 			end
 
@@ -25650,9 +25832,9 @@ Escape Timer: %*]]
 				Default = false,
 				Callback = function(arg)
 					if not arg then
-						commit()
-					else
 						measure()
+					else
+						schedule()
 					end
 				end,
 			})
@@ -25667,7 +25849,7 @@ Escape Timer: %*]]
 				phrase = arg
 
 				if toggles.AnimationToggle and toggles.AnimationToggle.Value then
-					refresh(AnimationToPlay.Value)
+					broadcast(AnimationToPlay.Value)
 				end
 			end)
 
@@ -25675,15 +25857,15 @@ Escape Timer: %*]]
 				task.wait(1)
 
 				if toggles.AnimationToggle and toggles.AnimationToggle.Value then
-					commit()
-					refresh(AnimationToPlay.Value)
+					measure()
+					broadcast(AnimationToPlay.Value)
 				end
 			end)
 		end
 	end
 
 	do
-		local Line = handles.Combat:AddRightGroupbox("Line tools", "grip-vertical")
+		local Line = handles.Combat:AddRightGroupbox("Line tools", "waypoints")
 
 		Line:AddSlider("ExtSpeedSlider", {
 			Text = "Extend speed",
@@ -25933,7 +26115,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Grabs = handles.Combat:AddLeftGroupbox("Grab controls", "hand-metal")
+		local Grabs = handles.Combat:AddLeftGroupbox("Grab controls", "magnet")
 
 		Grabs:AddDropdown("GrabsDropdown", {
 			Values = {
@@ -25987,7 +26169,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auras = handles.Combat:AddRightGroupbox("Player auras", "circle-dot")
+		local Auras = handles.Combat:AddRightGroupbox("Player auras", "orbit")
 
 		Auras:AddDropdown("AurasDropdown", {
 			Values = {
@@ -26081,7 +26263,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Object auras", "shell")
+		local cursor = handles.Toys:AddRightGroupbox("Object auras", "boxes")
 
 		cursor:AddDropdown("TAurasDropdown", {
 			Values = { "Destroy", "Fling", "Teleport to Spawn", "Bounce", "Anchor" },
@@ -26137,7 +26319,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Antis = handles.Invincibility:AddLeftGroupbox("Protection switches", "shield-check")
+		local Antis = handles.Invincibility:AddLeftGroupbox("Protection switches", "shield-half")
 
 		Antis:AddToggle("AntiGrab", {
 			Text = "Anti Grab",
@@ -26156,12 +26338,6 @@ Escape Timer: %*]]
 			Callback = function(arg)
 				system.SetGucciAntiGrab(arg)
 			end,
-		}):AddKeyPicker("GucciK", {
-			Text = "[GUCCI] Anti Grab",
-			Default = nil,
-			Mode = "Toggle",
-			NoUI = false,
-			SyncToggleState = true,
 		})
 
 		Antis:AddToggle("AntiBlobman", {
@@ -26180,12 +26356,6 @@ Escape Timer: %*]]
 			Callback = function(arg)
 				system.SetRuntimeToggle("AntiInputLag", arg)
 			end,
-		}):AddKeyPicker("AntiNetK", {
-			Text = "Anti Network Ownership",
-			Default = nil,
-			Mode = "Toggle",
-			NoUI = false,
-			SyncToggleState = true,
 		})
 
 		Antis:AddToggle("AntiExplosion", {
@@ -26309,7 +26479,7 @@ Escape Timer: %*]]
 				task.spawn(function()
 					local catalog = {}
 
-					local function commit(descendant)
+					local function measure(descendant)
 						if descendant:IsA("BasePart") and descendant.Name == "PaintPlayerPart" then
 							descendant.CanTouch = not antiPaint
 
@@ -26325,11 +26495,11 @@ Escape Timer: %*]]
 					end
 
 					for _, cursor in pairs(workspace:QueryDescendants("BasePart#PaintPlayerPart")) do
-						commit(cursor)
+						measure(cursor)
 					end
 
 					if antiPaint then
-						local connection = workspace.DescendantAdded:Connect(commit)
+						local connection = workspace.DescendantAdded:Connect(measure)
 
 						repeat
 							task.wait()
@@ -26405,7 +26575,7 @@ Escape Timer: %*]]
 					end)
 				end
 			end,
-		}):AddKeyPicker("AntiLagK", { Text = "Anti Lag", Default = nil, Mode = "Toggle", NoUI = false, SyncToggleState = true })
+		})
 
 		Antis:AddToggle("AutoAntiLag", {
 			Text = "Auto Anti Lag",
@@ -26496,7 +26666,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Miscellaneous = handles.Invincibility:AddRightGroupbox("Recovery & safeguards", "life-buoy")
+		local Miscellaneous = handles.Invincibility:AddRightGroupbox("Recovery & safeguards", "heart-pulse")
 
 		Miscellaneous:AddToggle("DisblVoid", {
 			Text = "Disable Void",
@@ -26620,7 +26790,7 @@ Escape Timer: %*]]
 	system.UpdateLastGrabbedLabel()
 
 	do
-		local cursor = handles.Invincibility:AddRightGroupbox("Response actions", "siren")
+		local cursor = handles.Invincibility:AddRightGroupbox("Response actions", "swords")
 
 		cursor:AddDropdown("CADropdown", {
 			Values = { "Grab", "Kill", "Void", "Delete Limbs", "Fling", "Teleport to Spawn", "Anchor" },
@@ -26660,7 +26830,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = handles.Invincibility:AddLeftGroupbox("Protection tuning", "wrench")
+		local Config = handles.Invincibility:AddLeftGroupbox("Protection tuning", "sliders-horizontal")
 
 		Config:AddSlider("AntiLagSens", {
 			Text = "Auto Anti-Lag Sensitivity",
@@ -26851,11 +27021,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayers = bundle.SelectedPlayers
-		system.CreatePlayerDropdown(handles.Target:AddLeftGroupbox("Choose players", "badge-check"), "Target", selectedPlayers)
+		system.CreatePlayerDropdown(handles.Target:AddLeftGroupbox("Choose players", "scan-face"), "Target", selectedPlayers)
 	end
 
 	do
-		local Apply = handles.Target:AddRightGroupbox("Run target actions", "target")
+		local Apply = handles.Target:AddRightGroupbox("Run target actions", "play")
 		system.CreateLoopToggle(Apply, "LoopApplyMethodTSel", "LoopApplyMethodT", false, false, bundle.SelectedPlayers)
 		system.CreateLoopToggle(Apply, "LoopApplyMethodTServ", "LoopApplyMethodTServer", true, false, bundle.SelectedPlayers)
 		system.CreateApplyButton(Apply, false, false, bundle.SelectedPlayers)
@@ -26863,7 +27033,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Target:AddLeftGroupbox("Action behavior", "repeat-2")
+		local cursor = handles.Target:AddLeftGroupbox("Action behavior", "list-checks")
 
 		cursor:AddDropdown("MethodSettingsTargets", {
 			Values = {
@@ -27070,11 +27240,11 @@ Escape Timer: %*]]
 
 	do
 		local selectedPlayersBlob = bundle.SelectedPlayersBlob
-		system.CreatePlayerDropdown(handles.Blobman:AddLeftGroupbox("Choose Blobman targets", "dna-off"), "Blobman", selectedPlayersBlob)
+		system.CreatePlayerDropdown(handles.Blobman:AddLeftGroupbox("Choose Blobman targets", "user-round-search"), "Blobman", selectedPlayersBlob)
 	end
 
 	do
-		local Apply = handles.Blobman:AddRightGroupbox("Run Blobman actions", "flame-kindling")
+		local Apply = handles.Blobman:AddRightGroupbox("Run Blobman actions", "play")
 		system.CreateLoopToggle(Apply, "LoopApplyMethodSel", "LoopApplyMethod", false, true, bundle.SelectedPlayersBlob)
 		system.CreateLoopToggle(Apply, "LoopApplyMethodServ", "LoopApplyMethodServer", true, true, bundle.SelectedPlayersBlob)
 		system.CreateApplyButton(Apply, false, true, bundle.SelectedPlayersBlob)
@@ -27082,7 +27252,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Settings = handles.Blobman:AddRightGroupbox("Blobman options", "flask-conical")
+		local Settings = handles.Blobman:AddRightGroupbox("Blobman options", "sliders-horizontal")
 
 		Settings:AddToggle("AutoSeatBlobman", {
 			Text = "Auto Sit Blobman",
@@ -27108,7 +27278,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Blobman:AddLeftGroupbox("Blobman behavior", "radio")
+		local cursor = handles.Blobman:AddLeftGroupbox("Blobman behavior", "workflow")
 
 		cursor:AddDropdown("MethodSettingsBlobs", {
 			Values = { "Kick", "Kill", "Bring", "Lock", "Follow", "Remove Gucci" },
@@ -27164,11 +27334,13 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Barrier = handles.Toys:AddLeftGroupbox("Barriers", "construction")
+		handles.HouseBox = handles.House:AddLeftGroupbox("House controls", "map")
+
+		local Barrier = handles.Toys:AddLeftGroupbox("Barriers", "shield")
 		local hidden = false
 		local forced = false
 
-		Barrier:AddToggle("BreakBarrierT", {
+		handles.HouseBox:AddToggle("BreakBarrierT", {
 			Text = "Disable House Barrier",
 			Default = false,
 			Tooltip = "Disables the destruction of non-house toys inside houses and vice-versa",
@@ -27185,7 +27357,7 @@ Escape Timer: %*]]
 					local thread = nil
 					local steady = false
 
-					local function commit()
+					local function measure()
 						if thread and cursor and cursor.Parent and localPlayer.Character and cursor:IsDescendantOf(localPlayer.Character) then
 							system.Teleport(cursor, thread)
 						end
@@ -27225,7 +27397,7 @@ Escape Timer: %*]]
 								if not (record and ticket and ticket.Health > 0) or bundle.States.Owning then
 									continue
 								else
-									local function refresh()
+									local function broadcast()
 										return hidden and localPlayer.Character == payload and record.Parent and ticket.Health > 0
 									end
 
@@ -27238,16 +27410,16 @@ Escape Timer: %*]]
 										local holdItemRemoteFunction = holdPart and holdPart:WaitForChild("HoldItemRemoteFunction", 0.35)
 										local rigidConstraint = holdItemRemoteFunction and holdPart:WaitForChild("RigidConstraint", 0.35)
 
-										if not (refresh() and holdItemRemoteFunction and rigidConstraint) then
-											commit()
+										if not (broadcast() and holdItemRemoteFunction and rigidConstraint) then
+											measure()
 											continue
 										else
-											while refresh() and bundle.States.Owning do
+											while broadcast() and bundle.States.Owning do
 												task.wait()
 											end
 
-											if not refresh() then
-												commit()
+											if not broadcast() then
+												measure()
 												break
 											else
 												local cFrame2 = record.CFrame
@@ -27260,20 +27432,20 @@ Escape Timer: %*]]
 
 												while true do
 													task.wait()
-													if not (not refresh() or localPlayer.InPlot.Value or os.clock() - now2 > 0.7) then
+													if not (not broadcast() or localPlayer.InPlot.Value or os.clock() - now2 > 0.7) then
 														continue
 													end
 													break
 												end
 
-												if not refresh() or not localPlayer.InPlot.Value then
-													commit()
+												if not broadcast() or not localPlayer.InPlot.Value then
+													measure()
 													continue
 												else
 													local timer = FoodHamburger
 
 													task.spawn(function()
-														if refresh() and timer.Parent and holdItemRemoteFunction.Parent then
+														if broadcast() and timer.Parent and holdItemRemoteFunction.Parent then
 															pcall(function()
 																holdItemRemoteFunction:InvokeServer(timer, payload)
 															end)
@@ -27284,23 +27456,23 @@ Escape Timer: %*]]
 
 													while true do
 														task.wait()
-														if not (not refresh() or not rigidConstraint.Parent or rigidConstraint.Attachment1 or os.clock() - now3 > 0.7) then
+														if not (not broadcast() or not rigidConstraint.Parent or rigidConstraint.Attachment1 or os.clock() - now3 > 0.7) then
 															continue
 														end
 														break
 													end
 
-													if not refresh() or not rigidConstraint.Parent or not rigidConstraint.Attachment1 then
-														commit()
+													if not broadcast() or not rigidConstraint.Parent or not rigidConstraint.Attachment1 then
+														measure()
 														continue
 													else
 														system.DestroyToy(FoodHamburger)
 														bundle.ToyAuraReserved[FoodHamburger] = nil
 														FoodHamburger = nil
 														task.wait(0.5)
-														commit()
+														measure()
 
-														if not refresh() then
+														if not broadcast() then
 															break
 														else
 															task.wait(1)
@@ -27331,7 +27503,7 @@ Escape Timer: %*]]
 						end
 					end)
 
-					commit()
+					measure()
 					forced = false
 
 					if not ok then
@@ -27345,7 +27517,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Effects = handles.Effects:AddLeftGroupbox("Object effects", "atom")
+		local Effects = handles.Effects:AddLeftGroupbox("Object effects", "wand-sparkles")
 		system.CreatePlayerDropdown(Effects, "Toy Effects", bundle.SelectedPlayersEffect)
 		Effects:AddDivider("Method")
 
@@ -27403,10 +27575,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Aura behavior", "wind")
+		local cursor = handles.Toys:AddRightGroupbox("Aura behavior", "orbit")
 		local toysAuraSettings = bundle.ToysAuraSettings
 
-		local function commit(arg, params, request)
+		local function measure(arg, params, request)
 			cursor:AddToggle(arg, {
 				Text = params,
 				Default = toysAuraSettings[request],
@@ -27421,7 +27593,7 @@ Escape Timer: %*]]
 			})
 		end
 
-		local function refresh(arg, params, request, min, max, rounding, response)
+		local function broadcast(arg, params, request, min, max, rounding, response)
 			local thread = cursor
 			local addSlider = thread.AddSlider
 			local catalog = { Text = params }
@@ -27481,7 +27653,7 @@ Escape Timer: %*]]
 			addSlider(thread, arg, catalog)
 		end
 
-		commit("ToggleToysAura", "Enabled", "Enabled")
+		measure("ToggleToysAura", "Enabled", "Enabled")
 
 		cursor:AddDropdown("ShapesDropdown", {
 			Values = roster.ShapeNames,
@@ -27584,21 +27756,21 @@ Escape Timer: %*]]
 			end,
 		})
 
-		commit("ToysAuraFaceCenter", "Face Center", "FaceCenter")
+		measure("ToysAuraFaceCenter", "Face Center", "FaceCenter")
 		cursor:AddDivider("Shape Movement")
-		commit("AutoMoveTA", "Auto Move", "AutoMove")
-		refresh("AutoMoveSp", "Move Speed", "MoveSpeed", 0.1, 25, 1)
-		commit("AutoRotateTA", "Auto Rotate", "AutoRotate")
-		refresh("AutoRotateSp", "Rotate Speed", "RotationSpeed", 0.1, 20, 1)
-		commit("ToysAuraBob", "Bob", "Bob")
-		refresh("ToysAuraBobHeight", "Bob Height", "BobHeight", 0, 50, 1)
-		refresh("ToysAuraBobSpeed", "Bob Speed", "BobSpeed", 0.1, 12, 1)
+		measure("AutoMoveTA", "Auto Move", "AutoMove")
+		broadcast("AutoMoveSp", "Move Speed", "MoveSpeed", 0.1, 25, 1)
+		measure("AutoRotateTA", "Auto Rotate", "AutoRotate")
+		broadcast("AutoRotateSp", "Rotate Speed", "RotationSpeed", 0.1, 20, 1)
+		measure("ToysAuraBob", "Bob", "Bob")
+		broadcast("ToysAuraBobHeight", "Bob Height", "BobHeight", 0, 50, 1)
+		broadcast("ToysAuraBobSpeed", "Bob Speed", "BobSpeed", 0.1, 12, 1)
 		cursor:AddDivider("Shape Size")
-		refresh("ToysAuraRadius", "Radius", "Radius", 5, 200, 0)
-		refresh("ToysAuraHeight", "Height", "Height", 0, 200, 0)
-		refresh("ToysAuraSpread", "Spread", "Spacing", 0.25, 3, 2)
-		refresh("ToysAuraRows", "Rows", "Rows", 1, 20, 0)
-		refresh("ToysAuraRotations", "Turns", "Rotations", 0, 12, 1)
+		broadcast("ToysAuraRadius", "Radius", "Radius", 5, 200, 0)
+		broadcast("ToysAuraHeight", "Height", "Height", 0, 200, 0)
+		broadcast("ToysAuraSpread", "Spread", "Spacing", 0.25, 3, 2)
+		broadcast("ToysAuraRows", "Rows", "Rows", 1, 20, 0)
+		broadcast("ToysAuraRotations", "Turns", "Rotations", 0, 12, 1)
 		cursor:AddDivider("Position")
 
 		cursor:AddDropdown("PositionTypeDropdown", {
@@ -27632,17 +27804,17 @@ Escape Timer: %*]]
 		})
 
 		cursor:AddDivider("Offset")
-		refresh("ToysAuraXO", "X Offset", "Offset", -100, 100, 0, "X")
-		refresh("ToysAuraYO", "Y Offset", "Offset", -100, 100, 0, "Y")
-		refresh("ToysAuraZO", "Z Offset", "Offset", -100, 100, 0, "Z")
+		broadcast("ToysAuraXO", "X Offset", "Offset", -100, 100, 0, "X")
+		broadcast("ToysAuraYO", "Y Offset", "Offset", -100, 100, 0, "Y")
+		broadcast("ToysAuraZO", "Z Offset", "Offset", -100, 100, 0, "Z")
 		cursor:AddDivider("Rotation")
-		refresh("ToysAuraXR", "X Rotation", "Rotation", -180, 180, 0, "X")
-		refresh("ToysAuraYR", "Y Rotation", "Rotation", -180, 180, 0, "Y")
-		refresh("ToysAuraZR", "Z Rotation", "Rotation", -180, 180, 0, "Z")
+		broadcast("ToysAuraXR", "X Rotation", "Rotation", -180, 180, 0, "X")
+		broadcast("ToysAuraYR", "Y Rotation", "Rotation", -180, 180, 0, "Y")
+		broadcast("ToysAuraZR", "Z Rotation", "Rotation", -180, 180, 0, "Z")
 	end
 
 	do
-		local Explosions = handles.Effects:AddRightGroupbox("Explosion effects", "fire-extinguisher")
+		local Explosions = handles.Effects:AddRightGroupbox("Explosion effects", "zap")
 		system.CreatePlayerDropdown(Explosions, "Explosions", bundle.SelectedPlayersExp)
 		Explosions:AddDivider()
 
@@ -27684,7 +27856,7 @@ Escape Timer: %*]]
 
 	do
 		local anchorSettings = bundle.AnchorSettings
-		local cursor = handles.Toys:AddLeftGroupbox("Anchoring", "milestone")
+		local cursor = handles.Toys:AddLeftGroupbox("Anchoring", "pin")
 
 		cursor:AddLabel("Fill Color"):AddColorPicker("AnchorFill", {
 			Default = anchorSettings.FillColor,
@@ -27713,10 +27885,10 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Toys:AddRightGroupbox("Object collections", "package")
+		local cursor = handles.Toys:AddRightGroupbox("Object collections", "layers-2")
 		local hidden = false
 
-		local function commit(arg, params)
+		local function measure(arg, params)
 			local thread = bundle.ObjectGroups[ledger.ObjectGroup]
 			if hidden or locked or not thread then
 				return
@@ -27725,7 +27897,7 @@ Escape Timer: %*]]
 			system.UpdateObjectGroup(thread)
 		end
 
-		local function refresh()
+		local function broadcast()
 			local thread = bundle.ObjectGroups[ledger.ObjectGroup]
 			hidden = true
 
@@ -27797,7 +27969,7 @@ Escape Timer: %*]]
 					ledger.ObjectGroupLabel:SetText("Objects: " .. objects)
 				end
 
-				refresh()
+				broadcast()
 			end,
 		})
 
@@ -27808,7 +27980,7 @@ Escape Timer: %*]]
 			Text = "Noclip Toys",
 			Default = false,
 			Callback = function(arg)
-				commit("Noclip", arg)
+				measure("Noclip", arg)
 			end,
 		})
 
@@ -27816,23 +27988,23 @@ Escape Timer: %*]]
 			Text = "Highlight Group",
 			Default = false,
 			Callback = function(arg)
-				commit("Highlight", arg)
+				measure("Highlight", arg)
 			end,
 		}):AddColorPicker("GroupFill", {
 			Title = "Fill Color",
 			Default = bundle.AnchorSettings.FillColor,
 			Callback = function(arg)
-				commit("FillColor", arg)
+				measure("FillColor", arg)
 			end,
 		}):AddColorPicker("GroupOutline", {
 			Title = "Outline Color",
 			Default = bundle.AnchorSettings.OutlineColor,
 			Callback = function(arg)
-				commit("OutlineColor", arg)
+				measure("OutlineColor", arg)
 			end,
 		})
 
-		refresh()
+		broadcast()
 		cursor:AddDivider()
 		cursor:AddButton({ Text = "Add Object", Func = system.AddObjectToGroup }):AddKeyPicker("GroupAddObject", { Text = "Add Object to Group", Mode = "Press", NoUI = true })
 
@@ -27869,7 +28041,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Experimental = handles.Effects:AddRightGroupbox("Experimental effects", "microscope")
+		local Experimental = handles.Effects:AddRightGroupbox("Experimental effects", "test-tube-diagonal")
 		Experimental:AddDivider("Anchored Parts")
 		local frames = 1
 		local enabled = false
@@ -27923,7 +28095,7 @@ Escape Timer: %*]]
 			end,
 		})
 
-		local function commit(arg)
+		local function measure(arg)
 			local cursor = arg or system.GetTarget()
 			if not cursor or not cursor:IsA("BasePart") then
 				return
@@ -27974,7 +28146,7 @@ Escape Timer: %*]]
 			Mode = "Press",
 			NoUI = true,
 			Callback = function()
-				commit()
+				measure()
 			end,
 		})
 
@@ -27984,7 +28156,7 @@ Escape Timer: %*]]
 			Text = "Create Button",
 			Func = function()
 				cursor = lib:AddDraggableButton("Break Part", function()
-					commit()
+					measure()
 				end)
 			end,
 		}):AddButton({
@@ -28015,7 +28187,7 @@ Escape Timer: %*]]
 				end
 
 				if thread then
-					commit(thread)
+					measure(thread)
 				end
 			end,
 		})
@@ -28103,7 +28275,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Misc = handles.Toys:AddLeftGroupbox("Object utilities", "hammer")
+		local Misc = handles.Toys:AddLeftGroupbox("Object utilities", "package-open")
 
 		Misc:AddDropdown("CoconutFormsDropdown", {
 			Values = bundle.CoconutForms.Names,
@@ -28298,7 +28470,7 @@ Escape Timer: %*]]
 	do
 		local espConfig = bundle.ESPConfig
 
-		local function commit(arg, params, request)
+		local function measure(arg, params, request)
 			espConfig[arg][params] = request
 			system.UpdateESP(arg)
 		end
@@ -28323,7 +28495,7 @@ Escape Timer: %*]]
 			Default = espConfig.Player.FillColor,
 			Title = "Fill Color",
 			Callback = function(arg)
-				commit("Player", "FillColor", arg)
+				measure("Player", "FillColor", arg)
 			end,
 		})
 
@@ -28331,7 +28503,7 @@ Escape Timer: %*]]
 			Default = espConfig.Player.OutlineColor,
 			Title = "Outline Color",
 			Callback = function(arg)
-				commit("Player", "OutlineColor", arg)
+				measure("Player", "OutlineColor", arg)
 			end,
 		})
 
@@ -28339,7 +28511,7 @@ Escape Timer: %*]]
 			Default = espConfig.Player.NameColor,
 			Title = "Name Color",
 			Callback = function(arg)
-				commit("Player", "NameColor", arg)
+				measure("Player", "NameColor", arg)
 			end,
 		})
 
@@ -28347,7 +28519,7 @@ Escape Timer: %*]]
 			Default = espConfig.Player.NameOutlineColor,
 			Title = "Name Outline",
 			Callback = function(arg)
-				commit("Player", "NameOutlineColor", arg)
+				measure("Player", "NameOutlineColor", arg)
 			end,
 		})
 
@@ -28371,7 +28543,7 @@ Escape Timer: %*]]
 			Default = espConfig.Server.FillColor,
 			Title = "Fill Color",
 			Callback = function(arg)
-				commit("Server", "FillColor", arg)
+				measure("Server", "FillColor", arg)
 			end,
 		})
 
@@ -28379,7 +28551,7 @@ Escape Timer: %*]]
 			Default = espConfig.Server.OutlineColor,
 			Title = "Outline Color",
 			Callback = function(arg)
-				commit("Server", "OutlineColor", arg)
+				measure("Server", "OutlineColor", arg)
 			end,
 		})
 
@@ -28387,7 +28559,7 @@ Escape Timer: %*]]
 			Default = espConfig.Server.NameColor,
 			Title = "Name Color",
 			Callback = function(arg)
-				commit("Server", "NameColor", arg)
+				measure("Server", "NameColor", arg)
 			end,
 		})
 
@@ -28395,7 +28567,7 @@ Escape Timer: %*]]
 			Default = espConfig.Server.NameOutlineColor,
 			Title = "Name Outline",
 			Callback = function(arg)
-				commit("Server", "NameOutlineColor", arg)
+				measure("Server", "NameOutlineColor", arg)
 			end,
 		})
 
@@ -28416,7 +28588,7 @@ Escape Timer: %*]]
 			Default = espConfig.Sticky.FillColor,
 			Title = "Fill Color",
 			Callback = function(arg)
-				commit("Sticky", "FillColor", arg)
+				measure("Sticky", "FillColor", arg)
 			end,
 		})
 
@@ -28424,7 +28596,7 @@ Escape Timer: %*]]
 			Default = espConfig.Sticky.OutlineColor,
 			Title = "Outline Color",
 			Callback = function(arg)
-				commit("Sticky", "OutlineColor", arg)
+				measure("Sticky", "OutlineColor", arg)
 			end,
 		})
 
@@ -28441,7 +28613,7 @@ Escape Timer: %*]]
 			Default = espConfig.Blackhole.FillColor,
 			Title = "Fill Color",
 			Callback = function(arg)
-				commit("Blackhole", "FillColor", arg)
+				measure("Blackhole", "FillColor", arg)
 			end,
 		})
 
@@ -28449,7 +28621,7 @@ Escape Timer: %*]]
 			Default = espConfig.Blackhole.OutlineColor,
 			Title = "Outline Color",
 			Callback = function(arg)
-				commit("Blackhole", "OutlineColor", arg)
+				measure("Blackhole", "OutlineColor", arg)
 			end,
 		})
 
@@ -28457,7 +28629,7 @@ Escape Timer: %*]]
 			Default = espConfig.Blackhole.NameColor,
 			Title = "Name Color",
 			Callback = function(arg)
-				commit("Blackhole", "NameColor", arg)
+				measure("Blackhole", "NameColor", arg)
 			end,
 		})
 
@@ -28465,7 +28637,7 @@ Escape Timer: %*]]
 			Default = espConfig.Blackhole.NameOutlineColor,
 			Title = "Name Outline",
 			Callback = function(arg)
-				commit("Blackhole", "NameOutlineColor", arg)
+				measure("Blackhole", "NameOutlineColor", arg)
 			end,
 		})
 
@@ -28487,7 +28659,7 @@ Escape Timer: %*]]
 			Text = "Enabled",
 			Default = espConfig.Player.HighlightEnabled,
 			Callback = function(arg)
-				commit("Player", "HighlightEnabled", arg)
+				measure("Player", "HighlightEnabled", arg)
 			end,
 		})
 
@@ -28499,7 +28671,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Player", "FillTransparency", arg)
+				measure("Player", "FillTransparency", arg)
 			end,
 		})
 
@@ -28511,7 +28683,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Player", "OutlineTransparency", arg)
+				measure("Player", "OutlineTransparency", arg)
 			end,
 		})
 
@@ -28525,7 +28697,7 @@ Escape Timer: %*]]
 			Text = "Enabled",
 			Default = true,
 			Callback = function(arg)
-				commit("Player", "NameEnabled", arg)
+				measure("Player", "NameEnabled", arg)
 			end,
 		})
 
@@ -28536,7 +28708,7 @@ Escape Timer: %*]]
 			Text = "Font Face",
 			Callback = function(arg)
 				local value = toggles.BoldToggleFF and toggles.BoldToggleFF.Value
-				local payload = commit
+				local payload = measure
 				local phrase
 
 				if value then
@@ -28561,7 +28733,7 @@ Escape Timer: %*]]
 					value = "Arial"
 				end
 
-				local payload = commit
+				local payload = measure
 				local phrase
 
 				if arg then
@@ -28578,7 +28750,7 @@ Escape Timer: %*]]
 			Text = "Show Icon",
 			Default = espConfig.Player.NameShowIcon,
 			Callback = function(arg)
-				commit("Player", "NameShowIcon", arg)
+				measure("Player", "NameShowIcon", arg)
 			end,
 		})
 
@@ -28593,7 +28765,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Player", "NameOutlineTransparency", arg)
+				measure("Player", "NameOutlineTransparency", arg)
 			end,
 		})
 
@@ -28605,7 +28777,7 @@ Escape Timer: %*]]
 			Rounding = 0,
 			Compact = true,
 			Callback = function(arg)
-				commit("Player", "NameSize", arg)
+				measure("Player", "NameSize", arg)
 			end,
 		})
 
@@ -28617,7 +28789,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Player", "NameYOffset", arg)
+				measure("Player", "NameYOffset", arg)
 			end,
 		})
 
@@ -28647,7 +28819,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Server", "FillTransparency", arg)
+				measure("Server", "FillTransparency", arg)
 			end,
 		})
 
@@ -28659,7 +28831,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Server", "OutlineTransparency", arg)
+				measure("Server", "OutlineTransparency", arg)
 			end,
 		})
 
@@ -28671,7 +28843,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Server", "OutlineThickness", arg)
+				measure("Server", "OutlineThickness", arg)
 			end,
 		})
 
@@ -28683,7 +28855,7 @@ Escape Timer: %*]]
 			Text = "Enabled",
 			Default = espConfig.Server.NameEnabled,
 			Callback = function(arg)
-				commit("Server", "NameEnabled", arg)
+				measure("Server", "NameEnabled", arg)
 			end,
 		})
 
@@ -28694,7 +28866,7 @@ Escape Timer: %*]]
 			Text = "Font Face",
 			Callback = function(arg)
 				local value = toggles.BoldTogglePCLDFF and toggles.BoldTogglePCLDFF.Value
-				local record = commit
+				local record = measure
 				local phrase
 
 				if value then
@@ -28719,7 +28891,7 @@ Escape Timer: %*]]
 					value = "Arial"
 				end
 
-				local record = commit
+				local record = measure
 				local phrase
 
 				if arg then
@@ -28743,7 +28915,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Server", "NameOutlineTransparency", arg)
+				measure("Server", "NameOutlineTransparency", arg)
 			end,
 		})
 
@@ -28755,7 +28927,7 @@ Escape Timer: %*]]
 			Rounding = 0,
 			Compact = true,
 			Callback = function(arg)
-				commit("Server", "NameDistance", arg)
+				measure("Server", "NameDistance", arg)
 			end,
 		})
 
@@ -28767,7 +28939,7 @@ Escape Timer: %*]]
 			Rounding = 0,
 			Compact = true,
 			Callback = function(arg)
-				commit("Server", "NameSize", arg)
+				measure("Server", "NameSize", arg)
 			end,
 		})
 
@@ -28779,7 +28951,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Server", "NameYOffset", arg)
+				measure("Server", "NameYOffset", arg)
 			end,
 		})
 
@@ -28794,7 +28966,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Sticky", "FillTransparency", arg)
+				measure("Sticky", "FillTransparency", arg)
 			end,
 		})
 
@@ -28806,7 +28978,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Sticky", "OutlineTransparency", arg)
+				measure("Sticky", "OutlineTransparency", arg)
 			end,
 		})
 
@@ -28818,7 +28990,7 @@ Escape Timer: %*]]
 			Rounding = 0,
 			Compact = true,
 			Callback = function(arg)
-				commit("Sticky", "OutlineThickness", arg)
+				measure("Sticky", "OutlineThickness", arg)
 			end,
 		})
 
@@ -28836,7 +29008,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Blackhole", "FillTransparency", arg)
+				measure("Blackhole", "FillTransparency", arg)
 			end,
 		})
 
@@ -28848,7 +29020,7 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Compact = true,
 			Callback = function(arg)
-				commit("Blackhole", "OutlineTransparency", arg)
+				measure("Blackhole", "OutlineTransparency", arg)
 			end,
 		})
 
@@ -28863,7 +29035,7 @@ Escape Timer: %*]]
 			Text = "Font Face",
 			Callback = function(arg)
 				local value = toggles.BoldToggleFF2 and toggles.BoldToggleFF2.Value
-				local timer = commit
+				local timer = measure
 				local phrase
 
 				if value then
@@ -28888,7 +29060,7 @@ Escape Timer: %*]]
 					value = "Arial"
 				end
 
-				local timer = commit
+				local timer = measure
 				local phrase
 
 				if arg then
@@ -28903,7 +29075,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Camera = handles.World:AddLeftGroupbox("Camera controls", "eye")
+		local Camera = handles.World:AddLeftGroupbox("Camera controls", "focus")
 
 		Camera:AddToggle("DisableBlurT", {
 			Text = "Disable Ragdoll Blur",
@@ -28954,7 +29126,7 @@ Escape Timer: %*]]
 
 		Camera:AddDivider()
 
-		local function commit(localTransparencyModifier)
+		local function measure(localTransparencyModifier)
 			if not localTransparencyModifier then
 				return
 			end
@@ -28974,20 +29146,20 @@ Escape Timer: %*]]
 			end
 		end
 
-		local function refresh()
-			commit(options.RFPTransparency.Value)
+		local function broadcast()
+			measure(options.RFPTransparency.Value)
 		end
 
 		Camera:AddToggle("RealisticFirstPersonT", {
 			Text = "Realistic First Person",
 			Default = false,
 			Callback = function(arg)
-				system.SetRuntimeConnection("RealisticFirstPerson", RunService.RenderStepped, arg, refresh)
+				system.SetRuntimeConnection("RealisticFirstPerson", RunService.RenderStepped, arg, broadcast)
 
 				if arg then
-					refresh()
+					broadcast()
 				else
-					commit(1)
+					measure(1)
 				end
 			end,
 		})
@@ -29000,19 +29172,19 @@ Escape Timer: %*]]
 			Rounding = 2,
 			Callback = function()
 				if toggles.RealisticFirstPersonT.Value then
-					refresh()
+					broadcast()
 				end
 			end,
 		})
 	end
 
 	do
-		local Graphics = handles.World:AddRightGroupbox("Scene rendering", "contrast")
+		local Graphics = handles.World:AddRightGroupbox("Scene rendering", "sun")
 		local frames = 0
 		local spread = 0.004
 		local span = 128
 
-		local function commit(arg)
+		local function measure(arg)
 			if os.clock() - arg < spread then
 				return arg
 			end
@@ -29020,7 +29192,7 @@ Escape Timer: %*]]
 			return os.clock()
 		end
 
-		local function refresh(arg)
+		local function broadcast(arg)
 			local now2 = os.clock()
 
 			for i = #bundle.WaterParts, 1, -1 do
@@ -29047,7 +29219,7 @@ Escape Timer: %*]]
 				end
 
 				bundle.WaterParts[i] = nil
-				now2 = commit(now2)
+				now2 = measure(now2)
 			end
 
 			for i = #bundle.WaterRegions, 1, -1 do
@@ -29056,7 +29228,7 @@ Escape Timer: %*]]
 				end
 				terrain:FillRegion(bundle.WaterRegions[i], 4, Enum.Material.Air)
 				bundle.WaterRegions[i] = nil
-				now2 = commit(now2)
+				now2 = measure(now2)
 			end
 
 			table.clear(bundle.WaterRegions)
@@ -29064,7 +29236,7 @@ Escape Timer: %*]]
 			return true
 		end
 
-		local function measure(arg, params, request, response)
+		local function schedule(arg, params, request, response)
 			local cursor = Region3.new(arg, params):ExpandToGrid(4)
 			local rounds = cursor.CFrame.Position - cursor.Size / 2
 			local bursts = cursor.CFrame.Position + cursor.Size / 2
@@ -29094,7 +29266,7 @@ Escape Timer: %*]]
 									local thread = Region3.new(Vector3.new(x, y, z), Vector3.new(marks, peaks, deltas))
 									bundle.WaterRegions[#bundle.WaterRegions + 1] = thread
 									terrain:FillRegion(thread, 4, Enum.Material.Water)
-									response = commit(response)
+									response = measure(response)
 									z = deltas
 									continue
 								end
@@ -29121,12 +29293,12 @@ Escape Timer: %*]]
 			return response, true
 		end
 
-		local function broadcast(arg)
+		local function prepare(arg)
 			frames += 1
 			local cursor = frames
 
 			task.spawn(function()
-				if not refresh(cursor) or not arg then
+				if not broadcast(cursor) or not arg then
 					return
 				end
 				local objectModel = workspace.Map.AlwaysHereTweenedObjects.Ocean.Object.ObjectModel
@@ -29164,7 +29336,7 @@ Escape Timer: %*]]
 					if cursor ~= frames then
 						return
 					end
-					local payload, record = measure(thread[3], thread[4], cursor, now2)
+					local payload, record = schedule(thread[3], thread[4], cursor, now2)
 					if not record then
 						return
 					end
@@ -29175,7 +29347,7 @@ Escape Timer: %*]]
 
 		local catalog = {}
 
-		local function schedule(arg, humanoid)
+		local function release(arg, humanoid)
 			if catalog.Humanoid ~= humanoid or not arg then
 				if catalog.Connection then
 					catalog.Connection:Disconnect()
@@ -29212,8 +29384,8 @@ Escape Timer: %*]]
 		end
 
 		system.RestoreWaterSettings = function()
-			broadcast(false)
-			schedule(false)
+			prepare(false)
+			release(false)
 
 			for k, waterPartState in pairs(bundle.WaterPartStates) do
 				if k.Parent then
@@ -29236,9 +29408,9 @@ Escape Timer: %*]]
 			Text = "Realistic Water",
 			Default = false,
 			Callback = function(arg)
-				broadcast(arg)
+				prepare(arg)
 				local cursor, thread, payload = system.Char()
-				schedule(arg and records.NonSwimmableWater, payload)
+				release(arg and records.NonSwimmableWater, payload)
 			end,
 		}):AddColorPicker("CustomWaterP", {
 			Text = "Water Color",
@@ -29257,7 +29429,7 @@ Escape Timer: %*]]
 			Callback = function(nonSwimmableWater)
 				records.NonSwimmableWater = nonSwimmableWater
 				local thread, payload, record = system.Char()
-				schedule(nonSwimmableWater and toggles.CustomWaterT.Value, record)
+				release(nonSwimmableWater and toggles.CustomWaterT.Value, record)
 			end,
 		})
 
@@ -29316,7 +29488,7 @@ Escape Timer: %*]]
 			local humanoid = character:WaitForChild("Humanoid", 5)
 
 			if humanoid then
-				schedule(true, humanoid)
+				release(true, humanoid)
 			end
 		end)
 
@@ -29345,7 +29517,7 @@ Escape Timer: %*]]
 			Effects = {},
 		}
 
-		local function prepare()
+		local function inspect()
 			for _, child in ipairs(Lighting:GetChildren()) do
 				if child:GetAttribute("RSC") then
 					child:Destroy()
@@ -29360,7 +29532,7 @@ Escape Timer: %*]]
 			Default = false,
 			Callback = function(shaders)
 				records.Shaders = shaders
-				prepare()
+				inspect()
 
 				if shaders then
 					local settings_ = settings.Settings
@@ -29488,7 +29660,7 @@ Escape Timer: %*]]
 		Graphics:AddDivider("Particles")
 		local particleSettings = bundle.ParticleSettings
 
-		local function release(arg, params)
+		local function adjust(arg, params)
 			particleSettings[arg] = params
 
 			if particleSettings.Enabled then
@@ -29500,7 +29672,7 @@ Escape Timer: %*]]
 			Default = particleSettings.Color,
 			Title = "Color",
 			Callback = function(arg)
-				release("Color", arg)
+				adjust("Color", arg)
 			end,
 		})
 
@@ -29515,13 +29687,13 @@ Escape Timer: %*]]
 			Text = "Texture",
 			Callback = function(arg)
 				if arg == "Valkyrie" then
-					release("Texture", "rbxassetid://79685990879972")
+					adjust("Texture", "rbxassetid://79685990879972")
 				elseif arg == "Snowflakes" then
-					release("Texture", "rbxassetid://14443362047")
+					adjust("Texture", "rbxassetid://14443362047")
 				elseif arg == "Circles" then
-					release("Texture", "rbxassetid://242109931")
+					adjust("Texture", "rbxassetid://242109931")
 				elseif arg == "Custom" and ledger.CustomParticle then
-					release("Texture", ledger.CustomParticle)
+					adjust("Texture", ledger.CustomParticle)
 				end
 			end,
 		})
@@ -29537,7 +29709,7 @@ Escape Timer: %*]]
 					ledger.CustomParticle = customParticle
 
 					if options.ParticlesDropdown.Value == "Custom" then
-						release("Texture", customParticle or "rbxassetid://242109931")
+						adjust("Texture", customParticle or "rbxassetid://242109931")
 					end
 				end)
 			end,
@@ -29550,7 +29722,7 @@ Escape Timer: %*]]
 			Max = 5000,
 			Compact = true,
 			Callback = function(arg)
-				release("Count", arg)
+				adjust("Count", arg)
 			end,
 		})
 
@@ -29562,7 +29734,7 @@ Escape Timer: %*]]
 			Rounding = 1,
 			Compact = true,
 			Callback = function(arg)
-				release("ParticleSize", arg)
+				adjust("ParticleSize", arg)
 			end,
 		})
 
@@ -29574,7 +29746,7 @@ Escape Timer: %*]]
 			Rounding = 1,
 			Compact = true,
 			Callback = function(arg)
-				release("SpeedMax", arg)
+				adjust("SpeedMax", arg)
 			end,
 		})
 
@@ -29585,7 +29757,7 @@ Escape Timer: %*]]
 			Max = 2000,
 			Compact = true,
 			Callback = function(arg)
-				release("BoxSize", arg)
+				adjust("BoxSize", arg)
 			end,
 		})
 
@@ -29603,7 +29775,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Character = handles.Visual:AddRightGroupbox("Character visuals", "sprout")
+		local Character = handles.Visual:AddRightGroupbox("Character visuals", "scan")
 
 		Character:AddToggle("ForcefieldChar", {
 			Text = "Highlight Your Character",
@@ -29915,10 +30087,10 @@ Escape Timer: %*]]
 			},
 		}
 
-		local function commit(arg)
+		local function measure(arg)
 			for _, timer in runtime, nil, nil do
-				local origin = toggles[timer[1]]
-				if origin and origin.Value and timer[3](arg) then
+				local stream = toggles[timer[1]]
+				if stream and stream.Value and timer[3](arg) then
 					return timer
 				end
 			end
@@ -29926,21 +30098,21 @@ Escape Timer: %*]]
 			return false
 		end
 
-		local function refresh(arg)
+		local function broadcast(arg)
 			if not arg:IsA("Sound") then
 				return
 			end
-			local timer = commit(arg)
-			local origin = settings[arg]
+			local timer = measure(arg)
+			local stream = settings[arg]
 
 			if timer then
-				if not origin then
+				if not stream then
 					local network = { arg.Volume }
 					settings[arg] = network
 
 					if timer[4] then
 						network[2] = arg:GetPropertyChangedSignal("Volume"):Connect(function()
-							if commit(arg) and arg.Volume ~= 0 then
+							if measure(arg) and arg.Volume ~= 0 then
 								arg.Volume = 0
 							end
 						end)
@@ -29948,35 +30120,35 @@ Escape Timer: %*]]
 				end
 
 				arg.Volume = 0
-			elseif origin then
+			elseif stream then
 				settings[arg] = nil
 
-				if origin[2] then
-					origin[2]:Disconnect()
+				if stream[2] then
+					stream[2]:Disconnect()
 				end
 
 				if arg.Parent then
-					arg.Volume = origin[1]
+					arg.Volume = stream[1]
 				end
 			end
 		end
 
-		local function measure(arg)
+		local function schedule(arg)
 			local hidden = false
 
 			for _, timer in runtime, nil, nil do
 				hidden = hidden or toggles[timer[1]].Value
 			end
 
-			system.SetRuntimeConnection("MutedSounds", workspace.DescendantAdded, hidden, refresh)
+			system.SetRuntimeConnection("MutedSounds", workspace.DescendantAdded, hidden, broadcast)
 
 			for k in settings, nil, nil do
-				refresh(k)
+				broadcast(k)
 			end
 
 			if arg then
 				for _, timer in workspace:QueryDescendants("Sound") do
-					refresh(timer)
+					broadcast(timer)
 				end
 			end
 		end
@@ -30002,14 +30174,14 @@ Escape Timer: %*]]
 				Text = timer[2],
 				Default = false,
 				Callback = function(arg)
-					measure(arg)
+					schedule(arg)
 				end,
 			})
 		end
 	end
 
 	do
-		local Sky = handles.World:AddLeftGroupbox("Sky & atmosphere", "sun-medium")
+		local Sky = handles.World:AddLeftGroupbox("Sky & atmosphere", "cloud-sun")
 		local sky = Lighting:FindFirstChildOfClass("Sky")
 		local hidden = not sky
 		local catalog = { Created = hidden, ClockTime = Lighting.ClockTime }
@@ -30029,7 +30201,7 @@ Escape Timer: %*]]
 		catalog.SkyboxRt = sky.SkyboxRt
 		catalog.SkyboxUp = sky.SkyboxUp
 
-		local function commit()
+		local function measure()
 			if sky and sky.Parent == Lighting then
 				return sky
 			end
@@ -30048,8 +30220,8 @@ Escape Timer: %*]]
 			return sky
 		end
 
-		local function refresh(arg)
-			local cursor = commit()
+		local function broadcast(arg)
+			local cursor = measure()
 
 			local settings = arg and { SkyboxBk = arg, SkyboxDn = arg, SkyboxFt = arg, SkyboxLf = arg, SkyboxRt = arg, SkyboxUp = arg } or {
 				SkyboxBk = catalog.SkyboxBk,
@@ -30072,9 +30244,9 @@ Escape Timer: %*]]
 			Default = false,
 			Callback = function(arg)
 				if arg and ledger.SkyboxImage then
-					refresh(ledger.SkyboxImage)
+					broadcast(ledger.SkyboxImage)
 				else
-					refresh()
+					broadcast()
 				end
 			end,
 		})
@@ -30087,7 +30259,7 @@ Escape Timer: %*]]
 					ledger.SkyboxImage = skyboxImage
 
 					if toggles.CustomSkyboxT.Value then
-						refresh(skyboxImage)
+						broadcast(skyboxImage)
 					end
 				end)
 			end,
@@ -30113,7 +30285,7 @@ Escape Timer: %*]]
 			Max = 60,
 			Rounding = 0,
 			Callback = function(sunAngularSize)
-				commit().SunAngularSize = sunAngularSize
+				measure().SunAngularSize = sunAngularSize
 			end,
 		})
 
@@ -30178,7 +30350,7 @@ Escape Timer: %*]]
 			elseif catalog.Instance.Parent then
 				sky = catalog.Instance
 				sky.SunAngularSize = catalog.SunAngularSize
-				refresh()
+				broadcast()
 			end
 
 			if catalog.CloudsCreated then
@@ -30197,7 +30369,7 @@ Escape Timer: %*]]
 	do
 		local selectedPlayersAC = bundle.SelectedPlayersAC
 
-		system.CreatePlayerDropdown(handles.AutoClicker:AddRightGroupbox("Automation targets", "timer"), "AutoClicker", selectedPlayersAC, true, true, function()
+		system.CreatePlayerDropdown(handles.AutoClicker:AddRightGroupbox("Automation targets", "user-round-search"), "AutoClicker", selectedPlayersAC, true, true, function()
 			if system.SyncACPoseTargets then
 				system.SyncACPoseTargets()
 			end
@@ -30205,7 +30377,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Config = handles.AutoClicker:AddLeftGroupbox("Automation setup", "keyboard")
+		local Config = handles.AutoClicker:AddLeftGroupbox("Automation setup", "workflow")
 
 		Config:AddToggle("AutoClicker", {
 			Text = "Toggle",
@@ -30503,7 +30675,20 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Presets = handles.AutoClicker:AddLeftGroupbox("Saved figures", "bird")
+		handles.CharBinds = handles.Combat:AddLeftGroupbox("Character binds", "fingerprint-pattern")
+		handles.LegBinds = handles.Combat:AddLeftGroupbox("Remove legs binds", "fingerprint-pattern")
+		handles.ArmBinds = handles.Combat:AddLeftGroupbox("Remove arms binds", "fingerprint-pattern")
+		handles.LimbBinds = handles.Combat:AddLeftGroupbox("Remove limbs binds", "fingerprint-pattern")
+		handles.PlayerBinds = handles.Combat:AddLeftGroupbox("Player binds", "scan-face")
+		handles.PalletBinds = handles.Combat:AddLeftGroupbox("Pallet spawn binds", "blocks")
+		handles.ControlBinds = handles.Combat:AddLeftGroupbox("Object control binds", "hand")
+		handles.KillBinds = handles.Combat:AddRightGroupbox("Kill binds", "scan-face")
+		handles.VoidBinds = handles.Combat:AddRightGroupbox("Void binds", "blocks")
+		handles.FlingBinds = handles.Combat:AddRightGroupbox("Fling binds", "orbit")
+		handles.AnchorBinds = handles.Combat:AddRightGroupbox("Anchor binds", "blocks")
+		handles.DestroyBinds = handles.Combat:AddRightGroupbox("Destroy binds", "blocks")
+
+		local Presets = handles.AutoClicker:AddLeftGroupbox("Saved figures", "bookmark")
 		local catalog = {}
 
 		for k in bundle.AutoClickerPoses, nil, nil do
@@ -30669,12 +30854,12 @@ Escape Timer: %*]]
 				local settings = {}
 				local bodyPos = {}
 				local num = tonumber(string.format("%.1f", ledger.AutoClickerOffset.X))
-				local factor = tonumber(string.format("%.1f", ledger.AutoClickerOffset.Y))
+				local quota = tonumber(string.format("%.1f", ledger.AutoClickerOffset.Y))
 				local payload = tonumber
 				local format = string.format
 				local z = ledger.AutoClickerOffset.Z
 				bodyPos[1] = num
-				bodyPos[2] = factor
+				bodyPos[2] = quota
 
 				do
 					local values = table.pack(payload(format("%.1f", z)))
@@ -30686,13 +30871,13 @@ Escape Timer: %*]]
 
 				for k, record in bundle.ACRotation, nil, nil do
 					local runtime = {}
-					local quota = tonumber(string.format("%.1f", record.X))
-					local scale3 = tonumber(string.format("%.1f", record.Y))
+					local scale3 = tonumber(string.format("%.1f", record.X))
+					local scale4 = tonumber(string.format("%.1f", record.Y))
 					local ticket = tonumber
 					local format2 = string.format
 					local depth = record.Z
-					runtime[1] = quota
-					runtime[2] = scale3
+					runtime[1] = scale3
+					runtime[2] = scale4
 
 					do
 						local values = table.pack(ticket(format2("%.1f", depth)))
@@ -30705,13 +30890,13 @@ Escape Timer: %*]]
 				for k, record in bundle.ACOffset, nil, nil do
 					local limbOffsets = settings.LimbOffsets
 					local runtime = {}
-					local quota = tonumber(string.format("%.1f", record.X))
-					local scale3 = tonumber(string.format("%.1f", record.Y))
+					local scale3 = tonumber(string.format("%.1f", record.X))
+					local scale4 = tonumber(string.format("%.1f", record.Y))
 					local ticket = tonumber
 					local format2 = string.format
 					local depth = record.Z
-					runtime[1] = quota
-					runtime[2] = scale3
+					runtime[1] = scale3
+					runtime[2] = scale4
 
 					do
 						local values = table.pack(ticket(format2("%.1f", depth)))
@@ -30897,9 +31082,8 @@ Escape Timer: %*]]
 	end
 
 	do
-		local LocalPlayer = handles.Keybinds:AddLeftGroupbox("Character shortcuts", "gamepad")
 
-		LocalPlayer:AddToggle("SmoothClickTP", {
+		handles.CharBinds:AddToggle("SmoothClickTP", {
 			Text = "Smooth Click TP",
 			Default = true,
 			Callback = function(smoothClickTP)
@@ -30909,7 +31093,7 @@ Escape Timer: %*]]
 
 		local frames = 0
 
-		system.AddKeybind(LocalPlayer, "ClickTPKey", "Click TP", "Z", "Press", function()
+		system.AddKeybind(handles.CharBinds, "ClickTPKey", "Click TP", "Z", "Press", function()
 			if not system.GetTarget() then
 				return
 			end
@@ -30946,7 +31130,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(LocalPlayer, "ResetCharKey", "Reset Character", nil, "Press", function()
+		system.AddKeybind(handles.CharBinds, "ResetCharKey", "Reset Character", nil, "Press", function()
 			local cursor, thread, payload = system.Char()
 
 			if payload and payload.Health ~= 0 then
@@ -30955,11 +31139,11 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(LocalPlayer, "SitOnBlobmanKey", "Sit on Blobman", nil, "Press", function()
+		system.AddKeybind(handles.CharBinds, "SitOnBlobmanKey", "Sit on Blobman", nil, "Press", function()
 			profile.Sit()
 		end)
 
-		system.AddKeybind(LocalPlayer, "ZoomKey", "Zoom", nil, "Toggle", function(zoom)
+		system.AddKeybind(handles.CharBinds, "ZoomKey", "Zoom", nil, "Toggle", function(zoom)
 			records.Zoom = zoom
 
 			if zoom then
@@ -30980,24 +31164,24 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(LocalPlayer, "OwnSelfKey", "Escape any Grab", nil, "Press", system.ExtraEscape)
-		LocalPlayer:AddDivider()
+		system.AddKeybind(handles.CharBinds, "OwnSelfKey", "Escape any Grab", nil, "Press", system.ExtraEscape)
+		handles.CharBinds:AddDivider()
 
-		system.AddKeybind(LocalPlayer, "RemoveLegsKey1", "Remove legs", nil, "Press", function()
+		system.AddKeybind(handles.LegBinds, "RemoveLegsKey1", "Remove legs", nil, "Press", function()
 			system.BreakLimb(localPlayer, "Legs")
 		end)
 
-		system.AddKeybind(LocalPlayer, "RemoveArmsKey1", "Remove arms", nil, "Press", function()
+		system.AddKeybind(handles.ArmBinds, "RemoveArmsKey1", "Remove arms", nil, "Press", function()
 			system.BreakLimb(localPlayer, "Arms")
 		end)
 
-		system.AddKeybind(LocalPlayer, "RemoveAllKey1", "Remove legs and arms", nil, "Press", function()
+		system.AddKeybind(handles.LimbBinds, "RemoveAllKey1", "Remove legs and arms", nil, "Press", function()
 			system.BreakLimb(localPlayer, "All")
 		end)
 
-		LocalPlayer:AddDivider()
+		handles.CharBinds:AddDivider()
 
-		system.AddKeybind(LocalPlayer, "FrontflipKey", "Frontflip", nil, "Press", function()
+		system.AddKeybind(handles.CharBinds, "FrontflipKey", "Frontflip", nil, "Press", function()
 			local cursor, thread, payload = system.Char()
 
 			if cursor and thread and payload and payload.Health ~= 0 and not records.GucciAntiGrab and not records.Invisibility then
@@ -31017,7 +31201,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(LocalPlayer, "BackflipKey", "Backflip", nil, "Press", function()
+		system.AddKeybind(handles.CharBinds, "BackflipKey", "Backflip", nil, "Press", function()
 			local cursor, thread, payload = system.Char()
 
 			if cursor and thread and payload and payload.Health ~= 0 and not records.GucciAntiGrab and not records.Invisibility then
@@ -31039,9 +31223,8 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Players2 = handles.Keybinds:AddRightGroupbox("Player shortcuts", "touchpad")
 
-		system.AddKeybind(Players2, "rmgucciplr", "Remove Gucci Plr", nil, "Press", function()
+		system.AddKeybind(handles.PlayerBinds, "rmgucciplr", "Remove Gucci Plr", nil, "Press", function()
 			local cursor = system.GetTarget()
 
 			if cursor and cursor.Parent and Players:FindFirstChild(cursor.Parent.Name) then
@@ -31049,7 +31232,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(Players2, "bringplr", "Bring Player", nil, "Press", function()
+		system.AddKeybind(handles.PlayerBinds, "bringplr", "Bring Player", nil, "Press", function()
 			local cursor = system.GetTarget()
 			local playerFromCharacter = cursor and cursor.Parent and Players:GetPlayerFromCharacter(cursor.Parent)
 
@@ -31058,7 +31241,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(Players2, "killplr", "Kill Player", nil, "Press", function()
+		system.AddKeybind(handles.KillBinds, "killplr", "Kill Player", nil, "Press", function()
 			local cursor = system.GetTarget()
 
 			if cursor and Players:FindFirstChild(cursor.Parent.Name) then
@@ -31067,7 +31250,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(Players2, "bkickplr", "Blob Kick Player", nil, "Press", function()
+		system.AddKeybind(handles.PlayerBinds, "bkickplr", "Blob Kick Player", nil, "Press", function()
 			local cursor = system.GetTarget()
 
 			if cursor and Players:FindFirstChild(cursor.Parent.Name) then
@@ -31087,9 +31270,9 @@ Escape Timer: %*]]
 			end
 		end)
 
-		Players2:AddDivider()
+		handles.PlayerBinds:AddDivider()
 
-		system.AddKeybind(Players2, "RemoveLegsKey", "Remove Legs Mouse", nil, "Press", function()
+		system.AddKeybind(handles.LegBinds, "RemoveLegsKey", "Remove Legs Mouse", nil, "Press", function()
 			local cursor = system.GetTarget()
 			if not cursor then
 				return
@@ -31101,7 +31284,7 @@ Escape Timer: %*]]
 			system.BreakLimb(thread, "Legs")
 		end)
 
-		system.AddKeybind(Players2, "RemoveArmsKey", "Remove Arms Mouse", nil, "Press", function()
+		system.AddKeybind(handles.ArmBinds, "RemoveArmsKey", "Remove Arms Mouse", nil, "Press", function()
 			local cursor = system.GetTarget()
 			if not cursor then
 				return
@@ -31113,7 +31296,7 @@ Escape Timer: %*]]
 			system.BreakLimb(thread, "Arms")
 		end)
 
-		system.AddKeybind(Players2, "RemoveAllKey", "Remove Legs & Arms Mouse", nil, "Press", function()
+		system.AddKeybind(handles.LimbBinds, "RemoveAllKey", "Remove Legs & Arms Mouse", nil, "Press", function()
 			local cursor = system.GetTarget()
 			if not cursor then
 				return
@@ -31127,15 +31310,14 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Objects = handles.Keybinds:AddLeftGroupbox("Object shortcuts", "satellite")
 
-		system.AddKeybind(Objects, "SpawnPallet", "Spawn Pallet", nil, "Press", function()
+		system.AddKeybind(handles.PalletBinds, "SpawnPallet", "Spawn Pallet", nil, "Press", function()
 			context.SpawnToy:InvokeServer("PalletLightBrown", currentCamera.CFrame, workspace.RotateOrientPart.Rotation)
 		end)
 
-		system.AddKeybind(Objects, "anchorobject", "Anchor Object", nil, "Press", system.ToggleAnchor)
+		system.AddKeybind(handles.AnchorBinds, "anchorobject", "Anchor Object", nil, "Press", system.ToggleAnchor)
 
-		system.AddKeybind(Objects, "destroyobject", "Destroy Object", nil, "Press", function()
+		system.AddKeybind(handles.DestroyBinds, "destroyobject", "Destroy Object", nil, "Press", function()
 			local parent2 = system.GetTarget()
 			parent2 = parent2 and parent2.Parent
 
@@ -31144,7 +31326,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(Objects, "AutoClicker", "Auto Clicker", nil, "Press", function()
+		system.AddKeybind(handles.ControlBinds, "AutoClicker", "Auto Clicker", nil, "Press", function()
 			local cursor = system.GetTarget()
 			local parent2 = cursor and cursor.Parent
 
@@ -31236,7 +31418,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(Objects, "ControlObject", "Control Object", nil, "Press", function()
+		system.AddKeybind(handles.ControlBinds, "ControlObject", "Control Object", nil, "Press", function()
 			local parent2 = system.GetTarget()
 			parent2 = parent2 and parent2.Parent
 
@@ -31245,16 +31427,15 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(Objects, "ExpOnMouse", "Explode on Mouse", nil, "Press", function()
+		system.AddKeybind(handles.ControlBinds, "ExpOnMouse", "Explode on Mouse", nil, "Press", function()
 			system.ExplodeMissile(system.GetHit().Position, "BombMissile")
 		end)
 	end
 
 	do
-		local cursor = handles.Keybinds:AddRightGroupbox("Touch shortcuts", "between-horizontal-end")
-		local MobileKeybindsList = cursor:AddDropdown("MobileKeybindsList", { Values = bundle.KeybindNames, Default = 1, Multi = false, Text = "Select Keybind to Map" })
+		local MobileKeybindsList = handles.ControlBinds:AddDropdown("MobileKeybindsList", { Values = bundle.KeybindNames, Default = 1, Multi = false, Text = "Select Keybind to Map" })
 
-		cursor:AddButton({
+		handles.ControlBinds:AddButton({
 			Text = "Create Button",
 			Func = function()
 				system.AddMobileButton(MobileKeybindsList.Value)
@@ -31265,6 +31446,45 @@ Escape Timer: %*]]
 				system.RemoveMobileButton(MobileKeybindsList.Value)
 			end,
 		})
+
+		system.AddKeybind(handles.VoidBinds, "voidplr", "Void Player", nil, "Press", function()
+			local picked = system.GetTarget()
+
+			if picked ~= nil and picked.Parent ~= nil and Players:FindFirstChild(picked.Parent.Name) ~= nil then
+				system.Void(Players:FindFirstChild(picked.Parent.Name))
+			end
+		end)
+
+		system.AddKeybind(handles.FlingBinds, "flingplr", "Fling Player", nil, "Press", function()
+			local picked = system.GetTarget()
+
+			if picked ~= nil and picked.Parent ~= nil and Players:FindFirstChild(picked.Parent.Name) ~= nil then
+				system.Fling(Players:FindFirstChild(picked.Parent.Name))
+			end
+		end)
+
+		handles.ProtectionBinds = handles.Combat:AddRightGroupbox("Protection binds", "shield-half")
+
+		system.AddKeybind(handles.ProtectionBinds, "GucciK", "GUCCI Anti Grab", nil, "Toggle", function(state)
+			local switch = toggles.GucciAntiGrab
+			if switch ~= nil then
+				switch:SetValue(state)
+			end
+		end)
+
+		system.AddKeybind(handles.ProtectionBinds, "AntiNetK", "Anti Network Ownership", nil, "Toggle", function(state)
+			local switch = toggles.AntiInputLag
+			if switch ~= nil then
+				switch:SetValue(state)
+			end
+		end)
+
+		system.AddKeybind(handles.ProtectionBinds, "AntiLagK", "Anti Lag", nil, "Toggle", function(state)
+			local switch = toggles.AntiLag
+			if switch ~= nil then
+				switch:SetValue(state)
+			end
+		end)
 	end
 
 	do
@@ -31309,16 +31529,16 @@ Escape Timer: %*]]
 					timer.LineValue = fartherReach
 					local line = catalog.Line
 					local line2 = catalog.Line
-					local origin = localPlayer
+					local stream = localPlayer
 					catalog.Line.Name = "FartherReach"
 					line.Value = true
-					line2.Parent = origin
+					line2.Parent = stream
 					furtherReachBoughtNotifier.Parent = workspace
 					limitedTimeToyEvent.Name = "FurtherReachBoughtNotifier"
 					limitedTimeToyEvent.Parent = gamepassEvents
 					local connection = nil
 
-					local function commit(character)
+					local function measure(character)
 						if not connection.Connected or locked then
 							return
 						end
@@ -31331,7 +31551,7 @@ Escape Timer: %*]]
 							catalog.Script:Disconnect()
 						end
 
-						local function refresh()
+						local function broadcast()
 							if connection.Connected and not locked and character == localPlayer.Character and grabbingScript.Parent == character and grabbingScript.Enabled and limitedTimeToyEvent.Parent then
 								limitedTimeToyEvent:FireServer()
 							end
@@ -31342,16 +31562,16 @@ Escape Timer: %*]]
 
 						catalog.Script = grabbingScript:GetPropertyChangedSignal("Enabled"):Connect(function()
 							if grabbingScript.Enabled then
-								task.delay(1, refresh)
+								task.delay(1, broadcast)
 							end
 						end)
 
-						task.delay(1, refresh)
+						task.delay(1, broadcast)
 					end
 
-					connection = localPlayer.CharacterAdded:Connect(commit)
+					connection = localPlayer.CharacterAdded:Connect(measure)
 					catalog.Connection = connection
-					task.spawn(commit, localPlayer.Character)
+					task.spawn(measure, localPlayer.Character)
 				else
 					catalog.Enabled = false
 
@@ -31428,8 +31648,8 @@ Escape Timer: %*]]
 						local record = ColorSequenceKeypoint.new(0.375, gradients.Color4)
 						local ticket = ColorSequenceKeypoint.new(0.5, gradients.Color5)
 						local timer = ColorSequenceKeypoint.new(0.625, gradients.Color6)
-						local origin = ColorSequenceKeypoint.new(0.75, gradients.Color7)
-						local anchor = ColorSequenceKeypoint.new(0.875, gradients.Color8)
+						local stream = ColorSequenceKeypoint.new(0.75, gradients.Color7)
+						local shadow = ColorSequenceKeypoint.new(0.875, gradients.Color8)
 						local new = ColorSequenceKeypoint.new
 						local dotColor = gradients.DotColor
 						settings[1] = cursor
@@ -31438,8 +31658,8 @@ Escape Timer: %*]]
 						settings[4] = record
 						settings[5] = ticket
 						settings[6] = timer
-						settings[7] = origin
-						settings[8] = anchor
+						settings[7] = stream
+						settings[8] = shadow
 
 						do
 							local values = table.pack(new(1, dotColor))
@@ -31560,7 +31780,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Effects:AddLeftGroupbox("Sound tools", "audio-lines")
+		local cursor = handles.Effects:AddLeftGroupbox("Sound tools", "audio-waveform")
 
 		cursor:AddDropdown("SoundsToSpam", {
 			Values = {
@@ -31752,9 +31972,9 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Auto = handles.AutoClicker:AddLeftGroupbox("Automatic utilities", "concierge-bell")
+		local Auto = handles.AutoClicker:AddLeftGroupbox("Automatic utilities", "repeat")
 
-		Auto:AddToggle("autohouse", {
+		handles.HouseBox:AddToggle("autohouse", {
 			Text = "Auto-House Teleport",
 			Default = false,
 			Tooltip = "Teleports you to the house you own at a small amount of time left",
@@ -31774,7 +31994,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local cursor = handles.Aim:AddRightGroupbox("Camera assistance", "picture-in-picture")
+		local cursor = handles.Aim:AddRightGroupbox("Camera assistance", "focus")
 
 		cursor:AddToggle("AimbotToggle", {
 			Text = "Toggle",
@@ -31877,112 +32097,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Triggerbot = handles.Aim:AddLeftGroupbox("Trigger controls", "lasso")
-
-		Triggerbot:AddToggle("TriggerToggle", {
-			Text = "Toggle",
-			Default = false,
-			Tooltip = "Clicks when you are aiming at a target",
-			Callback = function(triggerbotEnabled)
-				local aimSettings = bundle.AimSettings
-
-				if aimSettings.TriggerbotEnabled ~= triggerbotEnabled then
-					aimSettings.TriggerVersion = aimSettings.TriggerVersion + 1
-				end
-
-				aimSettings.TriggerbotEnabled = triggerbotEnabled
-				system.UpdateAimConnection()
-			end,
-		})
-
-		if not lib.IsMobile then
-			toggles.TriggerToggle:AddKeyPicker("TriggerKeybind", {
-				Text = "Triggerbot",
-				Default = nil,
-				Mode = "Toggle",
-				NoUI = false,
-				SyncToggleState = true,
-			})
-		end
-
-		Triggerbot:AddDivider("Configuration")
-
-		Triggerbot:AddSlider("TriggerDelay", {
-			Text = "Delay",
-			Default = 0.05,
-			Min = 0,
-			Max = 1,
-			Suffix = " seconds",
-			Rounding = 2,
-			Compact = true,
-			Callback = function(triggerDelay)
-				bundle.AimSettings.TriggerDelay = triggerDelay
-			end,
-		})
-
-		Triggerbot:AddSlider("TriggerDistance", {
-			Text = "Distance",
-			Default = 33,
-			Min = 1,
-			Max = 40,
-			Rounding = 0,
-			Compact = true,
-			Suffix = " studs",
-			Callback = function(triggerDist)
-				bundle.AimSettings.TriggerDist = triggerDist
-			end,
-		})
-
-		Triggerbot:AddSlider("TriggerCooldown", {
-			Text = "Cooldown",
-			Default = 0.4,
-			Min = 0,
-			Max = 2,
-			Rounding = 2,
-			Compact = true,
-			Suffix = " seconds",
-			Callback = function(triggerCooldown)
-				bundle.AimSettings.TriggerCooldown = triggerCooldown
-			end,
-		})
-
-		local TriggerTricks = Triggerbot:AddToggle("TriggerTricks", {
-			Text = "Camera Tricks",
-			Default = false,
-			Callback = function(triggerTricks)
-				bundle.AimSettings.TriggerTricks = triggerTricks
-			end,
-		})
-
-		local cursor = Triggerbot:AddDependencyBox()
-		cursor:SetupDependencies({ { TriggerTricks, true } })
-
-		cursor:AddDropdown("TriggerTrick", {
-			Text = "Trick",
-			Values = { "360 Spin", "720 Spin", "180 Flick" },
-			Default = "360 Spin",
-			Multi = false,
-			Callback = function(triggerTrick)
-				bundle.AimSettings.TriggerTrick = triggerTrick
-			end,
-		})
-
-		cursor:AddSlider("TriggerTrickSpeed", {
-			Text = "Trick Speed",
-			Default = 1,
-			Min = 0.75,
-			Max = 2,
-			Rounding = 2,
-			Compact = true,
-			Suffix = "x",
-			Callback = function(triggerTrickSpeed)
-				bundle.AimSettings.TriggerTrickSpeed = triggerTrickSpeed
-			end,
-		})
-	end
-
-	do
-		local cursor = handles.Aim:AddLeftGroupbox("Silent aim controls", "fishing-hook")
+		local cursor = handles.Aim:AddLeftGroupbox("Silent aim controls", "scan-line")
 
 		cursor:AddToggle("SilentAim", {
 			Text = "Silent Aim",
@@ -32028,7 +32143,6 @@ Escape Timer: %*]]
 			end,
 		})
 
-		cursor:AddLabel("SilentAimMethod", { Text = "Method: Hitbox (Compatibility)", DoesWrap = true })
 
 		cursor:AddSlider("SilentAimRadius", {
 			Text = "Aim Radius",
@@ -32065,7 +32179,7 @@ Escape Timer: %*]]
 	system.SetSilentAim(records.SilentAim)
 
 	do
-		local Plots = handles.Travel:AddRightGroupbox("Plot destinations", "house-plus")
+		local Plots = handles.House:AddRightGroupbox("Plot destinations", "map")
 
 		Plots:AddDropdown("SelectedPlotDropdown", {
 			Values = { "Green House", "Yellow House", "Purple House", "Blue House", "Chinese House" },
@@ -32129,7 +32243,7 @@ Escape Timer: %*]]
 		})
 	end
 
-	handles.Misc:AddLeftGroupbox("Player inspection", "gem"):AddButton({
+	handles.Misc:AddLeftGroupbox("Player inspection", "search-check"):AddButton({
 		Text = "Find Cheaters",
 		Func = function()
 			local catalog = {}
@@ -32137,7 +32251,7 @@ Escape Timer: %*]]
 			for _, cursor in bundle.PlayerList, nil, nil do
 				if cursor ~= localPlayer then
 					local thread, payload, record = system.Char(cursor)
-					local commit, ragdollTouchedHitbox, firePlayerPart, ticket, timer
+					local measure, ragdollTouchedHitbox, firePlayerPart, ticket, timer
 
 					if record then
 						local seatPart = record.SeatPart
@@ -32148,13 +32262,13 @@ Escape Timer: %*]]
 							if not seatWeld or not seatWeld.Enabled then
 								catalog[cursor] = "Has Gucci"
 							elseif payload then
-								commit = function(arg)
+								measure = function(arg)
 									if not arg or not arg.Parent then
 										return
 									end
 
-									for _, origin in arg:GetConnectedParts() do
-										if origin.Name == "StickyPart" then
+									for _, stream in arg:GetConnectedParts() do
+										if stream.Name == "StickyPart" then
 											return true
 										end
 									end
@@ -32162,21 +32276,21 @@ Escape Timer: %*]]
 
 								ragdollTouchedHitbox = payload:FindFirstChild("RagdollTouchedHitbox")
 								firePlayerPart = payload:FindFirstChild("FirePlayerPart")
-								ticket = commit(payload) or commit(ragdollTouchedHitbox)
-								timer = ticket or commit(firePlayerPart)
+								ticket = measure(payload) or measure(ragdollTouchedHitbox)
+								timer = ticket or measure(firePlayerPart)
 
 								if timer then
 									catalog[cursor] = "Shuriken in HRP"
 								end
 							end
 						elseif payload then
-							commit = function(arg)
+							measure = function(arg)
 								if not arg or not arg.Parent then
 									return
 								end
 
-								for _, origin in arg:GetConnectedParts() do
-									if origin.Name == "StickyPart" then
+								for _, stream in arg:GetConnectedParts() do
+									if stream.Name == "StickyPart" then
 										return true
 									end
 								end
@@ -32184,21 +32298,21 @@ Escape Timer: %*]]
 
 							ragdollTouchedHitbox = payload:FindFirstChild("RagdollTouchedHitbox")
 							firePlayerPart = payload:FindFirstChild("FirePlayerPart")
-							ticket = commit(payload) or commit(ragdollTouchedHitbox)
-							timer = ticket or commit(firePlayerPart)
+							ticket = measure(payload) or measure(ragdollTouchedHitbox)
+							timer = ticket or measure(firePlayerPart)
 
 							if timer then
 								catalog[cursor] = "Shuriken in HRP"
 							end
 						end
 					elseif payload then
-						commit = function(arg)
+						measure = function(arg)
 							if not arg or not arg.Parent then
 								return
 							end
 
-							for _, origin in arg:GetConnectedParts() do
-								if origin.Name == "StickyPart" then
+							for _, stream in arg:GetConnectedParts() do
+								if stream.Name == "StickyPart" then
 									return true
 								end
 							end
@@ -32206,8 +32320,8 @@ Escape Timer: %*]]
 
 						ragdollTouchedHitbox = payload:FindFirstChild("RagdollTouchedHitbox")
 						firePlayerPart = payload:FindFirstChild("FirePlayerPart")
-						ticket = commit(payload) or commit(ragdollTouchedHitbox)
-						timer = ticket or commit(firePlayerPart)
+						ticket = measure(payload) or measure(ragdollTouchedHitbox)
+						timer = ticket or measure(firePlayerPart)
 
 						if timer then
 							catalog[cursor] = "Shuriken in HRP"
@@ -32230,7 +32344,7 @@ Escape Timer: %*]]
 	})
 
 	do
-		local Whitelist = handles.Lists:AddRightGroupbox("Allowed players", "door-open")
+		local Whitelist = handles.Lists:AddRightGroupbox("Allowed players", "user-check")
 		local cursor = system.CreatePlayerDropdown(Whitelist, "Whitelist", bundle.Whitelisted)
 
 		cursor:OnChanged(function()
@@ -32246,7 +32360,7 @@ Escape Timer: %*]]
 			friendStatusChanged = localPlayer.FriendStatusChanged
 		end)
 
-		local function commit(arg, params)
+		local function measure(arg, params)
 			if locked or not records.AutoWhitelistFriends or arg == localPlayer or arg.Parent ~= Players or system.IsProtectedPlayer(arg) then
 				return
 			end
@@ -32282,14 +32396,14 @@ Escape Timer: %*]]
 			cursor:SetValue(settings)
 		end
 
-		local function refresh(arg)
+		local function broadcast(arg)
 			if arg == localPlayer or arg.Parent ~= Players or not records.AutoWhitelistFriends then
 				return
 			end
 			local ok, result = pcall(localPlayer.IsFriendsWith, localPlayer, arg.UserId)
 
 			if ok then
-				commit(arg, result)
+				measure(arg, result)
 			end
 		end
 
@@ -32304,12 +32418,12 @@ Escape Timer: %*]]
 					return
 				end
 				records.AutoWhitelistFriends = autoWhitelistFriends
-				system.SetRuntimeConnection("AutoWhitelistFriends", Players.PlayerAdded, autoWhitelistFriends, refresh)
+				system.SetRuntimeConnection("AutoWhitelistFriends", Players.PlayerAdded, autoWhitelistFriends, broadcast)
 
 				if friendStatusChanged then
 					pcall(system.SetRuntimeConnection, "AutoWhitelistStatus", friendStatusChanged, autoWhitelistFriends, function(arg, params)
 						if params == Enum.FriendStatus.Friend or params == Enum.FriendStatus.NotFriend then
-							commit(arg, params == Enum.FriendStatus.Friend)
+							measure(arg, params == Enum.FriendStatus.Friend)
 						end
 					end)
 				end
@@ -32323,7 +32437,7 @@ Escape Timer: %*]]
 						if locked or not records.AutoWhitelistFriends then
 							return
 						end
-						refresh(thread)
+						broadcast(thread)
 					end
 				end)
 			end,
@@ -32347,7 +32461,7 @@ Escape Timer: %*]]
 	toggles.AutoWhitelistFriends:SetValue(true)
 
 	do
-		local Immunity = handles.Lists:AddLeftGroupbox("Protected players", "paw-print")
+		local Immunity = handles.Lists:AddLeftGroupbox("Protected players", "user-lock")
 		system.CreatePlayerDropdown(Immunity, "Immunity", bundle.ImmunePlayers)
 		Immunity:AddDivider("Modes")
 
@@ -32382,7 +32496,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Menu = handles.Settings:AddRightGroupbox("Menu & input", "brush")
+		local Menu = handles.Settings:AddRightGroupbox("Menu & input", "command")
 		Menu:AddLabel("Menu Keybind"):AddKeyPicker("menukey", { Text = "Menu Keybind", Mode = "Toggle", Default = "RightShift", NoUI = false })
 		lib.ToggleKeybind = options.menukey
 
@@ -32482,7 +32596,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Network = handles.Invincibility:AddRightGroupbox("Network behavior", "antenna")
+		local Network = handles.Invincibility:AddRightGroupbox("Network behavior", "network")
 
 		Network:AddToggle("PositionPrediction", {
 			Text = "Position Prediction",
@@ -32504,7 +32618,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Typography = handles.Settings:AddLeftGroupbox("Font", "text-wrap")
+		local Typography = handles.Settings:AddLeftGroupbox("Font", "type")
 		Typography:AddDropdown("ValkyrieFont", {
 			Text = "Font", Values = {"Gotham", "SourceSans", "Roboto"}, Default = "Gotham",
 			Callback = function(value) lib:SetFont(VALKYRIEFontMember(value)) end,
@@ -32512,7 +32626,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local Notifications = handles.Settings:AddLeftGroupbox("Alerts & sounds", "messages-square")
+		local Notifications = handles.Settings:AddLeftGroupbox("Alerts & sounds", "bell")
 
 		local catalog = {
 			Default = 97643101798871,
@@ -32649,14 +32763,14 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 	end
 
 	do
-		local function commit(arg)
+		local function measure(arg)
 			if typeof(arg) ~= "UDim2" then
 				return
 			end
 			return { arg.X.Scale, arg.X.Offset, arg.Y.Scale, arg.Y.Offset }
 		end
 
-		local function refresh(arg)
+		local function broadcast(arg)
 			if typeof(arg) ~= "table" then
 				return
 			end
@@ -32670,7 +32784,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			return UDim2.new(arg[1], arg[2], arg[3], arg[4])
 		end
 
-		local function measure(arg)
+		local function schedule(arg)
 			local viewportSize = currentCamera.ViewportSize
 			local frames = arg.AbsolutePosition + arg.AbsoluteSize / 2
 			local catalog = {}
@@ -32681,7 +32795,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			return catalog
 		end
 
-		local function broadcast(arg, params, position)
+		local function prepare(arg, params, position)
 			if not arg or not arg.Parent then
 				return
 			end
@@ -32713,7 +32827,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			arg.Position = UDim2.fromOffset(math.round(frames - absolutePosition.X + arg.AnchorPoint.X * absoluteSize.X), math.round(spread - absolutePosition.Y + arg.AnchorPoint.Y * absoluteSize.Y))
 		end
 
-		local function schedule(arg, params)
+		local function release(arg, params)
 			if not arg or not arg.Parent or not params then
 				return
 			end
@@ -32736,42 +32850,42 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			arg.Size = UDim2.new(params.X.Scale * spread, math.round(params.X.Offset * spread), span, round(rounds))
 		end
 
-		local function prepare()
+		local function inspect()
 			local mainFrame = marker.MainFrame
 			local sidebarWidth = marker:GetSidebarWidth()
 
 			local catalog = {
 				ValkyrieLayoutVersion = 4,
-				Position = mainFrame and commit(mainFrame.Position),
-				ScreenPosition = mainFrame and measure(mainFrame),
-				Size = mainFrame and commit(mainFrame.Size),
+				Position = mainFrame and measure(mainFrame.Position),
+				ScreenPosition = mainFrame and schedule(mainFrame),
+				Size = mainFrame and measure(mainFrame.Size),
 				SidebarWidth = sidebarWidth,
 				SidebarScale = sidebarWidth / math.max(mainFrame.Size.X.Offset, 1),
-				WatermarkPosition = Watermark and Watermark.Label and commit(Watermark.Label.Position),
-				WatermarkScreenPosition = Watermark and Watermark.Label and measure(Watermark.Label),
+				WatermarkPosition = Watermark and Watermark.Label and measure(Watermark.Label.Position),
+				WatermarkScreenPosition = Watermark and Watermark.Label and schedule(Watermark.Label),
 				MobileButtons = {},
 			}
 
 			for k, cursor in bundle.ActiveDraggableButtons, nil, nil do
 				if cursor and cursor.Button and cursor.Button.Parent then
-					catalog.MobileButtons[k] = { Position = commit(cursor.Button.Position), ScreenPosition = measure(cursor.Button) }
+					catalog.MobileButtons[k] = { Position = measure(cursor.Button.Position), ScreenPosition = schedule(cursor.Button) }
 				end
 			end
 
 			return catalog
 		end
 
-		local function release(arg)
+		local function adjust(arg)
 			if typeof(arg) ~= "table" or arg.ValkyrieLayoutVersion ~= 4 then
 				return
 			end
 			local mainFrame = marker.MainFrame
-			local cursor = refresh(arg.Size)
-			local thread = refresh(arg.Position)
-			local payload = refresh(arg.WatermarkPosition)
-			schedule(mainFrame, cursor)
-			broadcast(mainFrame, arg.ScreenPosition, thread)
-			broadcast(Watermark and Watermark.Label, arg.WatermarkScreenPosition, payload)
+			local cursor = broadcast(arg.Size)
+			local thread = broadcast(arg.Position)
+			local payload = broadcast(arg.WatermarkPosition)
+			release(mainFrame, cursor)
+			prepare(mainFrame, arg.ScreenPosition, thread)
+			prepare(Watermark and Watermark.Label, arg.WatermarkScreenPosition, payload)
 			local frames
 
 			if typeof(arg.SidebarScale) == "number" then
@@ -32800,10 +32914,10 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 
 			for k, record in arg.MobileButtons, nil, nil do
 				if typeof(record) == "table" then
-					local ticket = system.AddMobileButton(k, refresh(record.Position or record))
+					local ticket = system.AddMobileButton(k, broadcast(record.Position or record))
 
 					if ticket then
-						broadcast(ticket.Button, record.ScreenPosition)
+						prepare(ticket.Button, record.ScreenPosition)
 					end
 				end
 			end
@@ -32824,7 +32938,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			if not ok or typeof(result) ~= "table" then
 				return cursor, thread, payload
 			end
-			result.ValkyrieUI = prepare()
+			result.ValkyrieUI = inspect()
 			local ok2, result2 = pcall(HttpService.JSONEncode, HttpService, result)
 			if ok2 then
 				return result2, true
@@ -32837,7 +32951,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 			local cursor, thread = loadJSON(arg, params)
 
 			if cursor and ok and typeof(result) == "table" and typeof(result.ValkyrieUI) == "table" then
-				task.defer(release, result.ValkyrieUI)
+				task.defer(adjust, result.ValkyrieUI)
 			end
 
 			return cursor, thread
@@ -32856,7 +32970,538 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 	})
 
 	lib3:SetFolder("Valkyrie/valkyrie")
-	local appearance = marker:AddTab("Mood", "brush", "how the shell looks and moves")
+	-- Admin access: hand another running copy of this script a set of chat commands.
+	--
+	-- The page is modelled on "Allowed players": pick the players, flip the switch, and those
+	-- players may then type commands into game chat which this client carries out.  `bring`
+	-- sends the victim to the character of whoever issued the command rather than to the
+	-- character of whoever owns this menu, which is what makes the grant mean something.
+	do
+		local commandNames = {
+			"kick",
+			"void",
+			"kill",
+			"bring",
+			"noleg",
+			"noarm",
+			"fling",
+			"sky",
+			"anchor",
+			"counter",
+			"lagserver",
+			"anti",
+		}
+		local counterModes = { "kill", "void", "fling", "grab" }
+		local antiModes = { "kick", "grab", "explosion" }
+		local antiFlags = { kick = "AntiKick", grab = "AntiGrab", explosion = "AntiExplosion" }
+		local granted = {}
+
+		bundle.Administrators = bundle.Administrators or {}
+		bundle.AdminCommands = bundle.AdminCommands or {}
+		bundle.AdminCounter = bundle.AdminCounter or {}
+		bundle.AdminAnti = bundle.AdminAnti or {}
+		bundle.AdminPrefix = bundle.AdminPrefix or ";"
+		bundle.AdminSkyHeight = bundle.AdminSkyHeight or 420
+		bundle.AdminChat = true
+		bundle.AdminAnnounce = true
+		bundle.AdminRoster = granted
+
+		local Access = handles.Admin:AddLeftGroupbox("Admin access", "user-check")
+		local Policy = handles.Admin:AddRightGroupbox("Admin policy", "sliders-horizontal")
+
+		local function copyChoices(source)
+			local out = {}
+			if type(source) ~= "table" then
+				return out
+			end
+			if #source > 0 then
+				for _, name in ipairs(source) do
+					out[string.lower(tostring(name))] = true
+				end
+				return out
+			end
+			for name, flag in pairs(source) do
+				if flag then
+					out[string.lower(tostring(name))] = true
+				end
+			end
+			return out
+		end
+
+		local function inList(list, wanted)
+			for _, name in ipairs(list) do
+				if name == wanted then
+					return true
+				end
+			end
+			return false
+		end
+
+		local function countRoster()
+			local total = 0
+			for _ in pairs(granted) do
+				total = total + 1
+			end
+			return total
+		end
+
+		local rosterLabel = Access:AddLabel("AdminRoster", {
+			Text = "No one has admin right now.",
+			DoesWrap = true,
+			Tooltip = "Whoever is listed here may run the permitted commands from chat.",
+		})
+
+		local picks, counters, antis, targets
+
+		local function refresh()
+			local lines = {}
+			for player, rights in pairs(granted) do
+				if player == nil or player.Parent ~= Players then
+					granted[player] = nil
+				else
+					local names = {}
+					for _, name in ipairs(commandNames) do
+						if rights.commands[name] then
+							table.insert(names, name)
+						end
+					end
+					table.insert(lines, system.FormatPlayer(player, false) .. ": "
+						.. (#names > 0 and table.concat(names, ", ") or "nothing"))
+				end
+			end
+			if #lines == 0 then
+				pcall(function() rosterLabel:SetText("No one has admin right now.") end)
+				return
+			end
+			pcall(function() rosterLabel:SetText("Admin: " .. table.concat(lines, ", ")) end)
+		end
+
+		local function commit(state)
+			local commands = copyChoices(picks ~= nil and picks.Value)
+			local total = 0
+			for _ in pairs(commands) do
+				total = total + 1
+			end
+			bundle.AdminCommands = commands
+			table.clear(granted)
+			if state then
+				for player in pairs(bundle.Administrators) do
+					if player ~= localPlayer and player.Parent == Players then
+						granted[player] = { commands = commands }
+					end
+				end
+			end
+			refresh()
+			if state then
+				dispatch("Admin given to " .. countRoster() .. " player(s), " .. total .. " command(s).", "Admin access")
+			else
+				dispatch("Admin taken back from everyone.", "Admin access")
+			end
+		end
+
+		picks = Access:AddDropdown("AdminCommands", {
+			Text = "Permitted commands",
+			Values = commandNames,
+			Multi = true,
+			AllowNull = true,
+			Searchable = true,
+			Default = { "kick", "void", "kill", "bring" },
+			Tooltip = "What an admin player is allowed to type while the switch is on.",
+			Callback = function(chosen)
+				bundle.AdminCommands = copyChoices(chosen)
+				for _, rights in pairs(granted) do
+					rights.commands = bundle.AdminCommands
+				end
+				refresh()
+			end,
+		})
+
+		counters = Access:AddDropdown("AdminCounter", {
+			Text = "Counter options",
+			Values = counterModes,
+			Multi = true,
+			AllowNull = true,
+			Default = { "kill" },
+			Tooltip = "Which counter attacks the counter command may ask for.",
+			Callback = function(chosen)
+				bundle.AdminCounter = copyChoices(chosen)
+			end,
+		})
+
+		antis = Access:AddDropdown("AdminAnti", {
+			Text = "Anti options",
+			Values = antiModes,
+			Multi = true,
+			AllowNull = true,
+			Default = { "kick", "grab", "explosion" },
+			Tooltip = "Which protections the anti command may switch on.",
+			Callback = function(chosen)
+				bundle.AdminAnti = copyChoices(chosen)
+			end,
+		})
+
+		targets = system.CreatePlayerDropdown(Access, "Admin", bundle.Administrators, true, true, function()
+			refresh()
+		end, "Admin players")
+
+		Access:AddToggle("GiveAdmin", {
+			Text = "Give admin",
+			Default = false,
+			Tooltip = "While on, the players picked above may run the permitted commands from chat.",
+			Callback = commit,
+		})
+
+		Access:AddButton({
+			Text = "Clear admins",
+			Tooltip = "Empties the list and turns the switch back off.",
+			Func = function()
+				table.clear(bundle.Administrators)
+				table.clear(granted)
+				pcall(function() targets:SetValue({}) end)
+				if toggles.GiveAdmin then
+					pcall(function() toggles.GiveAdmin:SetValue(false) end)
+				end
+				refresh()
+			end,
+		})
+
+		local listener = Policy:AddToggle("AdminChat", {
+			Text = "Listen for admin commands",
+			Default = true,
+			Tooltip = "Turns the chat listener on and off.",
+			Callback = function(state)
+				bundle.AdminChat = state and true or false
+			end,
+		})
+
+		Policy:AddToggle("AdminAnnounce", {
+			Text = "Announce admin commands",
+			Default = true,
+			Tooltip = "Says what an admin command just did.",
+			Callback = function(state)
+				bundle.AdminAnnounce = state and true or false
+			end,
+		})
+
+		Policy:AddInput("AdminPrefix", {
+			Text = "Command prefix",
+			Placeholder = ";",
+			Default = ";",
+			Tooltip = "What an admin has to type in front of a command.",
+			Callback = function(value)
+				local text2 = tostring(value)
+				bundle.AdminPrefix = text2 == "" and ";" or text2
+			end,
+		})
+
+		Policy:AddSlider("AdminSkyHeight", {
+			Text = "Sky height",
+			Default = 420,
+			Min = 120,
+			Max = 1200,
+			Rounding = 0,
+			Compact = true,
+			Tooltip = "How far above the map the sky command puts a player.",
+			Callback = function(height)
+				bundle.AdminSkyHeight = tonumber(height) or 420
+			end,
+		})
+
+		local function rootOf(player)
+			local _, origin = system.Char(player)
+			return origin
+		end
+
+		local function nameOf(player)
+			if player == nil then
+				return "???"
+			end
+			return system.FormatPlayer(player, false)
+		end
+
+		local function locate(needle)
+			local want = string.lower(tostring(needle or ""))
+			if want == "" then
+				return nil
+			end
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= localPlayer and (string.lower(player.Name) == want
+					or string.lower(player.DisplayName or player.Name) == want) then
+					return player
+				end
+			end
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= localPlayer and (string.find(string.lower(player.Name), want, 1, true)
+					or string.find(string.lower(player.DisplayName or player.Name), want, 1, true)) then
+					return player
+				end
+			end
+			return nil
+		end
+
+		local actions = {}
+
+		function actions.kill(victim)
+			return system.Kill(victim)
+		end
+
+		function actions.void(victim)
+			return system.Void(victim)
+		end
+
+		function actions.fling(victim)
+			return system.Fling(victim)
+		end
+
+		function actions.kick(victim)
+			return profile.Kick(victim)
+		end
+
+		function actions.noleg(victim)
+			return system.BreakLimb(victim, "Legs")
+		end
+
+		function actions.noarm(victim)
+			return system.BreakLimb(victim, "Arms")
+		end
+
+		function actions.bring(victim, author)
+			local from = rootOf(author)
+			local to = rootOf(victim)
+			if from == nil or to == nil then
+				return false
+			end
+			return system.Teleport(to, from.CFrame)
+		end
+
+		function actions.sky(victim)
+			local origin = rootOf(victim)
+			if origin == nil then
+				return false
+			end
+			return system.Teleport(origin, origin.CFrame + Vector3.new(0, bundle.AdminSkyHeight or 420, 0))
+		end
+
+		function actions.anchor(victim)
+			local origin = rootOf(victim)
+			if origin == nil then
+				return false
+			end
+			bundle.Anchored = bundle.Anchored or {}
+			return system.SetAnchored(origin, true)
+		end
+
+		function actions.counter(victim, mode)
+			if mode == "void" then
+				return system.Void(victim)
+			end
+			if mode == "fling" then
+				return system.Fling(victim)
+			end
+			if mode == "grab" then
+				local origin = rootOf(victim)
+				if origin == nil then
+					return false
+				end
+				return system.Grab(origin)
+			end
+			return system.Kill(victim)
+		end
+
+		function actions.lagserver()
+			local handle = toggles.LineLagToggle
+			if handle == nil then
+				return false
+			end
+			handle:SetValue(true)
+			return true
+		end
+
+		function actions.protect(victim)
+			bundle.Whitelisted = bundle.Whitelisted or {}
+			bundle.Whitelisted[victim] = true
+			local handle = options.WhitelistDropdown
+			if handle ~= nil then
+				pcall(function() handle:SetValue(bundle.Whitelisted) end)
+			end
+			return true
+		end
+
+		function actions.guard(mode)
+			local handle = toggles[antiFlags[mode]]
+			if handle == nil then
+				return false
+			end
+			handle:SetValue(true)
+			return true
+		end
+
+		local function speak(message)
+			if bundle.AdminAnnounce == false then
+				return
+			end
+			dispatch(message, "Admin command")
+		end
+
+		local function take(words)
+			return table.remove(words, 1)
+		end
+
+		-- runCommand(author, line) carries out one chat line as if author had typed it.
+		local function runCommand(author, line)
+			if bundle.AdminChat == false or author == nil or type(line) ~= "string" then
+				return false
+			end
+			local rights = granted[author]
+			if rights == nil then
+				return false
+			end
+			local prefix = bundle.AdminPrefix or ";"
+			if string.sub(line, 1, #prefix) ~= prefix then
+				return false
+			end
+			local words = {}
+			for word in string.gmatch(string.sub(line, #prefix + 1), "%S+") do
+				table.insert(words, word)
+			end
+			local name = string.lower(tostring(take(words) or ""))
+			if name == "" then
+				return false
+			end
+			if rights.commands[name] ~= true then
+				speak(name .. " is not permitted for " .. nameOf(author) .. ".")
+				return false
+			end
+
+			if name == "lagserver" then
+				local done = actions.lagserver()
+				speak(done and "Line-lagging the server." or "Line-lag is not available.")
+				return done and true or false
+			end
+
+			if name == "counter" then
+				local mode = "kill"
+				local first = words[1]
+				if first ~= nil and inList(counterModes, string.lower(first)) then
+					mode = string.lower(take(words))
+				end
+				if bundle.AdminCounter[mode] ~= true then
+					speak("counter " .. mode .. " is not permitted.")
+					return false
+				end
+				local victim = locate(words[1])
+				if victim == nil then
+					speak("counter needs a player: " .. prefix .. "counter " .. mode .. " <player>")
+					return false
+				end
+				local done = actions.counter(victim, mode)
+				speak((done and "Countered " or "Could not counter ") .. nameOf(victim) .. " (" .. mode .. ")")
+				return done and true or false
+			end
+
+			if name == "anti" then
+				local first = words[1]
+				local mode = first and string.lower(first)
+				if mode ~= nil and inList(antiModes, mode) then
+					if bundle.AdminAnti[mode] ~= true then
+						speak("anti " .. mode .. " is not permitted.")
+						return false
+					end
+					take(words)
+					local done = actions.guard(mode)
+					speak(done and ("Anti " .. mode .. " switched on.") or ("Anti " .. mode .. " is not available."))
+					return done and true or false
+				end
+				local victim = locate(first)
+				if victim == nil then
+					speak("anti needs a player or a guard: " .. prefix .. "anti <player>")
+					return false
+				end
+				take(words)
+				speak("Protected " .. nameOf(victim) .. ".")
+				return actions.protect(victim)
+			end
+
+			local victim = locate(words[1])
+			if victim == nil then
+				speak("No player called " .. tostring(words[1]) .. ".")
+				return false
+			end
+			local action = actions[name]
+			if action == nil then
+				speak(name .. " is not a known admin command.")
+				return false
+			end
+			local ok, done = pcall(action, victim, author)
+			if not ok then
+				speak(name .. " failed on " .. nameOf(victim) .. ": " .. tostring(done))
+				return false
+			end
+			speak((done and "Ran " or "Could not run ") .. name .. " on " .. nameOf(victim))
+			return done and true or false
+		end
+
+		-- the harness drives the page through these, and so does anything else in the
+		-- script that wants to know who was given admin
+		bundle.AdminHandle = runCommand
+		lib.AdminRoster = granted
+		lib.AdminCommandNames = commandNames
+		lib.RunAdminCommand = runCommand
+		commit(toggles.GiveAdmin ~= nil and toggles.GiveAdmin.Value == true)
+
+		local function bridge()
+			local ok, chat = pcall(function()
+				return game:GetService("TextChatService")
+			end)
+			if not ok or chat == nil then
+				return false
+			end
+			local before = chat.OnIncomingMessage
+			chat.OnIncomingMessage = function(message)
+				local spoken, author = nil, nil
+				pcall(function()
+					spoken = message.Text
+					local source = message.TextSource
+					if source ~= nil then
+						author = Players:GetPlayerByUserId(source.UserId)
+					end
+				end)
+				if spoken ~= nil and author ~= nil then
+					pcall(runCommand, author, spoken)
+				end
+				if type(before) == "function" then
+					return before(message)
+				end
+			end
+			return true
+		end
+
+		local bridged = select(2, pcall(bridge))
+		if bridged ~= true then
+			pcall(function()
+				local root = ReplicatedStorage:FindFirstChild("DefaultChatV2")
+				local box = root ~= nil and (root:FindFirstChild("RemoteEvents") or root) or nil
+				local remote = box ~= nil and box:FindFirstChild("ChannelChat") or nil
+				if remote ~= nil and remote.OnClientEvent ~= nil then
+					remote.OnClientEvent:Connect(function(...)
+						local author, spoken = nil, nil
+						for _, value in ipairs({ ... }) do
+							if typeof(value) == "Instance" and value:IsA("Player") then
+								author = value
+							elseif type(value) == "string" and #value > 0 then
+								spoken = value
+							end
+						end
+						if author ~= nil and spoken ~= nil then
+							pcall(runCommand, author, spoken)
+						end
+					end)
+				end
+			end)
+		end
+	end
+
+	local appearance = marker:AddTab("Appearance", "palette", "Themes, motion and interaction")
 	lib.ValkyrieNeon:BuildSettings(appearance)
 	lib3:BuildConfigSection(handles.Settings)
 	lib3:LoadAutoloadConfig()
@@ -32881,7 +33526,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 	lib.ValkyrieNeon:RefreshMotion()
 
 	task.defer(function()
-		local function commit(arg)
+		local function measure(arg)
 			if not arg.Value or arg.Value == "None" then
 				return nil
 			end
@@ -32894,7 +33539,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		for _, cursor in options, nil, nil do
 			if cursor.Type == "KeyPicker" and cursor.OnChanged then
 				local changed = cursor.Changed
-				local thread = commit(cursor)
+				local thread = measure(cursor)
 				local catalog = {}
 				local value = cursor.Value
 				local mode = cursor.Mode
@@ -32917,7 +33562,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 					end
 
 					system.UpdateKeybindMenu()
-					local record = commit(cursor)
+					local record = measure(cursor)
 					local ticket = catalog
 					local settings = {}
 					local value2 = cursor.Value
@@ -32943,9 +33588,9 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 					end
 					local runtime = {}
 
-					for k, origin in options, nil, nil do
-						if origin ~= cursor and origin.Type == "KeyPicker" and commit(origin) == record then
-							table.insert(runtime, origin.Text or k)
+					for k, stream in options, nil, nil do
+						if stream ~= cursor and stream.Type == "KeyPicker" and measure(stream) == record then
+							table.insert(runtime, stream.Text or k)
 						end
 					end
 
@@ -32962,7 +33607,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 									Order = 1,
 									Variant = "Secondary",
 									Callback = function()
-										if locked or commit(cursor) ~= record then
+										if locked or measure(cursor) ~= record then
 											return
 										end
 										hidden = true
@@ -32974,13 +33619,13 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 									Title = "Replace",
 									Order = 2,
 									Callback = function()
-										if locked or commit(cursor) ~= record then
+										if locked or measure(cursor) ~= record then
 											return
 										end
 
-										for _, origin in options, nil, nil do
-											if origin ~= cursor and origin.Type == "KeyPicker" and commit(origin) == record then
-												origin:SetValue({ "None", origin.Mode, {} })
+										for _, stream in options, nil, nil do
+											if stream ~= cursor and stream.Type == "KeyPicker" and measure(stream) == record then
+												stream:SetValue({ "None", stream.Mode, {} })
 											end
 										end
 									end,

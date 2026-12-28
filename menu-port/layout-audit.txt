@@ -1,0 +1,116 @@
+# the menu layout, taken from the source script
+# pages in the sidebar order the script creates them, sections in the order
+# each column stacks them.  (L) near column, (R) far column.
+
+Overview  [layout-dashboard]  Overview
+    R 1.  Session controls
+
+Character  [fingerprint-pattern]  Character
+    L 1.  Movement values
+    L 2.  Animation controls
+    R 1.  Character behavior
+    R 2.  Character poses
+
+Travel  [route]  Travel
+    L 1.  Locations & travel
+    R 1.  Player destinations
+
+Target actions  [scan-face]  Target actions
+    L 1.  Choose players
+    L 2.  Action behavior
+    R 1.  Run target actions
+
+Grab & auras  [orbit]  Grab & auras
+    L 1.  Grab controls
+    L 2.  Character binds
+    L 3.  Remove legs binds
+    L 4.  Remove arms binds
+    L 5.  Remove limbs binds
+    L 6.  Player binds
+    L 7.  Pallet spawn binds
+    L 8.  Object control binds
+    R 1.  Line tools
+    R 2.  Player auras
+    R 3.  Kill binds
+    R 4.  Void binds
+    R 5.  Fling binds
+    R 6.  Anchor binds
+    R 7.  Destroy binds
+    R 8.  Protection binds
+
+Defense  [shield-half]  Defense
+    L 1.  Protection switches
+    L 2.  Protection tuning
+    R 1.  Recovery & safeguards
+    R 2.  Response actions
+    R 3.  Network behavior
+
+Aim controls  [focus]  Aim controls
+    L 1.  Silent aim controls
+    R 1.  Camera assistance
+
+Object tools  [blocks]  Object tools
+    L 1.  Barriers
+    L 2.  Anchoring
+    L 3.  Object utilities
+    R 1.  Object auras
+    R 2.  Aura behavior
+    R 3.  Object collections
+
+Effects  [sparkles]  Effects
+    L 1.  Object effects
+    L 2.  Sound tools
+    R 1.  Explosion effects
+    R 2.  Experimental effects
+
+Blobman  [bot]  Blobman
+    L 1.  Choose Blobman targets
+    L 2.  Blobman behavior
+    R 1.  Run Blobman actions
+    R 2.  Blobman options
+
+Automation  [workflow]  Automation
+    L 1.  Automation setup
+    L 2.  Saved figures
+    L 3.  Automatic utilities
+    R 1.  Automation targets
+    R 2.  Transform tuning
+
+Visual overlays  [radar]  Visual overlays
+    L 1.  Overlay controls
+    R 1.  Character visuals
+    R 2.  Game overlays
+
+World & camera  [sun-moon]  World & camera
+    L 1.  Camera controls
+    L 2.  Sky & atmosphere
+    R 1.  Scene rendering
+
+House  [map]  House
+    L 1.  House controls
+    R 1.  Plot destinations
+
+Access lists  [list-filter]  Access lists
+    L 1.  Protected players
+    R 1.  Allowed players
+
+Admin  [user-check]  Admin
+    L 1.  Admin access
+    R 1.  Admin policy
+
+Utilities  [toolbox]  Utilities
+    L 1.  Gamepass utilities
+    L 2.  Player inspection
+    R 1.  Advanced network tools
+
+Preferences  [sliders-horizontal]  Preferences
+    L 1.  Font
+    L 2.  Alerts & sounds
+    R 1.  Menu & input
+
+Appearance  [palette]  Themes, motion and interaction
+
+# moved back by this pass:
+    Plot destinations: Travel/Right -> House/Right
+
+# dropped on purpose: About bvc.dabest, Session activity

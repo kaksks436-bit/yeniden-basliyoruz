@@ -18,8 +18,29 @@ Sadece `Main` modülünün `lib` değişkeni yeni menüye bağlandı.
 | `menu-port/build-ui.py` | `valkyrie-core.lua` → `valkyrie-ui.lua` üreteci. |
 | `menu-port/valkyrie-lib.lua` | Eski `Library` API'sini karşılayan facade. |
 | `menu-port/build.py` | Tüm parçaları birleştirip `script` içine yerleştirir. |
+| `menu-port/redesign.py` | Arayüzün kendi metinleri: bölüm başlıkları, sözlük, ipuçları. |
+| `menu-port/labels.py` | Kullanıcıya görünen her metni `script`'in kendi ifadesine çevirir, çelişkiyi raporlar (`labels-audit.txt`). |
+| `menu-port/layout.py` | Sayfa/bölüm yerleşimini `script`'ten okur, kurulan menüyü o yerleşime kilitler (`layout-audit.txt`). |
+| `menu-port/rename.py` | Son aşama: tanımlayıcılar, bayraklar, `sources.*` anahtarları. |
+| `menu-port/check_build.py` | Yüzey bekçisi: marka/uydurma kelime taraması + modül derleme kontrolü. |
+| `menu-port/boot.lua` | Gerçek menüyü mock evrende kurup sayfa/sıra/özellik paritesini doğrulayan harness. |
 | `menu-port/smoke.lua` | Mock Roblox ortamında Lua 5.5 smoke harness'ı. |
 | `menu-port/mock.luau` + `menu-port/luau-drive.lua` | Gerçek Luau VM (luau-web) içinde çalışan harness. |
+
+### Yerleşim ve terimler
+
+Menü, `script`'in kendi yapısıyla aynı kalmak zorunda: aynı sayfalar, aynı sırada, her bölüm
+aynı sayfada ve aynı sütunda. Bu iki aşamayla garanti edilir:
+
+* `labels.py` kullanıcıya görünen her başlığı/etiketi `script`'in kendi ifadesine çevirir ve
+  hangi çağrı noktasının hangi ifadeye döndüğünü `labels-audit.txt`'ye yazar;
+* `layout.py` yerleşimi `script`'ten okur (18 sayfa, 58 bölüm), kurulan menüdeki çağrı
+  noktalarını bu tabloya kilitler ve beklenen listeyi `boot.lua`'nın parity bloğuna yazar.
+  `boot.lua` menüyü gerçekten kurup kenar çubuğu sırası ile her sayfanın bölüm sırasını bu
+  tabloyla karşılaştırır; bir sayfa eksirse, taşarsa veya sıra değişirse build düşer.
+
+Silinen iki panel (`About bvc.dabest`, `Session activity`) kasıtlı olarak geri gelmez:
+özellik değil, eski yazarın kendi tanıtım/telemetri kutularıydı.
 
 ### Marka (bvc → VALKYRIE)
 
@@ -186,11 +207,13 @@ her birini + dış loader'ı gerçek Luau derleyicisinden geçirir**, biri derle
 başarısız sayılır (`menu-port/check_build.py`). Not: `luau-web`'in `loadstring`'i hata
 fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return tipine bakıyor.
 
-2026-12-27 itibarıyla dördü de yeşil: Luau derleme OK, `SMOKE OK (432 instances)`,
-`LUAU DRIVER: 22 passed, 0 failed`,
-`INTEGRATION: 12 passed, 0 failed` ve `VERDICT: MENU BUILT | checks 15/15`
+2026-12-27 itibarıyla hepsi yeşil: Luau derleme OK (9 modül + loader),
+`SMOKE OK (470 instances)`, `LUAU DRIVER: 23 passed, 0 failed`,
+`INTEGRATION: 12 passed, 0 failed` ve
+`VERDICT: MENU BUILT | checks 25/25` — `--boot` yüzeyi: **18 sayfa, 58 bölüm, 445 seçenek,
+5 tab paneli**; sayfa sayısı ve sırası `script`'in kendi değeriyle karşılaştırılır
 (target actions dispatch + font/enum hattı dahil). Derleme kapısı ayrıca iki şeyi daha
-doğruluyor: 6 dinamik `Enum.Font` erişiminin hepsinin guard'a bağlandığı ve porttaki her
+doğruluyor: 7 dinamik `Enum.Font` erişiminin hepsinin guard'a bağlandığı ve porttaki her
 statik `Enum.Font.<X>` adının gerçek Roblox üyesi olduğu.
 
 > **Not:** Bu testler Roblox içinde çalıştırılmadı; Lua VM'i ve Roblox API'sinin

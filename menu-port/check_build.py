@@ -51,15 +51,31 @@ BANNED = [
     # the greeting box, the telemetry panel and the loop that fed them
     'AddLeftGroupbox("Session activity"', 'AddRightGroupbox("About',
     'Current time: <b>', 'Toggles currently on: <b>', 'Kicked players: <b>', 'Elapsed time: <b>',
-    # tabs that no longer exist because their contents moved
-    'AddTab("Overview"', 'AddTab("Utilities"', 'AddTab("Preferences"', 'AddTab("Appearance"',
-    'AddTab("Access lists"', 'AddTab("Misc"', 'AddTab("Travel"',
-    'AddTab("Target actions"', 'AddTab("Grab & auras"', 'AddTab("Aim controls"',
-    'AddTab("Object tools"', 'AddTab("Visual overlays"', 'AddTab("World & camera"',
     # the wording the synonym pass invented, which described nothing
     'Text = "Drop bulkhead"', 'Text = "Phase bulkhead"', 'bulkhead:', '"Apl"',
     'AddLeftGroupbox("Bulkheads"',
 ]
+
+# sidebar pages are created with a title, an icon and a tooltip; the tab panels of a section
+# take a title and an icon only, which is how the two are told apart here
+PAGE = r'AddTab\("%s", "[^"]*", "'
+
+# pages the redesign invented when it merged the script's own ones together
+BANNED_PAGES = [
+    "Targets", "Grab", "System", "Mood", "Movement", "Aim", "Objects", "World", "Player",
+    "Settings", "Visual", "Teleport", "Fling", "Auto", "Binds",
+]
+
+# the script's own pages, in its own order, with the layout pass's declared departures on
+# top of them (the Bindings page is gone; the House and Admin pages were added).  Read from
+# menu-port/layout.py rather than repeated here, so the two cannot drift apart.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import layout as _layout  # noqa: E402
+
+_tabs, _sections = _layout.read_pristine()
+_tabs, _sections = _layout.overlay(_tabs, _sections, note=lambda *a, **k: None)
+REQUIRED_PAGES = [title for _, title, _, _ in _tabs]
+
 LIVE = ("Valkyrie", "Main", "Neon", "SaveManager", "Presentation", "Bootstrap")
 
 
@@ -79,7 +95,12 @@ def surface(path, names):
             visible.append(text[start:end])
         pos = end + len(CLOSE)
     body = "\n".join(visible)
+    absent = [name for name in REQUIRED_PAGES if not re.search(PAGE % re.escape(name), body)]
+    if absent:
+        raise SystemExit("surface check: %d of the script's pages are missing: %s" % (
+            len(absent), ", ".join(absent)))
     hits = [needle for needle in BANNED if needle in body]
+    hits += [name for name in BANNED_PAGES if re.search(PAGE % re.escape(name), body)]
     if hits:
         raise SystemExit("surface check: %d banned strings survived in the live modules: %s" % (
             len(hits), ", ".join(hits[:6])))
