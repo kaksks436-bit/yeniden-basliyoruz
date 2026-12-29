@@ -21611,7 +21611,7 @@ end
 		-- another player.  Each body copies the implementation already used by the
 		-- auras / counter-attack / toy-effect / bindings code, so the same action
 		-- behaves identically no matter which page it was reached from.
-		system.TargetExtrasOrder = { "Delete Limbs", "Delete Legs", "Delete Arms", "Fling", "Oven", "Microwave", "Campfire", "Banana Ragdoll", "Ragdoll", "Unstick", "Grab", "Anchor", "Teleport to Spawn", "Sky" }
+		system.TargetExtrasOrder = { "Delete Limbs", "Delete Legs", "Delete Arms", "Fling", "Oven", "Microwave", "Campfire", "Banana Ragdoll", "Ragdoll", "Unstick", "Grab", "Anchor", "Teleport to Spawn", "Sky", "Control Objects" }
 		system.TargetExtras = {
 			["Delete Limbs"] = function(player)
 				system.BreakLimb(player, ledger.TargetedLimbTAct or "All")
@@ -21694,6 +21694,15 @@ end
 
 					system.RNO(root)
 				end)
+			end,
+			["Control Objects"] = function(player)
+				if not bundle.States.ControlCharacter then
+					local character = system.Char(player)
+
+					if character then
+						task.spawn(system.ControlCharacter, character)
+					end
+				end
 			end,
 		}
 
@@ -27153,7 +27162,7 @@ Escape Timer: %*]]
 	end
 
 	do
-		local marker = catalog.Target:AddLeftGroupbox("Action behavior", "list-checks")
+		local marker = catalog.Target:AddLeftGroupbox("Method", "list-checks")
 
 		marker:AddDropdown("MethodSettingsTargets", {
 			Values = {
@@ -27181,6 +27190,7 @@ Escape Timer: %*]]
 				"Anchor",
 				"Teleport to Spawn",
 				"Sky",
+				"Control Objects",
 			},
 			Multi = true,
 			AllowNull = true,
