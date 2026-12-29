@@ -3235,6 +3235,160 @@ def main():
         window.ApplySearch = applySearch""",
     )
 
+    # ============================================ polish 3: colour picker dismissal
+    #
+    # Straight off the Visuals screenshot: opening a colour row grows it from 30px to the full
+    # height of the editor, and every control in its header was anchored to the *middle* of that
+    # row.  The chip, its plate and the hex readout slid down with the panel, so the chip ended
+    # up as a stray box at the bottom-right of the open editor -- and since the chip was the
+    # only thing that closed it, that box was the only way out.  Fixes: the header band is
+    # measured from the top of the row, the whole band toggles the editor, one editor is open at
+    # a time, and a click anywhere outside the open row dismisses it.
+    text = sub(
+        text,
+        """            function tab:ColorPicker(config)
+                config = config or {}""",
+        """            local openColor = nil
+
+            -- the editor lives inside its row rather than in a floating window, so it has to
+            -- dismiss itself the way a popup does: on any press that lands outside the row
+            trackConn(UserInputService.InputBegan:Connect(function(input)
+                if openColor == nil then return end
+                if input.UserInputType ~= Enum.UserInputType.MouseButton1
+                    and input.UserInputType ~= Enum.UserInputType.Touch then
+                    return
+                end
+                local row = openColor.Frame
+                if row == nil then
+                    openColor = nil
+                    return
+                end
+                -- a press that lands on the row itself belongs to its controls
+                local inside = true
+                pcall(function()
+                    local origin, extent = row.AbsolutePosition, row.AbsoluteSize
+                    local point = input.Position
+                    inside = not (point.X < origin.X or point.X > origin.X + extent.X
+                        or point.Y < origin.Y or point.Y > origin.Y + extent.Y)
+                end)
+                if inside then return end
+                local dismiss = openColor
+                openColor = nil
+                pcall(function() dismiss:Open(false) end)
+            end))
+
+            function tab:ColorPicker(config)
+                config = config or {}""",
+    )
+    text = sub(
+        text,
+        """                label.Position, label.Size = UDim2.fromOffset(5, 0), UDim2.new(1, -118, 1, 0)""",
+        """                label.Position, label.Size = UDim2.fromOffset(18, 0), UDim2.new(1, -131, 0, PICKER_HEADER)""",
+    )
+    text = sub(
+        text,
+        """                swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0.5), UDim2.new(1, -5, 0.5, 0), UDim2.fromOffset(46, 24)""",
+        """                swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0), UDim2.new(1, -5, 0, 3), UDim2.fromOffset(46, 24)""",
+    )
+    text = sub(
+        text,
+        """                    BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -3, 0.5, 0), Size = UDim2.fromOffset(50, 28),
+                }, frame)
+                round(swatchPlate, 7)""",
+        """                    BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
+                    Position = UDim2.new(1, -3, 0, 1), Size = UDim2.fromOffset(50, 28),
+                }, frame)
+                round(swatchPlate, 7)""",
+    )
+    text = sub(
+        text,
+        """                swatchHex.AnchorPoint = Vector2.new(1, 0.5)
+                swatchHex.Position = UDim2.new(1, -58, 0.5, 0)""",
+        """                swatchHex.AnchorPoint = Vector2.new(1, 0)
+                swatchHex.Position = UDim2.new(1, -58, 0, 7)""",
+    )
+    text = sub(
+        text,
+        """                local editor = make("Frame", {
+                    Name = "Editor", BackgroundColor3 = colors.window, BorderSizePixel = 0,""",
+        """                -- an expandable row says so, and the whole band answers the click: hitting a
+                -- 46 pixel chip exactly was the other half of the complaint
+                local headerHit = button(frame, "")
+                headerHit.Name = "HeaderHit"
+                headerHit.BackgroundTransparency = 1
+                headerHit.AutoButtonColor = false
+                headerHit.Position, headerHit.Size = UDim2.fromOffset(0, 0), UDim2.new(1, -56, 0, PICKER_HEADER)
+                local caret = make("Frame", {
+                    Name = "Caret", BackgroundColor3 = colors.muted, BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 7, 0.5, 0),
+                    Size = UDim2.fromOffset(4, 12), ZIndex = 3,
+                }, headerHit)
+                round(caret, 2)
+                local editor = make("Frame", {
+                    Name = "Editor", BackgroundColor3 = colors.window, BorderSizePixel = 0,""",
+    )
+    text = sub(
+        text,
+        """                function control:Open(state)
+                    if state == nil then
+                        editor.Visible = not editor.Visible
+                    else
+                        editor.Visible = state and true or false
+                    end
+                    frame.Size = UDim2.new(1, 0, 0, editor.Visible and pickerHeight() or PICKER_HEADER)""",
+        """                function control:Open(state)
+                    if state == nil then
+                        editor.Visible = not editor.Visible
+                    else
+                        editor.Visible = state and true or false
+                    end
+                    if editor.Visible then
+                        -- two open editors in one section stack into each other; the second one
+                        -- to be opened takes the room
+                        local other = openColor
+                        openColor = control
+                        if other ~= nil and other ~= control then pcall(function() other:Open(false) end) end
+                    elseif openColor == control then
+                        openColor = nil
+                    end
+                    caret.BackgroundColor3 = editor.Visible and colors.accent or colors.muted
+                    frame.Size = UDim2.new(1, 0, 0, editor.Visible and pickerHeight() or PICKER_HEADER)""",
+    )
+    text = sub(
+        text,
+        """                function control:SetVisible(state) frame.Visible = state and true or false end
+                function control:SetDisabled(state)
+                    control.Disabled = state and true or false
+                    swatch.Active = not control.Disabled
+                end""",
+        """                function control:SetVisible(state)
+                    frame.Visible = state and true or false
+                    if not frame.Visible and openColor == control then openColor = nil end
+                end
+                function control:SetDisabled(state)
+                    control.Disabled = state and true or false
+                    swatch.Active = not control.Disabled
+                    headerHit.Active = not control.Disabled
+                end
+                function control:IsOpen() return editor.Visible == true end""",
+    )
+    text = sub(
+        text,
+        """                swatch.Activated:Connect(function()
+                    if control.Disabled then return end
+                    control:Open(not editor.Visible)
+                end)""",
+        """                local function toggle()
+                    if control.Disabled then return end
+                    control:Open(not editor.Visible)
+                end
+                swatch.Activated:Connect(toggle)
+                headerHit.Activated:Connect(toggle)
+                control.Header, control.SwatchPlate = headerHit, swatchPlate
+                control.Caret, control.Label = caret, label""",
+    )
+
     io.open(DST, "w", encoding="utf-8").write(text)
     print("wrote %s (%d bytes, %d lines)" % (DST, len(text), text.count("\n")))
 

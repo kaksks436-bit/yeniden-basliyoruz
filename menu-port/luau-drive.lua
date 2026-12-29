@@ -551,6 +551,55 @@ step("row layout is clean", function()
 	picked:Open(false)
 	assert(proot.Size.Y.Offset == 30, "closing must give the space back")
 
+	-- From the Visuals screenshot: opening a colour row grew it from 30px to the height of the
+	-- editor, and every control in its header was anchored to the middle of that row -- so the
+	-- colour chip, its plate and the hex readout slid down to the bottom of the open panel and
+	-- the chip, which was the only thing that closed it, read as a stray box.  Header controls
+	-- are now measured from the top, the whole band toggles the editor, one editor is open at a
+	-- time, and a press anywhere outside the row dismisses it.
+	picked:Open(true)
+	assert(picked.Swatch.Position.Y.Scale == 0, "the colour chip stays in the header band")
+	assert(picked.Swatch.AnchorPoint.Y == 0, "the chip is measured from the top of the row")
+	assert(picked.SwatchPlate ~= nil and picked.SwatchPlate.Position.Y.Scale == 0,
+		"the plate behind the chip follows it")
+	assert(picked.Label ~= nil and picked.Label.Size.Y.Scale == 0,
+		"the title stops stretching down the grown row")
+	assert(picked.Caret ~= nil, "an expandable row carries a caret")
+	local caretOpen = picked.Caret.BackgroundColor3
+	picked:Open(false)
+	local caretShut = picked.Caret.BackgroundColor3
+	assert(caretOpen.R ~= caretShut.R or caretOpen.G ~= caretShut.G or caretOpen.B ~= caretShut.B,
+		"the caret marks the open state")
+	picked:Open(true)
+	assert(proot.Size.Y.Offset > 30 and picked.Swatch.Position.Y.Offset < 30,
+		"the chip is inside the header while the editor is open, at "
+		.. picked.Swatch.Position.Y.Offset)
+	picked:Open(false)
+	assert(picked.Header ~= nil, "the whole band answers the click")
+	picked.Header.Activated:Fire()
+	assert(picked:IsOpen() == true, "clicking the header opens the editor")
+	picked.Header.Activated:Fire()
+	assert(picked:IsOpen() == false, "clicking it again closes the editor")
+	picked.Header.Activated:Fire()
+	local second = probe:AddColorPicker({ Title = "Second colour", Value = Color3.fromRGB(0, 255, 0) }).UIElement
+	second:Open(true)
+	assert(picked:IsOpen() == false, "only one colour editor is open at a time")
+	local inputs = game:GetService("UserInputService")
+	local function press(x, y)
+		inputs.InputBegan:Fire({
+			UserInputType = Enum.UserInputType.MouseButton1, KeyCode = Enum.KeyCode.Unknown,
+			Position = Vector3.new(x, y, 0),
+		}, false)
+	end
+	assert(second:IsOpen() == true, "the second editor is open")
+	press(10, 10)
+	assert(second:IsOpen() == true, "a press on the row keeps the editor up")
+	press(900, 900)
+	assert(second:IsOpen() == false, "a press outside the row closes it")
+	second.Header.Activated:Fire()
+	assert(second:IsOpen() == true, "and the row can be reopened after being dismissed")
+	second:Open(false)
+
 	-- a slider keeps its thumb inside the track and its box clear of the title
 	local slid = probe:AddSlider({ Text = "Probe slider", Value = { Min = 0, Max = 10 } })
 	local sliderUI = slid.UIElement or slid

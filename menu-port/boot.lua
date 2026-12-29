@@ -494,18 +494,68 @@ expect("the barrier status line moved to the house page with its switch",
 	status ~= nil and tostring((status.Tab or {}).Name or "") == "House",
 	status == nil and "no BarrierStatus label" or tostring(status.Tab and status.Tab.Name))
 
-local silent, loud = 0, {}
+-- The follow-up to the same complaint: the two shortcut boxes that were kept on the grab page
+-- came back empty, because `tbl12.AddKeybind` asks for a silent picker for every flag.  A bind
+-- you cannot see is a bind you cannot set, so those boxes now draw their rows while every flag
+-- whose box was dissolved stays silent.
+local GRAB_PAGE = "Grab & auras"
+local rowedFlags = { ClickTPKey = true, ResetCharKey = true, SitOnBlobmanKey = true,
+	ZoomKey = true, OwnSelfKey = true, FrontflipKey = true, BackflipKey = true,
+	ControlObject = true, AutoClicker = true, ExpOnMouse = true }
+local silentFlags = { RemoveLegsKey1 = true, RemoveLegsKey = true, RemoveArmsKey1 = true,
+	RemoveArmsKey = true, RemoveAllKey1 = true, RemoveAllKey = true, rmgucciplr = true,
+	bringplr = true, bkickplr = true, killplr = true, SpawnPallet = true, anchorobject = true,
+	destroyobject = true, voidplr = true, flingplr = true }
+-- a silent picker holds a dummy control; a drawn one holds the row the user can click, with the
+-- bound key printed on its chip
+local function drawnRow(option)
+	local widget = option.UIElement
+	return type(widget) == "table" and widget.Frame ~= nil and widget.Chip ~= nil
+end
+
+local shown, missing, strays = 0, {}, {}
 for flag, option in pairs(lib.Options or {}) do
 	if option.Type == "KeyPicker" then
-		if option.NoUI == true and typeof(option.UIElement) ~= "Instance" then
-			silent = silent + 1
-		else
-			table.insert(loud, flag)
+		local drawn = drawnRow(option)
+		if rowedFlags[flag] then
+			if drawn then
+				shown = shown + 1
+				if tostring((option.Tab or {}).Name or "") ~= GRAB_PAGE then
+					table.insert(strays, flag .. " drawn on " .. tostring((option.Tab or {}).Name))
+				end
+			else
+				table.insert(missing, flag)
+			end
+		elseif silentFlags[flag] then
+			if drawn then table.insert(strays, flag .. " still draws a row") end
+			if option.NoUI ~= true then table.insert(strays, flag .. " is not silent") end
 		end
 	end
 end
-expect("all " .. silent .. " keybinds register without drawing a row", #loud == 0,
-	table.concat(loud, ", "))
+expect("the kept shortcut boxes draw a row per bind", #missing == 0 and shown == 10,
+	shown .. " rows, missing: " .. table.concat(missing, ", "))
+expect("the dissolved shortcut boxes stay silent", #strays == 0, table.concat(strays, ", "))
+
+-- and the row is not decoration: the bound key has to reach the shortcut
+local zoom = lib.Options.ZoomKey
+if zoom ~= nil and drawnRow(zoom) then
+	local input = game:GetService("UserInputService")
+	zoom:SetValue("Q")
+	local pressed = { KeyCode = Enum.KeyCode.Q, UserInputType = Enum.UserInputType.Keyboard }
+	input.InputBegan:Fire(pressed, false)
+	local lit = zoom.Active == true
+	input.InputBegan:Fire(pressed, false)
+	expect("pressing a grab page shortcut fires it", lit and zoom.Active == false,
+		"lit=" .. tostring(lit) .. ", after two presses active=" .. tostring(zoom.Active))
+else
+	expect("pressing a grab page shortcut fires it", false, "no ZoomKey row to press")
+end
+expect("a shortcut keeps the key it shipped with", (lib.Options.ClickTPKey or {}).Value == "Z",
+	tostring((lib.Options.ClickTPKey or {}).Value))
+local clickRow = (lib.Options.ClickTPKey or {}).UIElement
+expect("the row shows that key on its chip", clickRow ~= nil and clickRow.Display == "Z"
+	and tostring((clickRow.TitleLabel or {}).Text or "") == "Click TP",
+	clickRow == nil and "no row" or (tostring(clickRow.Display) .. " / " .. tostring((clickRow.TitleLabel or {}).Text)))
 
 -- ------------------------------------------------ the request-13 surface
 -- knobs, color cards, avatars, the sidebar search and the admin page are behaviour the

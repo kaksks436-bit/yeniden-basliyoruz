@@ -1671,17 +1671,46 @@ local UI = (function()
                     + PICKER_READOUT + PICKER_PAD * 2 + 6
             end
 
+            local openColor = nil
+
+            -- the editor lives inside its row rather than in a floating window, so it has to
+            -- dismiss itself the way a popup does: on any press that lands outside the row
+            trackConn(UserInputService.InputBegan:Connect(function(input)
+                if openColor == nil then return end
+                if input.UserInputType ~= Enum.UserInputType.MouseButton1
+                    and input.UserInputType ~= Enum.UserInputType.Touch then
+                    return
+                end
+                local row = openColor.Frame
+                if row == nil then
+                    openColor = nil
+                    return
+                end
+                -- a press that lands on the row itself belongs to its controls
+                local inside = true
+                pcall(function()
+                    local origin, extent = row.AbsolutePosition, row.AbsoluteSize
+                    local point = input.Position
+                    inside = not (point.X < origin.X or point.X > origin.X + extent.X
+                        or point.Y < origin.Y or point.Y > origin.Y + extent.Y)
+                end)
+                if inside then return end
+                local dismiss = openColor
+                openColor = nil
+                pcall(function() dismiss:Open(false) end)
+            end))
+
             function tab:ColorPicker(config)
                 config = config or {}
                 local frame = nextItem(make("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0 }, currentGroup()), PICKER_HEADER)
                 local label = text(frame, tostring(config.Title or "Color"), 12, colors.text)
                 label.Font = Enum.Font.Gotham
-                label.Position, label.Size = UDim2.fromOffset(5, 0), UDim2.new(1, -118, 1, 0)
+                label.Position, label.Size = UDim2.fromOffset(18, 0), UDim2.new(1, -131, 0, PICKER_HEADER)
                 label.TextTruncate, label.TextYAlignment = Enum.TextTruncate.AtEnd, Enum.TextYAlignment.Center
                 local swatch = button(frame, "")
                 swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0.5), UDim2.new(1, -4, 0.5, 0), UDim2.fromOffset(44, 22)
                 round(swatch, 5)
-                swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0.5), UDim2.new(1, -5, 0.5, 0), UDim2.fromOffset(46, 24)
+                swatch.AnchorPoint, swatch.Position, swatch.Size = Vector2.new(1, 0), UDim2.new(1, -5, 0, 3), UDim2.fromOffset(46, 24)
                 local swatchEdge = outline(swatch)
                 swatchEdge.Color = colors.silver
                 swatchEdge.Transparency = 0.45
@@ -1689,8 +1718,8 @@ local UI = (function()
                 -- "nothing selected" once the card was closed
                 local swatchPlate = make("Frame", {
                     Name = "SwatchPlate", BackgroundColor3 = Color3.fromRGB(18, 18, 20),
-                    BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
-                    Position = UDim2.new(1, -3, 0.5, 0), Size = UDim2.fromOffset(50, 28),
+                    BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
+                    Position = UDim2.new(1, -3, 0, 1), Size = UDim2.fromOffset(50, 28),
                 }, frame)
                 round(swatchPlate, 7)
                 swatchPlate.ZIndex = swatch.ZIndex - 1
@@ -1698,10 +1727,23 @@ local UI = (function()
                 local swatchHex = text(frame, "#ffffff", 11, colors.silver)
                 swatchHex.Name = "SwatchHex"
                 swatchHex.Font = Enum.Font.Code
-                swatchHex.AnchorPoint = Vector2.new(1, 0.5)
-                swatchHex.Position = UDim2.new(1, -58, 0.5, 0)
+                swatchHex.AnchorPoint = Vector2.new(1, 0)
+                swatchHex.Position = UDim2.new(1, -58, 0, 7)
                 swatchHex.Size = UDim2.fromOffset(46, 16)
                 swatchHex.TextXAlignment = Enum.TextXAlignment.Right
+                -- an expandable row says so, and the whole band answers the click: hitting a
+                -- 46 pixel chip exactly was the other half of the complaint
+                local headerHit = button(frame, "")
+                headerHit.Name = "HeaderHit"
+                headerHit.BackgroundTransparency = 1
+                headerHit.AutoButtonColor = false
+                headerHit.Position, headerHit.Size = UDim2.fromOffset(0, 0), UDim2.new(1, -56, 0, PICKER_HEADER)
+                local caret = make("Frame", {
+                    Name = "Caret", BackgroundColor3 = colors.muted, BorderSizePixel = 0,
+                    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 7, 0.5, 0),
+                    Size = UDim2.fromOffset(4, 12), ZIndex = 3,
+                }, headerHit)
+                round(caret, 2)
                 local editor = make("Frame", {
                     Name = "Editor", BackgroundColor3 = colors.window, BorderSizePixel = 0,
                     Position = UDim2.new(0, 2, 0, PICKER_HEADER + 4), Size = UDim2.new(1, -4, 0, 0),
@@ -1811,6 +1853,16 @@ local UI = (function()
                     else
                         editor.Visible = state and true or false
                     end
+                    if editor.Visible then
+                        -- two open editors in one section stack into each other; the second one
+                        -- to be opened takes the room
+                        local other = openColor
+                        openColor = control
+                        if other ~= nil and other ~= control then pcall(function() other:Open(false) end) end
+                    elseif openColor == control then
+                        openColor = nil
+                    end
+                    caret.BackgroundColor3 = editor.Visible and colors.accent or colors.muted
                     frame.Size = UDim2.new(1, 0, 0, editor.Visible and pickerHeight() or PICKER_HEADER)
                     placeAll()
                     tab:Invalidate()
@@ -1833,16 +1885,25 @@ local UI = (function()
                     swatch.BackgroundTransparency = 1 - alpha
                     emit()
                 end
-                function control:SetVisible(state) frame.Visible = state and true or false end
+                function control:SetVisible(state)
+                    frame.Visible = state and true or false
+                    if not frame.Visible and openColor == control then openColor = nil end
+                end
                 function control:SetDisabled(state)
                     control.Disabled = state and true or false
                     swatch.Active = not control.Disabled
+                    headerHit.Active = not control.Disabled
                 end
+                function control:IsOpen() return editor.Visible == true end
                 function control:SetTitle(newText) label.Text = tostring(newText or "") end
-                swatch.Activated:Connect(function()
+                local function toggle()
                     if control.Disabled then return end
                     control:Open(not editor.Visible)
-                end)
+                end
+                swatch.Activated:Connect(toggle)
+                headerHit.Activated:Connect(toggle)
+                control.Header, control.SwatchPlate = headerHit, swatchPlate
+                control.Caret, control.Label = caret, label
                 local function setColor(picked, transparency)
                     if typeof(picked) == "Color3" then
                         hue, sat, vib = picked:ToHSV()
@@ -3822,12 +3883,13 @@ local function makeKeyPicker(subject, idx, options)
 	self.SpecialKeys = modifierNames
 	self.ModifierCodes = modifierNames
 	self.SyncToggleState = options.SyncToggleState == true
-	-- A keybind row is the one part of this menu the user called dead weight: every shortcut
-	-- in the script either repeats a toggle that is already on screen or asks for a key nobody
-	-- was going to press.  So a picker registers its key and stays silent unless a caller
-	-- explicitly asks for the row (options.ShowRow), which keeps the bindings alive --
-	-- including the ones a saved config carries -- without a single "None" box in the menu.
-	self.NoUI = options.ShowRow ~= true
+	-- Which shortcuts draw a row is the script's own decision and is honoured as written: a
+	-- toggle that carries a key (Flight, Walkspeed, Noclip) asks for NoUI = false and has to be
+	-- clickable, while a shortcut whose row only repeated its own caption asks for NoUI = true.
+	-- The port does add one thing: `tbl12.AddKeybind` passes NoUI = true for every shortcut, so
+	-- the two grab-page boxes that were kept for their binds mark themselves ShowKeybindRows and
+	-- the helper flips that one call -- a bind you cannot see is a bind you cannot set.
+	self.NoUI = options.NoUI == true
 	self.MenuVisible = true
 	local default = options.Default
 	if typeof(default) == "EnumItem" then
@@ -30695,12 +30757,14 @@ Escape Timer: %*]]
 
 	do
 		catalog.CharBinds = catalog.Combat:AddLeftGroupbox("Click teleport", "magnet")
+		catalog.CharBinds.ShowKeybindRows = true
 		catalog.LegBinds = catalog.Combat
 		catalog.ArmBinds = catalog.Combat
 		catalog.LimbBinds = catalog.Combat
 		catalog.PlayerBinds = catalog.Combat
 		catalog.PalletBinds = catalog.Combat
 		catalog.ControlBinds = catalog.Combat:AddLeftGroupbox("Mobile buttons", "smartphone")
+		catalog.ControlBinds.ShowKeybindRows = true
 		catalog.KillBinds = catalog.Combat
 		catalog.VoidBinds = catalog.Combat
 		catalog.FlingBinds = catalog.Combat
@@ -31052,7 +31116,9 @@ Escape Timer: %*]]
 	end
 
 	system.AddKeybind = function(arg, params, request, response, carrier, receiver)
-		arg:AddKeyPicker(params, { Text = request, Default = response, NoUI = true, Mode = carrier, Callback = receiver })
+		arg:AddKeyPicker(params, { Text = request, Default = response,
+			NoUI = not (arg ~= nil and arg.ShowKeybindRows == true),
+			Mode = carrier, Callback = receiver })
 
 		if carrier == "Toggle" then
 			bundle.ToggleStates[request] = false

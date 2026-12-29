@@ -162,6 +162,13 @@ HOUSE_MOVES = (
 )
 BARRIER_DECL = 'local Barrier = tbl15.Toys:AddLeftGroupbox("Barriers"'
 KEYBIND_CAPTION = re.compile(r'(\b[\w.]+):AddLabel\((?:"[^"]*"|[^()\n]*)\):AddKeyPicker\(')
+# the shortcut helper asked for a silent picker for every flag, which is what made the grab
+# page's two kept boxes look empty: the mark below lets a box ask for its rows back
+BINDING_HELPER = ('\t\targ:AddKeyPicker(arg2, { Text = arg3, Default = arg4, NoUI = true, '
+                  'Mode = arg5, Callback = arg6 })')
+BINDING_HELPER_ROWED = ('\t\targ:AddKeyPicker(arg2, { Text = arg3, Default = arg4,\n\t\t\t'
+                        'NoUI = not (arg ~= nil and arg.ShowKeybindRows == true),\n\t\t\t'
+                        'Mode = arg5, Callback = arg6 })')
 # the two sections the admin page is built out of, in the order its script creates them
 ADMIN_SECTIONS = (
     ("Admin", "Left", "Admin access", "user-check"),
@@ -341,8 +348,9 @@ def move_keybinds(text, extra="", note=print):
         region = region[:match.start()] + region[line_end:]
     decls = "".join(
         '\n\t\ttbl15.%s = tbl15.Combat' % entry["var"] if entry.get("host") else
-        '\n\t\ttbl15.%s = tbl15.Combat:Add%sGroupbox("%s", "%s")'
-        % (entry["var"], entry["side"], entry["title"], entry["icon"])
+        '\n\t\ttbl15.%s = tbl15.Combat:Add%sGroupbox("%s", "%s")\n\t\t'
+        'tbl15.%s.ShowKeybindRows = true'
+        % (entry["var"], entry["side"], entry["title"], entry["icon"], entry["var"])
         for entry in KEYBIND_SECTIONS)
     head = region.index("\n\t\t", 1) + 1
     region = region[:head] + decls.lstrip("\n") + "\n\n" + region[head:]
@@ -402,11 +410,29 @@ def add_house_page(text, note=print):
     return text
 
 
+def row_keybind_boxes(text, note=print):
+    """Let the kept shortcut boxes draw their bind rows again.
+
+    The grab page was left with two boxes, and `tbl12.AddKeybind` asked for a silent picker for
+    every flag in the script, so those boxes held controls the user could neither see nor set.
+    A box that marks itself `ShowKeybindRows` gets its rows; the dissolved sections alias to a
+    host page and stay silent exactly as they were when the boxes were removed.
+    """
+    if text.count(BINDING_HELPER) != 1:
+        raise SystemExit("layout: the shortcut helper was not found (%d times)"
+                         % text.count(BINDING_HELPER))
+    text = text.replace(BINDING_HELPER, BINDING_HELPER_ROWED, 1)
+    note("layout: %d shortcut boxes draw their bind rows, %d stay silent"
+         % (len(KEYBIND_SECTIONS) - len(hidden_vars()), len(hidden_vars())))
+    return text
+
+
 def hide_keybind_captions(text, note=print):
     """A shortcut used to draw a caption row that carried nothing but its own name.
 
-    `tbl12.AddKeybind` built its row as `box:AddLabel(text):AddKeyPicker(...)`.  The picker is
-    silent now, so the label is an orphan: the call is retargeted straight at the box.
+    `tbl12.AddKeybind` built its row as `box:AddLabel(text):AddKeyPicker(...)`.  A boxed picker
+    draws its own caption, so the extra label is an orphan either way: the call is retargeted
+    straight at the box.
     """
     text, hits = KEYBIND_CAPTION.subn(r"\1:AddKeyPicker(", text)
     if hits == 0:
@@ -653,6 +679,7 @@ def apply(text, note=print):
     text = strip_protection_binds(text, note)
     text = move_keybinds(text, protection_block(), note)
     text = hide_keybind_captions(text, note)
+    text = row_keybind_boxes(text, note)
     text = add_house_page(text, note)
     text = inject_admin_page(text, note)
     text = restore_tabs(text, tabs, note)

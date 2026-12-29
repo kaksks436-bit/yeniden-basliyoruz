@@ -162,6 +162,32 @@ Beş istek birden (ekran görüntüleriyle):
 5. **Target people.** Sayfanın başlığı ve tooltip'i `layout.PAGE_RENAME` ile değişti;
    `boot.lua` buton taramasını `TARGET_PAGE` üzerinden yapıyor.
 
+### Sonraki tur: grab kısayolları ve renk paneli
+
+İki istek (image-22 + not):
+
+1. **Grab & auras kısayol satırları geri geldi.** Önceki turda satırları topluca
+   gizlemek hataydı: `tbl12.AddKeybind` zaten `NoUI = true` geçiyor, ama
+   `Flight`/`Walkspeed`/`Noclip` gibi kendi tuşunu taşıyan switch'ler `NoUI = false`
+   istiyor ve tıklanabilir olmak zorunda. Kütüphane tekrar **script'in kararına**
+   uyuyor (`self.NoUI = options.NoUI == true`). Portun eklediği tek şey: kalan iki
+   kısayol kutusu (`Click teleport`, `Mobile buttons`) `ShowKeybindRows` ile
+   işaretleniyor ve `layout.row_keybind_boxes()` helper'ın o tek çağrısını
+   çeviriyor — görülemeyen bind, atanamayan bind demektir. Eriyen 10 bölüm Combat'a
+   alias'landığı için sessiz kalmaya devam ediyor.
+   Kapı: `boot.lua` 10 satırın **Grab & auras** sayfasında çizildiğini, çözülen
+   kutuların satır çizmediğini, `ZoomKey`'e basınca callback'in ateşlendiğini ve
+   `Click TP`'nin varsayılan `Z` tuşunun satırın chip'inde göründüğünü doğruluyor.
+2. **Renk paneli artık kendiliğinden kapanıyor.** Şikâyet: satır açılınca 30px'ten
+   editör yüksekliğine büyüyor, başlıktaki tüm kontroller satırın **ortasına**
+   anchored olduğu için chip/plaka/hex yazısı panelin altına kayıyordu ve chip
+   sadece sağ altta garip bir kutu gibi duruyordu; kapatmanın tek yolu oydu.
+   Düzeltme (`build-ui.py` → polish 3): başlık bandı satırın tepesinden ölçülüyor,
+   bandın tamamı (`HeaderHit` + caret) editörü açıp kapatıyor, aynı anda tek editör
+   açık kalıyor ve satırın dışına basılan her tıklama editörü kapatıyor.
+   `luau-drive.lua` bunların her birini kilitliyor (negatif test: dış tıklama
+   devre dışı bırakılınca kontrol kırılıyor).
+
 ### Hata raporlayıcı (yükleme hatası ekranda görünür)
 
 `script`'in Bootstrap'i, `Main` içindeki bir hatayı `xpcall` ile yakalayıp **cleanup**'ı
@@ -272,9 +298,9 @@ başarısız sayılır (`menu-port/check_build.py`). Not: `luau-web`'in `loadstr
 fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return tipine bakıyor.
 
 2026-12-27 itibarıyla hepsi yeşil: Luau derleme OK (9 modül + loader),
-`node .tools/parse-all.mjs` → 12 dosya (1 arşiv atlandı), `SMOKE OK (466 instances)`,
-`LUAU DRIVER: 23 passed, 0 failed (791 instances)`, `INTEGRATION: 12 passed, 0 failed` ve
-`VERDICT: MENU BUILT | checks 50/50` — `--boot` yüzeyi: **19 sayfa, 57 bölüm, 449 seçenek,
+`node .tools/parse-all.mjs` → 12 dosya (1 arşiv atlandı), `SMOKE OK (485 instances)`,
+`LUAU DRIVER: 23 passed, 0 failed (893 instances)`, `INTEGRATION: 12 passed, 0 failed` ve
+`VERDICT: MENU BUILT | checks 54/54` — `--boot` yüzeyi: **19 sayfa, 57 bölüm, 449 seçenek,
 5 tab paneli**; sayfa sayısı ve sırası `script`'in kendi değeriyle karşılaştırılır
 (target actions dispatch + font/enum hattı dahil). Derleme kapısı ayrıca iki şeyi daha
 doğruluyor: 7 dinamik `Enum.Font` erişiminin hepsinin guard'a bağlandığı ve porttaki her
