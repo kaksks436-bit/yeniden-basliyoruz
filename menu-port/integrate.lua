@@ -177,4 +177,5 @@ for index, message in ipairs(MockWarnings or {}) do
 	if index <= 12 then print("  warn: " .. tostring(message):sub(1, 160)) end
 end
 print("INTEGRATION: " .. passed .. " passed, " .. failures .. " failed")
+if failures > 0 then error("[integrate] " .. tostring(failures) .. " check(s) failed", 0) end
 return failures

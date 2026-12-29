@@ -218,6 +218,11 @@ node .tools/compose.mjs --integrate # gerçek Presentation/Startup/Neon/ThemeMan
 node .tools/compose.mjs --boot      # tüm Main modülü, Bootstrap gibi; menü inşa edilmeli
 ```
 
+Üç Luau harness'ı da (`boot`, `drive`, `integrate`) başarısız kontrol varsa **hata fırlatır**:
+`compose.mjs` Lua'nın dönüş değerini göremediği için exit kodu tek yol — böylece
+`.tools/ship.sh --check` kırık bir işi gerçekten durdurabiliyor (test edildi: zorlanmış
+bir FAIL üçünde de exit 1 veriyor, yeşilken 0).
+
 `--boot` en kapsamlısı: `script`'in 26.000 satırlık `Main` modülünü mock Roblox dünyası
 üzerinde Bootstrap'in yaptığı sırada çalıştırır ve `MainFrame.Visible = true` olana kadar
 takip eder (`luau-drive`/`integrate` tek başına bunu göremez, çünkü menüyü görünür kılan
