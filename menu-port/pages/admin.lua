@@ -24,6 +24,11 @@
 		local antiFlags = { kick = "AntiKick", grab = "AntiGrab", explosion = "AntiExplosion" }
 		local granted = {}
 
+		-- "admin olarak arkadaşım ;kill attı, hiçkimseye birşey olmadı": the grant table was
+		-- filled once, by the Give admin switch.  Anyone put on the list after that -- or who
+		-- joined after it was filled, or who is only recorded under their display name -- was
+		-- refused in silence, because runCommand looked the author up in a stale cache.  The
+		-- roster is now read from the list every time it is needed.
 		tbl7.Administrators = tbl7.Administrators or {}
 		tbl7.AdminCommands = tbl7.AdminCommands or {}
 		tbl7.AdminCounter = tbl7.AdminCounter or {}
@@ -63,6 +68,78 @@
 				end
 			end
 			return false
+		end
+
+		local function rosterKeys()
+			local names = {}
+			for _, list in ipairs({ tbl7.Administrators, tbl7.AdminNames }) do
+				if type(list) == "table" then
+					for key, value in pairs(list) do
+						local words = {}
+						if type(key) == "string" then
+							table.insert(words, key)
+						elseif typeof(key) == "Instance" then
+							table.insert(words, key.Name)
+							table.insert(words, key.DisplayName or key.Name)
+						end
+						if type(value) == "string" then
+							table.insert(words, value)
+						elseif typeof(value) == "Instance" then
+							table.insert(words, value.Name)
+							table.insert(words, value.DisplayName or value.Name)
+						end
+						for _, word in ipairs(words) do
+							if word ~= nil and tostring(word) ~= "" then
+								names[string.lower(tostring(word))] = true
+							end
+						end
+					end
+				end
+			end
+			return names
+		end
+
+		local function listed(player)
+			if player == nil then
+				return false
+			end
+			local names = rosterKeys()
+			return names[string.lower(tostring(player.Name))] == true
+				or names[string.lower(tostring(player.DisplayName or player.Name))] == true
+		end
+
+		local function switchOn()
+			return toggles.GiveAdmin ~= nil and toggles.GiveAdmin.Value == true
+		end
+
+		-- reconcile the cache with the list; cheap, because a roster of admins is small
+		local function sync(state)
+			if state == nil then
+				state = switchOn()
+			end
+			if state ~= true then
+				table.clear(granted)
+				return
+			end
+			local commands = tbl7.AdminCommands or {}
+			local allowed = 0
+			for _ in pairs(commands) do
+				allowed = allowed + 1
+			end
+			if allowed == 0 then
+				table.clear(granted)
+				return
+			end
+			for player in pairs(granted) do
+				if player == nil or player.Parent ~= Players or not listed(player) then
+					granted[player] = nil
+				end
+			end
+			for _, player in ipairs(Players:GetPlayers()) do
+				if granted[player] == nil and listed(player) then
+					granted[player] = { commands = commands }
+				end
+			end
 		end
 
 		local function countRoster()
@@ -111,14 +188,7 @@
 				total = total + 1
 			end
 			tbl7.AdminCommands = commands
-			table.clear(granted)
-			if state then
-				for player in pairs(tbl7.Administrators) do
-					if player ~= localPlayer and player.Parent == Players then
-						granted[player] = { commands = commands }
-					end
-				end
-			end
+			sync(state and true or false)
 			refresh()
 			if state then
 				fn18("Admin given to " .. countRoster() .. " player(s), " .. total .. " command(s).", "Admin access")
@@ -169,6 +239,8 @@
 		})
 
 		targets = tbl12.CreatePlayerDropdown(Access, "Admin", tbl7.Administrators, true, true, function()
+			-- picking someone after the switch was flipped has to take effect immediately
+			sync()
 			refresh()
 		end, "Admin players")
 
@@ -240,6 +312,11 @@
 			return origin
 		end
 
+		local function humanoidOf(player)
+			local _, _, alive = tbl12.Char(player)
+			return alive
+		end
+
 		local function nameOf(player)
 			if player == nil then
 				return "???"
@@ -269,8 +346,34 @@
 
 		local actions = {}
 
+		-- tbl12.Kill only acts inside 15000 studs of workspace.SpawnLocation.  Places without
+		-- that part -- most of them -- made every kill command a silent no-op, which is the
+		-- reported "arkadasim ;kill atti, kimseye birsey olmadim".  Run the shipped path first,
+		-- then finish the job, and only claim it worked when the target is actually down.
 		function actions.kill(victim)
-			return tbl12.Kill(victim)
+			local humanoid = humanoidOf(victim)
+			if humanoid == nil then
+				return false, nameOf(victim) .. " has no humanoid to kill."
+			end
+			if humanoid.Health <= 0 then
+				return false, nameOf(victim) .. " is already down."
+			end
+			pcall(tbl12.Kill, victim)
+			if humanoid.Health > 0 then
+				pcall(function()
+					humanoid.BreakJointsOnDeath = false
+					humanoid:ChangeState(Enum.HumanoidStateType.Dead)
+				end)
+				pcall(function()
+					if humanoid.Health > 0 then
+						humanoid.Health = 0
+					end
+				end)
+			end
+			if humanoid.Health > 0 then
+				return false, nameOf(victim) .. " could not be killed."
+			end
+			return true
 		end
 
 		function actions.void(victim)
@@ -380,8 +483,15 @@
 			if tbl7.AdminChat == false or author == nil or type(line) ~= "string" then
 				return false
 			end
+			sync()
 			local rights = granted[author]
 			if rights == nil then
+				-- a stranger typing the prefix gets nothing; somebody on the list wants to know
+				-- why their command was ignored
+				if listed(author) then
+					fn18(nameOf(author) .. " typed an admin command, but admin is not given to them "
+						.. "(the switch is off, or no command is permitted).", "Admin access")
+				end
 				return false
 			end
 			local prefix = tbl7.AdminPrefix or ";"
@@ -460,14 +570,39 @@
 				speak(name .. " is not a known admin command.")
 				return false
 			end
-			local ok, done = pcall(action, victim, author)
+			local character, origin = tbl12.Char(victim)
+			if character == nil or origin == nil then
+				speak(nameOf(victim) .. " has no character to work on.")
+				return false
+			end
+			local ok, done, why = pcall(action, victim, author)
 			if not ok then
 				speak(name .. " failed on " .. nameOf(victim) .. ": " .. tostring(done))
 				return false
 			end
-			speak((done and "Ran " or "Could not run ") .. name .. " on " .. nameOf(victim))
+			if done then
+				speak("Ran " .. name .. " on " .. nameOf(victim) .. ".")
+			else
+				speak(why or (name .. " did not take on " .. nameOf(victim) .. "."))
+			end
 			return done and true or false
 		end
+
+		pcall(function()
+			Players.PlayerAdded:Connect(function(player)
+				-- whoever is on the list regains their right the moment they walk back in
+				if listed(player) then
+					sync()
+					refresh()
+				end
+			end)
+			Players.PlayerRemoving:Connect(function(player)
+				if granted[player] ~= nil then
+					granted[player] = nil
+					refresh()
+				end
+			end)
+		end)
 
 		-- the harness drives the page through these, and so does anything else in the
 		-- script that wants to know who was given admin

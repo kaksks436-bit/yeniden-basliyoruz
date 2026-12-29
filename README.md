@@ -85,20 +85,22 @@ hiçbir `bvc` token'ı kalmaz):
 cd menu-port && python3 build.py
 ```
 
-### Target actions (Methods listesi genişletildi)
+### Target people (Methods listesi genişletildi)
 
-`script` "hedefe ne yapılabilir" aksiyonlarını beş yere dağıtmıştı: Target actions
+`script` "hedefe ne yapılabilir" aksiyonlarını beş yere dağıtmıştı: Target people
 (8 metod), Player auras (15), Counter-attack (7), Toy effects (6) ve Bindings
-kısayolları. Target actions'ın **Methods** açılır listesi sadece kendi 8 maddesini
+kısayolları. Hedef sayfasının **Methods** açılır listesi sadece kendi 8 maddesini
 gösteriyordu; bu yüzden hedef seçip Delete Limbs / Sky / Fling / Ragdoll / Anchor /
 Blob-Kick gibi şeyler yapılamıyordu.
 
 `menu-port/target_actions.py` (build.py içinde `TARGET_ACTIONS = True`) bunu düzeltir:
 
-- Methods listesine **21 aksiyon daha** ekler (toplam 29, aranabilir): Delete Limbs,
-  Delete Legs, Delete Arms, Fling, Sky, Ragdoll, Banana Ragdoll, Grab, Anchor, Unstick,
-  Teleport to Spawn, Kick [Slow], No Collision, Oven, Microwave, Campfire, Blob-Grab,
-  Blob-Kill, Blob-Kick, Blob-Bring, Blob-Follow.
+- Methods listesine **14 aksiyon daha** ekler (8 orijinal + 14 = 22, aranabilir):
+  Delete Limbs, Delete Legs, Delete Arms, Fling, Sky, Ragdoll, Banana Ragdoll, Grab,
+  Anchor, Unstick, Teleport to Spawn, Oven, Microwave, Campfire.
+- Orijinalde eklenen **7 madde siliktir** (`RETIRED_LABELS`): Kick [Slow], No Collision,
+  Blob-Grab, Blob-Kill, Blob-Kick, Blob-Bring, Blob-Follow — açılır listeye veya dispatch
+  gövdesine geri gelirlerse build patlar.
 - `tbl12.TargetExtrasOrder` + `tbl12.TargetExtras` tablolarını üretir; her gövde
   auras / counter / toy-effect / bindings kodunun **zaten kullandığı** `tbl12.*` ve
   `tbl14.*` fonksiyonlarını çağırır (yeni icat yok).
@@ -123,6 +125,42 @@ Bu iş sırasında portta iki gerçek hata bulundu ve düzeltildi:
    girip çıkanlarda tazeler. Port boş liste gösterdiği için hedef seçilemiyordu — artık
    roster'dan dolduruluyor, `ExcludeLocalPlayer` ve `FormatListValue`/`FormatDisplayValue`
    destekleniyor.
+
+### Bu tur: gereksiz satırlar, avatarlar ve admin
+
+Beş istek birden (ekran görüntüleriyle):
+
+1. **Keybind satırları.** "çoğu işe yaramaz gereksiz bunları kaldır" — `valkyrie-lib.lua`
+   içindeki `makeKeyPicker` artık varsayılan olarak **satır çizmiyor** (`self.NoUI`), yani
+   tuş ataması duruyor ama menüde bir satır işgal etmiyor. `layout.KEYBIND_SECTIONS`
+   içindeki 12 bölümden 10'u `host=True`: tuşlar Combat sayfasına sessizce kaydediliyor,
+   kutuları hiç inşa edilmiyor. Görünen tek kısayol kutuları **Click teleport** ve
+   **Mobile buttons**. `Protection binds` bölümü tamamen kaldırıldı (handle'ı Combat'a bağlandı).
+2. **Avatarlar her yerde.** Eskiden resim yuvası yalnızca satırda sayısal bir `UserId`
+   bulunabilseydi çiziliyordu ve `rbxthumb://` adresi çoğu istemcide boş kalıyordu.
+   Artık `SpecialType = "Player"` olan her açılır listenin her satırında bir disk var:
+   satır bir Player instance'ıysa doğrudan, sadece isim yazılysa (`Ghost (@nobody)`)
+   `Players:GetPlayers()` üzerinden eşleşerek `UserId` bulunuyor, hiç bulunamazsa disk
+   ismin **baş harfini** gösteriyor. Resmin kendisi `GetUserThumbnailAsync` ile alınıyor
+   (yield ettiği için satır beklemeden çiziliyor), `GetUserThumbnail` yedek.
+   Bunu `build-ui.py` içindeki `decorateOption` yapıyor; mock'ta HTTP olmadığı için test
+   de `mock.luau`'ya eklenen `GetUserThumbnailAsync` kaydı üzerinden yapılıyor.
+3. **Barriers gitti.** Object tools sayfasındaki `Barriers` bölümü `SECTION_RETIRE`
+   listesinde; kutu satırı da (`BARRIER_DECL`) inşa edilmiyor. Auto-teleport anahtarı ve
+   durum yazısı House sayfasına taşındı, yani işlev kaybı yok.
+4. **Admin komutları gerçekten çalışıyor.** İki gerçek hata vardı:
+   - Yetki tablosu (`granted`) **yalnızca Give admin anahtarı çevrildiğinde** dolduruluyordu.
+     Anahtar açıkken listeye eklenen (ya da sonra oyuna giren) arkadaşın `;kill ali` satırı,
+     hiçbir şey söylemeden çöpe gidiyordu. Artık `sync()` komut geldikçe çalışıyor, roster
+     instance **ve isim** üzerinden okunuyor, `PlayerAdded` de yeniden senkron yapıyor.
+   - `tbl12.Kill` hedefi `workspace.SpawnLocation`'dan 15000 stud uzağa vurmuyor — o parça
+     çoğu oyunda yok, yani komut hiç bir şey yapmadan "Ran kill" diyordu. `actions.kill`
+     artık önce orijinal yolu deniyor, hedef hâlâ ayaktaysa dümdüz öldürüyor ve **sonuca
+     bakarak** cevap veriyor ("... is already down.", "... could not be killed.").
+   Komutun işe yaramadığı her durumda artık ekranda bir satır var; hedef karakteri yoksa
+   veya komut listesinde değilse ayrı ayrı söyleniyor.
+5. **Target people.** Sayfanın başlığı ve tooltip'i `layout.PAGE_RENAME` ile değişti;
+   `boot.lua` buton taramasını `TARGET_PAGE` üzerinden yapıyor.
 
 ### Hata raporlayıcı (yükleme hatası ekranda görünür)
 
@@ -209,8 +247,8 @@ node .tools/luau-check.mjs ana-script.lua ana-script /tmp/merged/*.luau
 # 2) Depodaki tüm lua/luau dosyaları derleniyor mu (arşiv hariç)
 node .tools/parse-all.mjs
 
-# 3) Lua 5.5 (lupa) smoke harness — 19 adım
-/tmp/luav/bin/python3 .tools/runsmoke.py   # menu-port/valkyrie.lua + smoke.lua
+# 3) Lua 5.5 (lupa) smoke harness — 19 adım (menu-port/ içinden çalışır)
+cd menu-port && /tmp/luav/bin/python3 ../.tools/runsmoke.py   # valkyrie.lua + smoke.lua
 
 # 4) Gerçek Luau VM çalıştırmaları (node .tools/compose.mjs)
 node .tools/compose.mjs             # facade + UI: 22 adım
@@ -234,9 +272,9 @@ başarısız sayılır (`menu-port/check_build.py`). Not: `luau-web`'in `loadstr
 fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return tipine bakıyor.
 
 2026-12-27 itibarıyla hepsi yeşil: Luau derleme OK (9 modül + loader),
-`node .tools/parse-all.mjs` → 9 dosya (1 arşiv atlandı), `SMOKE OK (480 instances)`,
-`LUAU DRIVER: 23 passed, 0 failed`, `INTEGRATION: 12 passed, 0 failed` ve
-`VERDICT: MENU BUILT | checks 40/40` — `--boot` yüzeyi: **19 sayfa, 69 bölüm, 449 seçenek,
+`node .tools/parse-all.mjs` → 12 dosya (1 arşiv atlandı), `SMOKE OK (466 instances)`,
+`LUAU DRIVER: 23 passed, 0 failed (791 instances)`, `INTEGRATION: 12 passed, 0 failed` ve
+`VERDICT: MENU BUILT | checks 50/50` — `--boot` yüzeyi: **19 sayfa, 57 bölüm, 449 seçenek,
 5 tab paneli**; sayfa sayısı ve sırası `script`'in kendi değeriyle karşılaştırılır
 (target actions dispatch + font/enum hattı dahil). Derleme kapısı ayrıca iki şeyi daha
 doğruluyor: 7 dinamik `Enum.Font` erişiminin hepsinin guard'a bağlandığı ve porttaki her

@@ -1022,28 +1022,83 @@ local UI = (function()
                     return tostring(item)
                 end
 
-                local function avatarIdFor(item)
-                    local id
-                    if item ~= nil then
-                        local ok, value = pcall(function() return item.UserId end)
-                        if ok then id = tonumber(value) end
+                -- Player rows.  The head shot used to be drawn only where a numeric user id
+                -- could be recovered from the row, so in a list of names most rows had no
+                -- profile slot at all, and the ones that did pointed at an rbxthumb url that
+                -- many clients never resolve -- the row showed its dark plate and nothing else.
+                -- Now: the player is looked up by name when the value is only a caption, every
+                -- row of a player list reserves its slot, the picture is fetched through the
+                -- same API the script's own ESP uses, and an unresolvable player still gets a
+                -- plate with their initial instead of a hole.
+                local function nameHint(item)
+                    local caption = captionFor(item)
+                    -- the script's own formatter prints "???" for a value it cannot resolve to
+                    -- a player any more; the raw string is still the best name available here
+                    if caption == nil or tostring(caption):find("?", 1, true) == 1 then
+                        caption = tostring(item)
                     end
-                    if id == nil and type(item) == "table" then
-                        id = tonumber(rawget(item, "UserId"))
-                    end
-                    if id and id > 0 and id < 10000000000 then return math.floor(id) end
-                    if type(item) == "string" then
-                        local printed = tonumber(string.match(item, "%((%d+)%)"))
-                        if printed and printed > 0 and printed < 10000000000 then return printed end
+                    caption = tostring(caption):gsub("%s*%([^)]*%)%s*$", "")
+                    caption = tostring(caption):gsub("^@", "")
+                    return (tostring(caption):match("^%s*(.-)%s*$")) or ""
+                end
+
+                local function playerFor(item)
+                    local direct = nil
+                    pcall(function()
+                        if typeof(item) == "Instance" and item:IsA("Player") then direct = item end
+                    end)
+                    if direct ~= nil then return direct end
+                    local wanted = string.lower(nameHint(item))
+                    if wanted == "" then return nil end
+                    wanted = string.gsub(wanted, "^@", "")
+                    local roster = {}
+                    pcall(function() roster = Players:GetPlayers() end)
+                    for _, player in ipairs(roster) do
+                        local names = {
+                            string.lower(tostring(player.Name or "")),
+                            string.lower(tostring(player.DisplayName or player.Name or "")),
+                        }
+                        for _, name in ipairs(names) do
+                            if name ~= "" and (name == wanted or string.find(wanted, name, 1, true)) then
+                                return player
+                            end
+                        end
                     end
                     return nil
                 end
 
-                -- a TextButton cannot indent its own label, so an avatar row drops
-                -- the button text and draws the caption next to the head shot
+                -- a row belongs to a player list when the list says so, when the value is a
+                -- Player, or when a caption resolves to somebody in the server.  A team list is
+                -- excluded by hand: it is filled from the same Places service and its names can
+                -- collide with a player's.
+                local specialPlayer = config.SpecialType == "Player"
+                local teamList = config.SpecialType == "Team"
+
+                local function playerRow(item)
+                    if teamList then return false end
+                    return specialPlayer or playerFor(item) ~= nil
+                end
+
+                local function avatarIdFor(item)
+                    if teamList then return nil end
+                    local probe = playerFor(item)
+                    if probe == nil and specialPlayer then probe = item end
+                    if probe == nil then return nil end
+                    local id = nil
+                    pcall(function() id = tonumber(probe.UserId) end)
+                    if id == nil and type(probe) == "table" then id = tonumber(rawget(probe, "UserId")) end
+                    if id == nil then id = tonumber(tostring(probe):match("%((%d+)%)")) end
+                    -- a whitelist saved as bare user ids is still a player row
+                    if id == nil then id = tonumber(probe) end
+                    if id ~= nil and id > 0 and id < 10000000000 then return math.floor(id) end
+                    return nil
+                end
+
                 local function decorateOption(option, item)
+                    if not playerRow(item) then
+                        return
+                    end
                     local id = avatarIdFor(item)
-                    if not id then return end
                     option.AutomaticSize = Enum.AutomaticSize.None
                     option.Size = UDim2.new(1, 0, 0, 28)
                     option.Text = ""
@@ -1056,9 +1111,42 @@ local UI = (function()
                     local face = make("ImageLabel", {
                         Name = "Avatar", BackgroundTransparency = 1, BorderSizePixel = 0,
                         Position = UDim2.fromOffset(1, 1), Size = UDim2.fromOffset(20, 20),
-                        Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144",
+                        Image = id and ("rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144") or "",
                     }, plate)
                     round(face, 10)
+                    if id == nil then
+                        local word = nameHint(item)
+                        local head = string.upper(string.sub(word, 1, 1))
+                        pcall(function()
+                            if utf8 ~= nil and word ~= "" then
+                                head = string.upper(utf8.char(utf8.codepoint(word, 1)))
+                            end
+                        end)
+                        local mark = text(plate, head, 11, colors.silver)
+                        mark.Name = "AvatarFallback"
+                        mark.Position = UDim2.fromOffset(0, 0)
+                        mark.Size = UDim2.new(1, 0, 1, 0)
+                        mark.BackgroundTransparency = 1
+                    else
+                        -- GetUserThumbnailAsync yields, so the row paints at once and the face
+                        -- is filled in by a worker; the old placeholder url stays until then.
+                        task.spawn(function()
+                            local content
+                            pcall(function()
+                                content = Players:GetUserThumbnailAsync(id, Enum.ThumbnailType.AvatarBust,
+                                    Enum.ThumbnailSize.Size150x150)
+                            end)
+                            if type(content) ~= "string" or content == "" then
+                                pcall(function()
+                                    content = Players:GetUserThumbnail(id, Enum.ThumbnailType.AvatarBust,
+                                        Enum.ThumbnailSize.Size150x150)
+                                end)
+                            end
+                            if type(content) == "string" and content ~= "" and face.Parent ~= nil then
+                                face.Image = content
+                            end
+                        end)
+                    end
                     local caption = text(option, captionFor(item), 12, colors.text)
                     caption.Name = "Caption"
                     caption.Font = Enum.Font.Gotham

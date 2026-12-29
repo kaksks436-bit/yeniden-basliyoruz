@@ -75,7 +75,13 @@ PAGE_ADD = (
 
 # sections whose controls were dropped along with the page or the feature
 SECTION_RETIRE = {"Trigger controls", "Character shortcuts", "Player shortcuts",
-                  "Object shortcuts", "Touch shortcuts"}
+                  "Object shortcuts", "Touch shortcuts",
+                  # "object tools sayfasindeki barriersi kaldır": the switch and the status
+                  # label it carried live on the House page with the rest of the house code
+                  "Barriers"}
+
+# a page the user renamed by hand: "target actions ismini değiştir target people yap"
+PAGE_RENAME = {"Target actions": "Target people"}
 
 # whole sections that simply move page
 SECTION_MOVE = {"Plot destinations": ("House", "Right")}
@@ -83,30 +89,29 @@ SECTION_MOVE = {"Plot destinations": ("House", "Right")}
 # the Bindings page dissolved into named sections on the grab page.  `flags` are the option
 # indices whose call sites are repointed at the new box; `rest` catches whatever else the old
 # box still holds (dividers, buttons, the mobile bind list).
+# "şu keybindsler varya çoğu işe yaramaz gereksiz bunları kaldır": a shortcut no longer
+# draws a row (see valkyrie-lib's key picker, which is now silent by default), so a section
+# whose only content was shortcuts has nothing left to show.  `host=True` keeps the handle
+# but points it at the page instead of a box: every AddKeybind call site below still works,
+# the binding still registers, and no empty box is left on the page.  Two sections carried
+# real switches next to their shortcuts, so they stay -- renamed to what they now hold.
 KEYBIND_SECTIONS = (
-    dict(var="CharBinds", side="Left", title="Character binds", icon="fingerprint-pattern",
+    dict(var="CharBinds", side="Left", title="Click teleport", icon="magnet",
          flags=["SmoothClickTP", "ClickTPKey", "ResetCharKey", "SitOnBlobmanKey", "ZoomKey",
                 "OwnSelfKey", "FrontflipKey", "BackflipKey"]),
-    dict(var="LegBinds", side="Left", title="Remove legs binds", icon="fingerprint-pattern",
-         flags=["RemoveLegsKey1", "RemoveLegsKey"]),
-    dict(var="ArmBinds", side="Left", title="Remove arms binds", icon="fingerprint-pattern",
-         flags=["RemoveArmsKey1", "RemoveArmsKey"]),
-    dict(var="LimbBinds", side="Left", title="Remove limbs binds",
-         icon="fingerprint-pattern", flags=["RemoveAllKey1", "RemoveAllKey"]),
-    dict(var="PlayerBinds", side="Left", title="Player binds", icon="scan-face",
+    dict(var="LegBinds", side="Left", host=True, flags=["RemoveLegsKey1", "RemoveLegsKey"]),
+    dict(var="ArmBinds", side="Left", host=True, flags=["RemoveArmsKey1", "RemoveArmsKey"]),
+    dict(var="LimbBinds", side="Left", host=True, flags=["RemoveAllKey1", "RemoveAllKey"]),
+    dict(var="PlayerBinds", side="Left", host=True,
          flags=["rmgucciplr", "bringplr", "bkickplr"]),
-    dict(var="PalletBinds", side="Left", title="Pallet spawn binds", icon="blocks",
-         flags=["SpawnPallet"]),
-    dict(var="ControlBinds", side="Left", title="Object control binds", icon="hand",
+    dict(var="PalletBinds", side="Left", host=True, flags=["SpawnPallet"]),
+    dict(var="ControlBinds", side="Left", title="Mobile buttons", icon="smartphone",
          flags=["ControlObject", "AutoClicker", "ExpOnMouse", "MobileKeybindsList"]),
-    dict(var="KillBinds", side="Right", title="Kill binds", icon="scan-face",
-         flags=["killplr"]),
-    dict(var="VoidBinds", side="Right", title="Void binds", icon="blocks", flags=[]),
-    dict(var="FlingBinds", side="Right", title="Fling binds", icon="orbit", flags=[]),
-    dict(var="AnchorBinds", side="Right", title="Anchor binds", icon="blocks",
-         flags=["anchorobject"]),
-    dict(var="DestroyBinds", side="Right", title="Destroy binds", icon="blocks",
-         flags=["destroyobject"]),
+    dict(var="KillBinds", side="Right", host=True, flags=["killplr"]),
+    dict(var="VoidBinds", side="Right", host=True, flags=[]),
+    dict(var="FlingBinds", side="Right", host=True, flags=[]),
+    dict(var="AnchorBinds", side="Right", host=True, flags=["anchorobject"]),
+    dict(var="DestroyBinds", side="Right", host=True, flags=["destroyobject"]),
 )
 # where the leftovers of each dissolved box end up
 KEYBIND_FALLBACK = {"LocalPlayer": "CharBinds", "Players2": "PlayerBinds",
@@ -120,7 +125,7 @@ PROTECTION_BINDS = (
     dict(picker="AntiNetK", flag="AntiInputLag", label="Anti Network Ownership"),
     dict(picker="AntiLagK", flag="AntiLag", label="Anti Lag"),
 )
-PROTECTION_SECTION = ("Combat", "Right", "Groupbox", "Protection binds", "shield-half")
+PROTECTION_SECTION = ("Combat", "Right", "Groupbox", "Protection binds", "shield-half", True)
 BINDING_BOX = re.compile(
     r'\n\t\tlocal (\w+) = tbl15\.Keybinds:Add(?:Left|Right)Groupbox\("([^"]*)", "([^"]*)"\)')
 
@@ -151,7 +156,12 @@ HOUSE_PAGE = "tbl15.HouseBox = tbl15.House:AddLeftGroupbox(\"House controls\", \
 HOUSE_MOVES = (
     ('Barrier:AddToggle("BreakBarrierT"', 'tbl15.HouseBox:AddToggle("BreakBarrierT"'),
     ('Auto:AddToggle("autohouse"', 'tbl15.HouseBox:AddToggle("autohouse"'),
+    # the barrier status label follows the switch it reports on, so the barriers box on the
+    # object tools page ends up holding nothing and is removed
+    ('Barrier:AddLabel("BarrierStatus"', 'tbl15.HouseBox:AddLabel("BarrierStatus"'),
 )
+BARRIER_DECL = 'local Barrier = tbl15.Toys:AddLeftGroupbox("Barriers"'
+KEYBIND_CAPTION = re.compile(r'(\b[\w.]+):AddLabel\((?:"[^"]*"|[^()\n]*)\):AddKeyPicker\(')
 # the two sections the admin page is built out of, in the order its script creates them
 ADMIN_SECTIONS = (
     ("Admin", "Left", "Admin access", "user-check"),
@@ -169,6 +179,18 @@ SECTION = re.compile(
 PRISTINE_TAB = re.compile(r'tbl15\.(\w+) = \w+:AddTab\("([^"]*)", "([^"]*)", "([^"]*)"\)')
 PRISTINE_SECTION = re.compile(
     r'tbl15\.(\w+):Add(Left|Right)(Groupbox|Tabbox)\(\s*"([^"]*)"(?:\s*,\s*"([^"]*)")?')
+
+
+def hidden(entry_or_name):
+    """True when a keybind section was reduced to shortcuts and gets no box of its own."""
+    if isinstance(entry_or_name, dict):
+        return bool(entry_or_name.get("host"))
+    return any(entry["var"] == entry_or_name and entry.get("host")
+               for entry in KEYBIND_SECTIONS)
+
+
+def hidden_vars():
+    return [entry["var"] for entry in KEYBIND_SECTIONS if entry.get("host")]
 
 
 def block_span(text, needle, label):
@@ -212,6 +234,11 @@ def drop_call(text, needle, label, note=print):
 
 def overlay(tabs, sections, note=print):
     """Retire the pages and sections that were asked for, then add the new ones back."""
+    tabs = [(handle, PAGE_RENAME.get(title, title), icon, PAGE_RENAME.get(tip, tip))
+            for handle, title, icon, tip in tabs]
+    if PAGE_RENAME:
+        note("layout: %s" % ", ".join('"%s" is now "%s"' % (before, after)
+                                      for before, after in sorted(PAGE_RENAME.items())))
     kept = [tab for tab in tabs if tab[1] not in PAGE_RETIRE]
     if len(kept) != len(tabs) - len(PAGE_RETIRE):
         raise SystemExit("layout: a retired page is not in the source script")
@@ -238,8 +265,11 @@ def overlay(tabs, sections, note=print):
             entry = (handle, side, entry[2], entry[3], entry[4])
         held.append(entry)
     for entry in KEYBIND_SECTIONS:
+        if entry.get("host"):
+            continue  # shortcuts only: the handle points at the page, no box is built
         held.append(("Combat", entry["side"], "Groupbox", entry["title"], entry["icon"]))
-    held.append(PROTECTION_SECTION)
+    if not PROTECTION_SECTION[4]:
+        held.append(PROTECTION_SECTION[:4] + (PROTECTION_SECTION[4],))
     held.append(("House", "Left", "Groupbox", "House controls", "map"))
     for handle, side, title, icon in ADMIN_SECTIONS:
         held.append((handle, side, "Groupbox", title, icon))
@@ -250,9 +280,10 @@ def overlay(tabs, sections, note=print):
 
 
 def protection_block():
-    """The grab-page section that now holds the three protection shortcuts."""
-    handle, side, kind, title, icon = PROTECTION_SECTION
-    lines = ['\t\ttbl15.ProtectionBinds = tbl15.Combat:Add%sGroupbox("%s", "%s")'
+    """Where the three protection shortcuts register now that they draw no row."""
+    handle, side, kind, title, icon, host = PROTECTION_SECTION
+    lines = ['\t\ttbl15.ProtectionBinds = tbl15.Combat' if host
+             else '\t\ttbl15.ProtectionBinds = tbl15.Combat:Add%sGroupbox("%s", "%s")'
              % (side, title, icon)]
     for entry in PROTECTION_BINDS:
         lines.append("")
@@ -308,9 +339,11 @@ def move_keybinds(text, extra="", note=print):
     for match in reversed(list(BINDING_BOX.finditer(region))):
         line_end = region.index("\n", match.end())
         region = region[:match.start()] + region[line_end:]
-    decls = "".join('\n\t\ttbl15.%s = tbl15.Combat:Add%sGroupbox("%s", "%s")'
-                    % (entry["var"], entry["side"], entry["title"], entry["icon"])
-                    for entry in KEYBIND_SECTIONS)
+    decls = "".join(
+        '\n\t\ttbl15.%s = tbl15.Combat' % entry["var"] if entry.get("host") else
+        '\n\t\ttbl15.%s = tbl15.Combat:Add%sGroupbox("%s", "%s")'
+        % (entry["var"], entry["side"], entry["title"], entry["icon"])
+        for entry in KEYBIND_SECTIONS)
     head = region.index("\n\t\t", 1) + 1
     region = region[:head] + decls.lstrip("\n") + "\n\n" + region[head:]
 
@@ -327,7 +360,11 @@ def move_keybinds(text, extra="", note=print):
         rest = KEYBIND_FALLBACK.get(var)
         if rest is None:
             raise SystemExit("layout: no home declared for the leftovers of %s" % var)
-        region = re.sub(r'\b%s:(Add\w+)\(' % re.escape(var), r'tbl15.%s:\1(' % rest, region)
+        home = ("tbl15.Combat" if hidden(rest) else "tbl15.%s" % rest)
+        region = re.sub(r'\b%s:(Add\w+)\(' % re.escape(var), home + r':\1(', region)
+    # a divider is a visible rule: it means nothing inside a section that draws no rows
+    for var in hidden_vars():
+        region = re.sub(r'\n\t\ttbl15\.%s:AddDivider\([^)]*\)', "", region)
     stranded = [var for var in olds
                 if re.search(r'\b%s[.:]Add' % re.escape(var), region)]
     if stranded:
@@ -337,8 +374,9 @@ def move_keybinds(text, extra="", note=print):
         raise SystemExit("layout: the moved shortcut blocks lost their end")
     added = KEYBIND_ADDED.rstrip("\n") + (("\n\n" + extra.rstrip("\n")) if extra else "")
     region = region[:tail] + "\n\n" + added + region[tail:]
-    note("layout: %d keybind sections built on the grab page, out of %s"
-         % (len(KEYBIND_SECTIONS), ", ".join(titles)))
+    note("layout: %d shortcut sections on the grab page (%d kept a box, %d register silently), "
+         "out of %s" % (len(KEYBIND_SECTIONS), len(KEYBIND_SECTIONS) - len(hidden_vars()),
+                        len(hidden_vars()), ", ".join(titles)))
     return text[:first] + region + text[last:]
 
 
@@ -353,7 +391,27 @@ def add_house_page(text, note=print):
         if text.count(old) != 1:
             raise SystemExit("layout: %s is not a single call any more" % old)
         text = text.replace(old, new, 1)
-    note("layout: the house barrier and the auto-teleport switch moved to the House page")
+    # nothing is left inside the barriers box, so the box goes with them
+    if re.search(r'\bBarrier[.:]Add', text):
+        raise SystemExit("layout: the barriers box still builds something")
+    line = text.index(BARRIER_DECL)
+    end = text.index("\n", line)
+    text = text[:line] + text[end + 1:]
+    note("layout: the house barrier, its status label and the auto-teleport switch moved to "
+         "the House page; the barriers box is gone from object tools")
+    return text
+
+
+def hide_keybind_captions(text, note=print):
+    """A shortcut used to draw a caption row that carried nothing but its own name.
+
+    `tbl12.AddKeybind` built its row as `box:AddLabel(text):AddKeyPicker(...)`.  The picker is
+    silent now, so the label is an orphan: the call is retargeted straight at the box.
+    """
+    text, hits = KEYBIND_CAPTION.subn(r"\1:AddKeyPicker(", text)
+    if hits == 0:
+        raise SystemExit("layout: no shortcut caption was found to remove")
+    note("layout: %d shortcut caption rows removed (the keys still register)" % hits)
     return text
 
 
@@ -594,6 +652,7 @@ def apply(text, note=print):
     note("layout: the method label is gone from silent aim (%d lines)" % gone)
     text = strip_protection_binds(text, note)
     text = move_keybinds(text, protection_block(), note)
+    text = hide_keybind_captions(text, note)
     text = add_house_page(text, note)
     text = inject_admin_page(text, note)
     text = restore_tabs(text, tabs, note)

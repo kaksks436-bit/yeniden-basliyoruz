@@ -121,6 +121,9 @@ local function expect(label, condition, detail)
 	end
 end
 
+-- the target page under the name the user asked for
+local TARGET_PAGE = "Target people"
+
 local methods = lib.Options and lib.Options.MethodSettingsTargets
 local targetPick = lib.Options and lib.Options.TargetDropdown
 local limbPicker = lib.Options and lib.Options.TargetActionsLimbDD
@@ -129,8 +132,14 @@ local wanted = {
 	"Kick", "Void", "Kill", "Bring", "Destroy Food", "Remove Gucci", "Remove Invisibility",
 	"Delete Seatables", "Delete Limbs", "Delete Legs", "Delete Arms", "Fling", "Sky",
 	"Ragdoll", "Banana Ragdoll", "Grab", "Anchor", "Unstick", "Teleport to Spawn",
-	"Kick [Slow]", "No Collision", "Oven", "Microwave", "Campfire", "Blob-Grab",
-	"Blob-Kill", "Blob-Kick", "Blob-Bring", "Blob-Follow",
+	"Oven", "Microwave", "Campfire",
+}
+
+-- "çoğu işe yaramaz gereksiz bunları kaldır": these seven were taken out of the list, so the
+-- harness fails if any of them creeps back in -- as a dropdown entry or as a dispatch body.
+local retired = {
+	"Kick [Slow]", "No Collision", "Blob-Grab", "Blob-Kill", "Blob-Kick", "Blob-Bring",
+	"Blob-Follow",
 }
 if methods then
 	local present = {}
@@ -142,6 +151,12 @@ if methods then
 	expect("Methods dropdown offers all " .. #wanted .. " actions", #missing == 0,
 		"missing: " .. table.concat(missing, ", ") .. " (of " .. #(methods.Values or {}) .. ")")
 	expect("Methods dropdown is searchable", methods.Searchable == true)
+	local back = {}
+	for _, label in ipairs(retired) do
+		if present[label] then table.insert(back, label) end
+	end
+	expect("the " .. #retired .. " retired actions are out of the list", #back == 0,
+		table.concat(back, ", "))
 else
 	expect("Methods dropdown exists", false, "lib.Options.MethodSettingsTargets nil")
 end
@@ -177,63 +192,61 @@ if methods then
 	expect("multi dropdown value is keyed by item", methods.Value["Delete Limbs"] == true
 		and methods.Value[1] == nil, "type=" .. typeof(methods.Value) .. " #" .. tostring(#methods.Value))
 
-	-- the untouched "Remove Invisibility" method is a canary for the original eight,
-	-- "No Collision" is a canary for the new dispatch: both write root properties
+	-- "Remove Invisibility" is the script's own method and it writes a root property, so it is
+	-- the canary for "apply reached exactly the selected characters".  The ported extras all
+	-- need network ownership or game toys, which no mock can hand out, so their wiring is
+	-- proven at build time instead (menu-port/target_actions.py asserts one body and one
+	-- dispatch entry per label, and that the retired ones are in neither).
 	local watched = {}
 	for _, player in ipairs(Players:GetPlayers()) do
 		local body = player.Character
 		local part = body and body:FindFirstChild("HumanoidRootPart")
 		if part then
 			part.Massless = true
-			part.CanCollide = true
 			table.insert(watched, { name = tostring(player.Name), root = part, selected = peers[1] == player
 				or peers[2] == player })
 		end
 	end
 
-	-- several sections build a "Run ..." button, so take the Mark tab's pair
+	-- several sections build a "Run ..." button, so take the target page's pair.  The page is
+	-- named what the user asked for ("target people"), not what the script called it.
 	local applyButton, serverButton = nil, nil
 	for _, option in pairs(lib.Options) do
-		if option.Type == "Button" and option.Tab and tostring(option.Tab.Name) == "Target actions"
+		if option.Type == "Button" and option.Tab and tostring(option.Tab.Name) == TARGET_PAGE
 			and (tostring(option.Name):find("Apply Method", 1, true) or tostring(option.Name):sub(1, 3) == "Run") then
 			if option.Name:find("Selected", 1, true) then applyButton = option end
 			if option.Name:find("Server", 1, true) then serverButton = option end
 		end
 	end
-	expect("Target actions apply buttons found", applyButton ~= nil and serverButton ~= nil)
+	expect("the renamed target page still has its apply buttons",
+	applyButton ~= nil and serverButton ~= nil)
 
 	if applyButton then
 		local ran, err = pcall(applyButton.Func)
 		expect("apply did not throw", ran, err)
 		MockRun(12)
 
-		local touched, untouched = 0, 0
+		local reached = 0
 		for _, entry in ipairs(watched) do
-			if entry.root.CanCollide == false and entry.root.Massless == false then
-				touched = touched + 1
-			else
-				untouched = untouched + 1
-			end
 			if entry.selected then
-				expect("selected target " .. entry.name .. " got the actions",
-					entry.root.Massless == false and entry.root.CanCollide == false,
-					"massless=" .. tostring(entry.root.Massless) .. " cancollide=" .. tostring(entry.root.CanCollide))
+				expect("selected target " .. entry.name .. " got the methods",
+					entry.root.Massless == false, "massless=" .. tostring(entry.root.Massless))
+				reached = reached + 1
 			else
 				expect("unselected target " .. entry.name .. " was left alone",
-					entry.root.Massless == true and entry.root.CanCollide == true,
-					"massless=" .. tostring(entry.root.Massless) .. " cancollide=" .. tostring(entry.root.CanCollide))
+					entry.root.Massless == true, "massless=" .. tostring(entry.root.Massless))
 			end
 		end
-		print("[boot] target actions applied to " .. touched .. " of " .. #watched .. " characters")
+		print("[boot] methods applied to " .. reached .. " of " .. #watched .. " characters")
 	end
 
 	-- the "Server" variant walks tbl7.PlayerList instead of the selection.  Deselect
 	-- everything except the one action whose effect is observable under the harness,
 	-- so an unrelated game-API stub cannot abort the thread.
 	if serverButton then
-		local single = { ["No Collision"] = true }
+		local single = { ["Remove Invisibility"] = true }
 		methods:SetValue(single)
-		for _, entry in ipairs(watched) do entry.root.CanCollide = true end
+		for _, entry in ipairs(watched) do entry.root.Massless = true end
 		local ran, err = pcall(serverButton.Func)
 		expect("server apply did not throw", ran, err)
 		MockRun(12)
@@ -241,7 +254,7 @@ if methods then
 		for _, entry in ipairs(watched) do
 			if entry.name ~= "Tester" then
 				expected = expected + 1
-				if entry.root.CanCollide == false then spread = spread + 1 end
+				if entry.root.Massless == false then spread = spread + 1 end
 			else
 				expect("the local player is never a target", entry.root.CanCollide == true)
 			end
@@ -262,16 +275,16 @@ local tabs, sections, captions = {}, 0, 0
 -- generated by menu-port/layout.py from the source script: the pages the menu has to
 -- offer in the order it has to offer them, then each page's sections in the column and
 -- the position the script stacks them, then its tab panels (which hold their own tabs).
-local scriptTabs = { "Overview", "Character", "Travel", "Target actions", "Grab & auras", "Defense", "Aim controls", "Object tools", "Effects", "Blobman", "Automation", "Visual overlays", "World & camera", "House", "Access lists", "Admin", "Utilities", "Preferences", "Appearance" }
+local scriptTabs = { "Overview", "Character", "Travel", "Target people", "Grab & auras", "Defense", "Aim controls", "Object tools", "Effects", "Blobman", "Automation", "Visual overlays", "World & camera", "House", "Access lists", "Admin", "Utilities", "Preferences", "Appearance" }
 local scriptSections = {
 	["Overview"] = { Left = {  }, Right = { "Session controls" }, Tabbox = {  } },
 	["Character"] = { Left = { "Movement values", "Animation controls" }, Right = { "Character behavior", "Character poses" }, Tabbox = {  } },
 	["Travel"] = { Left = { "Locations & travel" }, Right = { "Player destinations" }, Tabbox = {  } },
-	["Target actions"] = { Left = { "Choose players", "Action behavior" }, Right = { "Run target actions" }, Tabbox = {  } },
-	["Grab & auras"] = { Left = { "Grab controls", "Character binds", "Remove legs binds", "Remove arms binds", "Remove limbs binds", "Player binds", "Pallet spawn binds", "Object control binds" }, Right = { "Line tools", "Player auras", "Kill binds", "Void binds", "Fling binds", "Anchor binds", "Destroy binds", "Protection binds" }, Tabbox = {  } },
+	["Target people"] = { Left = { "Choose players", "Action behavior" }, Right = { "Run target actions" }, Tabbox = {  } },
+	["Grab & auras"] = { Left = { "Grab controls", "Click teleport", "Mobile buttons" }, Right = { "Line tools", "Player auras" }, Tabbox = {  } },
 	["Defense"] = { Left = { "Protection switches", "Protection tuning" }, Right = { "Recovery & safeguards", "Response actions", "Network behavior" }, Tabbox = {  } },
 	["Aim controls"] = { Left = { "Silent aim controls" }, Right = { "Camera assistance" }, Tabbox = {  } },
-	["Object tools"] = { Left = { "Barriers", "Anchoring", "Object utilities" }, Right = { "Object auras", "Aura behavior", "Object collections" }, Tabbox = {  } },
+	["Object tools"] = { Left = { "Anchoring", "Object utilities" }, Right = { "Object auras", "Aura behavior", "Object collections" }, Tabbox = {  } },
 	["Effects"] = { Left = { "Object effects", "Sound tools" }, Right = { "Explosion effects", "Experimental effects" }, Tabbox = {  } },
 	["Blobman"] = { Left = { "Choose Blobman targets", "Blobman behavior" }, Right = { "Run Blobman actions", "Blobman options" }, Tabbox = {  } },
 	["Automation"] = { Left = { "Automation setup", "Saved figures", "Automatic utilities" }, Right = { "Automation targets" }, Tabbox = { "Transform tuning" } },
@@ -462,15 +475,37 @@ print("[boot] surface: " .. #names .. " pages, " .. sections .. " sections, "
 local strays, homeless = {}, {}
 for _, flag in ipairs({ "GucciK", "AntiNetK", "AntiLagK" }) do
 	local bind = (lib.Options or {})[flag]
-	local label = bind and bind.Parent
-	local box = label and label.Parent
 	if bind == nil or bind.NoUI ~= true then table.insert(strays, flag) end
-	if box == nil or tostring(box.Name or "") ~= "Protection binds" then
-		table.insert(homeless, flag .. "=" .. tostring(box and box.Name))
+	if bind ~= nil and tostring((bind.Tab or {}).Name or "") ~= "Grab & auras" then
+		table.insert(homeless, flag .. "=" .. tostring(bind.Tab and bind.Tab.Name))
 	end
 end
 expect("no protection switch repeats itself as a keybind row", #strays == 0, table.concat(strays, ", "))
-expect("the protection shortcuts live on the grab page", #homeless == 0, table.concat(homeless, ", "))
+expect("the protection shortcuts still register, silently, on the grab page",
+	#homeless == 0, table.concat(homeless, ", "))
+
+-- ------------------------------------------------ the request-15 surface
+-- five screenshots, five asks: no keybind rows, avatars in the player lists, no barriers box
+-- on object tools, working admin commands, and a slimmer renamed target page.
+-- the parity block above already proves no page holds a barriers box; this proves the label
+-- that box carried is still reachable, now on the house page next to the switch it reports
+local status = (lib.Labels or {}).BarrierStatus
+expect("the barrier status line moved to the house page with its switch",
+	status ~= nil and tostring((status.Tab or {}).Name or "") == "House",
+	status == nil and "no BarrierStatus label" or tostring(status.Tab and status.Tab.Name))
+
+local silent, loud = 0, {}
+for flag, option in pairs(lib.Options or {}) do
+	if option.Type == "KeyPicker" then
+		if option.NoUI == true and typeof(option.UIElement) ~= "Instance" then
+			silent = silent + 1
+		else
+			table.insert(loud, flag)
+		end
+	end
+end
+expect("all " .. silent .. " keybinds register without drawing a row", #loud == 0,
+	table.concat(loud, ", "))
 
 -- ------------------------------------------------ the request-13 surface
 -- knobs, color cards, avatars, the sidebar search and the admin page are behaviour the
@@ -529,16 +564,71 @@ else
 	expect("a color card opens and closes again", false, "no color picker was built")
 end
 
-local faces = 0
+-- "oyuncuların profili gözükmüyo ve bi çoğunda o profil gözükecek yer bile yok": a player
+-- row used to get a profile slot only when the value happened to be a Player instance, and
+-- the slot itself pointed at a url no client resolved.  So: every row of every player list
+-- must hold a plate, that plate must hold a picture or an initial, and the picture must have
+-- been asked for through the game's own thumbnail API.
+local function rowsOf(option)
+	local list = option and option.UIElement and option.UIElement.List
+	if list == nil then return {} end
+	local out = {}
+	for _, child in ipairs(list:GetChildren()) do
+		if child:IsA("TextButton") then table.insert(out, child) end
+	end
+	return out
+end
+
+local function plateOf(row)
+	for _, child in ipairs(row:GetChildren()) do
+		if child.Name == "AvatarPlate" then return child end
+	end
+	return nil
+end
+
+local byName, unknown = nil, "Ghost (@nobody)"
+if targetPick and peers[2] ~= nil then byName = tostring(peers[2].Name) end
+if targetPick then
+	local mixed = {}
+	for _, player in ipairs(targetPick.Values or {}) do table.insert(mixed, player) end
+	-- three row kinds have to work: the Player instance, a caption that names a real player
+	-- (the admin / whitelist lists store those), and a name nobody in the server has
+	table.insert(mixed, byName)
+	table.insert(mixed, unknown)
+	targetPick:SetValues(mixed)
+end
+MockRun(8)
+
+local bare, faceless, plates, initials = 0, 0, 0, 0
 for _, option in pairs(lib.Options or {}) do
-	local widget = option.UIElement
-	if widget ~= nil and widget.Frame ~= nil then
-		for _, child in ipairs(widget.Frame:GetDescendants()) do
-			if child.Name == "AvatarPlate" then faces += 1 end
+	if option.SpecialType == "Player" then
+		for _, row in ipairs(rowsOf(option)) do
+			local plate = plateOf(row)
+			if plate == nil then
+				bare += 1
+			else
+				plates += 1
+				local face = plate:FindFirstChild("Avatar")
+				local mark = plate:FindFirstChild("AvatarFallback")
+				if mark ~= nil then initials += 1 end
+				-- a slot is filled when it shows a picture, or an initial for the one row whose
+				-- player cannot be found at all; an empty plate is the bug that was reported
+				if face == nil or (tostring(face.Image) == "" and mark == nil) then faceless += 1 end
+			end
 		end
 	end
 end
-expect("player rows carry a head shot", faces > 0, faces .. " avatar rows")
+local fetched, fetchedIds = 0, {}
+if MockThumbnailRequests then fetched, fetchedIds = MockThumbnailRequests() end
+expect("every player row reserves a profile slot", bare == 0, bare .. " rows with no plate")
+expect("a row that only names a player still gets their head shot",
+	byName == nil or (peers[2] ~= nil and fetchedIds[peers[2].UserId] == true),
+	"name=" .. tostring(byName) .. " fetched=" .. tostring(fetched))
+expect("a name nobody has gets an initial instead of a hole",
+	initials > 0 and byName ~= nil, initials .. " initials")
+expect("every profile slot shows a face or an initial", faceless == 0 and plates > 0,
+	plates .. " plates, " .. faceless .. " empty, " .. initials .. " initials")
+expect("the head shots come from the game's thumbnail API", fetched > 0, fetched .. " fetches")
 
 local uiWindow = (window and window.UIWindow) or lib.UIWindow or window
 local search = uiWindow and uiWindow.SearchBox
@@ -595,6 +685,33 @@ if roster ~= nil and run ~= nil and #peers >= 2 then
 		grant:SetValue(false)
 		run(peers[1], ";kill " .. peers[2].Name)
 		expect("taking admin back empties the roster", roster[peers[1]] == nil, "cleared")
+
+		-- the reported failure: the switch was already on when the friend was put on the list,
+		-- and the grant table was only ever filled by the switch's own callback, so their chat
+		-- line was thrown away without a word
+		grant:SetValue(true)
+		holder:SetValue({ [peers[1]] = true, [peers[2]] = true })
+		expect("a player picked after the switch still gets admin", roster[peers[2]] ~= nil,
+			roster[peers[2]] ~= nil and "granted" or "stale cache")
+
+		-- and the command has to leave a mark.  The shipped tbl12.Kill refuses to act more than
+		-- 15000 studs from workspace.SpawnLocation -- a part most experiences do not have -- so
+		-- the old reply was "Ran kill" about a player who was still standing
+		local body = workspace:FindFirstChild(peers[1].Name)
+		local life = body ~= nil and body:FindFirstChild("Humanoid") or nil
+		if life ~= nil then
+			life.Health = 100
+			local spoken = pcall(run, peers[2], ";kill " .. peers[1].Name)
+			MockRun(2)
+			expect(";kill from chat puts the target down", spoken and life.Health <= 0,
+				"health " .. tostring(life.Health))
+			life.Health = 0
+			expect("killing a player who is already down is refused",
+				run(peers[2], ";kill " .. peers[1].Name) == false, "refused twice")
+		else
+			expect(";kill from chat puts the target down", false, "the mock has no humanoid to kill")
+			expect("killing a player who is already down is refused", false, "no humanoid")
+		end
 	end
 else
 	expect("the admin page ships its controls", false,

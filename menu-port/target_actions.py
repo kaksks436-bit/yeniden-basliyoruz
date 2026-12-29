@@ -89,68 +89,16 @@ ACTIONS = [
 \t\ttbl12.RNO(root)
 \tend)
 """),
-    ("Kick [Slow]", """
-\tlocal character, root, humanoid = tbl12.Char(player)
+]
 
-\tif not root or not humanoid or humanoid.Health == 0 or root:FindFirstChild("KickBP") then
-\t\treturn
-\tend
-\tlocal bodyPosition = Instance.new("BodyPosition")
-\tbodyPosition.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-\tbodyPosition.Position = root.Position + Vector3.new(0, 7, 0)
-\tbodyPosition.Name = "KickBP"
-\tbodyPosition.Parent = root
-
-\ttask.spawn(function()
-\t\tlocal started = tick()
-
-\t\twhile root.Parent and character and character.Parent and tick() - started < 2.5 do
-\t\t\ttbl12.Grab(root)
-\t\t\ttask.spawn(tbl12.Ragdoll, character)
-\t\t\ttask.wait(0.1)
-\t\t\ttbl12.RNO(root)
-\t\t\ttask.wait(0.1)
-\t\tend
-
-\t\tif bodyPosition.Parent then
-\t\t\tbodyPosition:Destroy()
-\t\tend
-\tend)
-"""),
-    ("No Collision", """
-\tlocal character = tbl12.Char(player)
-
-\tif not character then
-\t\treturn
-\tend
-\tlocal solid = {}
-
-\tfor _, part in ipairs(character:GetDescendants()) do
-\t\tif part:IsA("BasePart") and part.CanCollide then
-\t\t\tpart.CanCollide = false
-\t\t\ttable.insert(solid, part)
-\t\tend
-\tend
-
-\ttask.delay(2, function()
-\t\tfor _, part in ipairs(solid) do
-\t\t\tif part.Parent then
-\t\t\t\tpart.CanCollide = true
-\t\t\tend
-\t\tend
-\tend)
-"""),
-    ("Blob-Grab", """
-\tlocal _, root = tbl12.Char(player)
-
-\tif root then
-\t\ttbl14.Grab(root)
-\tend
-"""),
-    ("Blob-Kill", "tbl14.Kill(player)"),
-    ("Blob-Kick", "tbl14.Kick(player)"),
-    ("Blob-Bring", "tbl14.Bring(player)"),
-    ("Blob-Follow", "tbl14.Follow(player)"),
+# the seven the user called useless ("çoğu işe yaramaz gereksiz bunları kaldır"): each one
+# either repeats something that stays under a better name (Kick [Slow] beside Kick, Blob-Kill
+# beside Kill) or is a blobman aura that belongs on the aura pages rather than in a target
+# dropdown.  They are listed here, out of ACTIONS, so the boot harness can assert they are
+# really gone instead of trusting a screenshot.
+RETIRED_LABELS = [
+    "Kick [Slow]", "No Collision", "Blob-Grab", "Blob-Kill", "Blob-Kick", "Blob-Bring",
+    "Blob-Follow",
 ]
 
 LABELS = [label for label, _ in ACTIONS]
@@ -297,6 +245,9 @@ def apply(merged, check):
 
     if len(set(LABELS)) != len(LABELS):
         raise SystemExit("target actions: duplicate dropdown label")
+    came_back = [label for label in RETIRED_LABELS if label in LABELS]
+    if came_back:
+        raise SystemExit("target actions: retired labels are back: %s" % ", ".join(came_back))
     clash = ORIGINAL_LABELS.intersection(LABELS)
     if clash:
         raise SystemExit("target actions: label already handled by the original code: %s"
@@ -315,6 +266,20 @@ def apply(merged, check):
     for label in LABELS:
         if merged.count('["%s"] = function(player)' % label) != 1:
             raise SystemExit("target actions: body missing for %r" % label)
+    # scoped to what this stage owns: the Methods dropdown and the dispatch table.  Several of
+    # these labels are also plain aura names elsewhere in the script ("Kick [Slow]" is a player
+    # aura), and those pages were never ours to prune.
+    start = merged.index('\t\t\t\t"Delete Seatables",\n')
+    stop = merged.index("\n\t\t\t},\n", start)
+    order_at = merged.index("tbl12.TargetExtrasOrder = {")
+    order_end = merged.index("\n", order_at)
+    for label in RETIRED_LABELS:
+        in_list = merged.count('"%s",' % label, start, stop)
+        in_order = merged.count('"%s"' % label, order_at, order_end)
+        in_body = merged.count('["%s"] = function(player)' % label)
+        if in_list or in_order or in_body:
+            raise SystemExit("target actions: %r is still wired (%d dropdown, %d order, %d body)"
+                             % (label, in_list, in_order, in_body))
     if merged.count("tbl12.TargetExtrasOrder = {") != 1:
         raise SystemExit("target actions: order table not inserted")
     return merged
@@ -324,6 +289,8 @@ def report():
     print("target actions: %d new labels (8 original + %d = %d total in the Methods list)"
           % (len(LABELS), len(LABELS), len(ORIGINAL_LABELS) + len(LABELS)))
     print("  " + ", ".join(LABELS))
+    print("target actions: %d labels retired: %s"
+          % (len(RETIRED_LABELS), ", ".join(RETIRED_LABELS)))
 
 
 if __name__ == "__main__":

@@ -1409,7 +1409,26 @@ serviceMethods.CoreGui = {}
 serviceMethods.Workspace = {}
 serviceMethods.Lightning = {}
 serviceMethods.Teams = {}
-serviceMethods.Players = {}
+-- Players thumbnail API.  The interface asks for a head shot per player row; recording the
+-- request is what lets the harness prove the row really fetched one instead of trusting a
+-- placeholder image url that no mock can resolve.
+local thumbnailRequests = {}
+serviceMethods.Players = {
+	GetUserThumbnailAsync = function(self, userId, kind, size)
+		local id = math.floor(tonumber(userId) or 0)
+		if id <= 0 then return "" end
+		table.insert(thumbnailRequests, id)
+		return "rbxasset://faces/" .. tostring(id) .. "-bust.png"
+	end,
+	GetUserThumbnail = function(self, userId, kind, size)
+		return serviceMethods.Players.GetUserThumbnailAsync(nil, userId, kind, size)
+	end,
+}
+function MockThumbnailRequests()
+	local unique = {}
+	for _, id in ipairs(thumbnailRequests) do unique[id] = true end
+	return #thumbnailRequests, unique
+end
 
 local function makeService(name)
 	if services[name] then return services[name] end

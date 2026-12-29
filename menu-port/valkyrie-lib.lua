@@ -1201,6 +1201,9 @@ local function makeDropdown(subject, idx, options, forceMulti)
 				-- them FormatOption / FormatDisplay
 				FormatOption = options.FormatListValue or options.FormatOption,
 				FormatDisplay = options.FormatDisplayValue or options.FormatDisplay,
+				-- the UI needs to know a list holds players: those rows carry a profile picture,
+				-- and one has to be reserved even for a value that is only a caption
+				SpecialType = options.SpecialType,
 			Parent = self.Indent,
 			Callback = function(value)
 				if self.Disabled then return end
@@ -1422,7 +1425,12 @@ local function makeKeyPicker(subject, idx, options)
 	self.SpecialKeys = modifierNames
 	self.ModifierCodes = modifierNames
 	self.SyncToggleState = options.SyncToggleState == true
-	self.NoUI = options.NoUI == true
+	-- A keybind row is the one part of this menu the user called dead weight: every shortcut
+	-- in the script either repeats a toggle that is already on screen or asks for a key nobody
+	-- was going to press.  So a picker registers its key and stays silent unless a caller
+	-- explicitly asks for the row (options.ShowRow), which keeps the bindings alive --
+	-- including the ones a saved config carries -- without a single "None" box in the menu.
+	self.NoUI = options.ShowRow ~= true
 	self.MenuVisible = true
 	local default = options.Default
 	if typeof(default) == "EnumItem" then
