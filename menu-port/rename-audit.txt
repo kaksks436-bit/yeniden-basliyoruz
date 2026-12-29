@@ -23,8 +23,8 @@ flag11   -> locked
 tbl13    -> profile
 n38      -> span
 v28      -> shadow
-str5     -> phrase
 tbl15    -> catalog
+str5     -> phrase
 fn22     -> broadcast
 tbl18    -> network
 fn18     -> dispatch

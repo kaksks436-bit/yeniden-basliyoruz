@@ -1425,12 +1425,13 @@ local function makeKeyPicker(subject, idx, options)
 	self.SpecialKeys = modifierNames
 	self.ModifierCodes = modifierNames
 	self.SyncToggleState = options.SyncToggleState == true
-	-- A keybind row is the one part of this menu the user called dead weight: every shortcut
-	-- in the script either repeats a toggle that is already on screen or asks for a key nobody
-	-- was going to press.  So a picker registers its key and stays silent unless a caller
-	-- explicitly asks for the row (options.ShowRow), which keeps the bindings alive --
-	-- including the ones a saved config carries -- without a single "None" box in the menu.
-	self.NoUI = options.ShowRow ~= true
+	-- Which shortcuts draw a row is the script's own decision and is honoured as written: a
+	-- toggle that carries a key (Flight, Walkspeed, Noclip) asks for NoUI = false and has to be
+	-- clickable, while a shortcut whose row only repeated its own caption asks for NoUI = true.
+	-- The port does add one thing: `tbl12.AddKeybind` passes NoUI = true for every shortcut, so
+	-- the two grab-page boxes that were kept for their binds mark themselves ShowKeybindRows and
+	-- the helper flips that one call -- a bind you cannot see is a bind you cannot set.
+	self.NoUI = options.NoUI == true
 	self.MenuVisible = true
 	local default = options.Default
 	if typeof(default) == "EnumItem" then
