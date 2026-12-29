@@ -119,5 +119,5 @@ lucide-icons                             -> valkyrie-glyphs
 2026-09-01T03:49:17.713242330+00:00      -> 2026-11-02T09:15:04.221773010+00:00
 getgenv().LoadTime                       -> getgenv().ValkyrieBoot
 EmberUI                                  -> profiles
-mstudio45                                -> kept (real dependency)
 lucide-roblox-direct                     -> kept (real dependency)
+mstudio45                                -> kept (real dependency)

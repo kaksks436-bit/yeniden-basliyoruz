@@ -1,3 +1,11 @@
+-- ARŞİV -- bu dosya çalıştırılmak için DEĞİL. Arayüz katmanının tarihsel kaynağıdır
+-- (menu-port/valkyrie-core.lua buradan türetildi) ve PR #1'den beri bozuk duruyor: 68.
+-- satıra, başka bir script'in kimlik-doğrulama bloğu (sha256 + __bvcLoading + hex
+-- tablosu) buton yapıcısının ortasına yapışmış. Bu yüzden 68. satırda
+-- "Expected identifier when parsing expression, got 'local'" hatası verir.
+--
+-- ÇALIŞTIRILACAK DOSYA: ana-script.lua (repodaki tek deliverable).
+-- Bu kopya yalnızca karşılaştırma için saklanıyor; düzeltilmeye çalışılmadı.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
