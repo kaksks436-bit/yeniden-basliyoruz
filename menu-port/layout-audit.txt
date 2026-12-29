@@ -17,7 +17,7 @@ Travel  [route]  Travel
 
 Target people  [scan-face]  Target people
     L 1.  Choose players
-    L 2.  Action behavior
+    L 2.  Method
     R 1.  Run target actions
 
 Grab & auras  [orbit]  Grab & auras

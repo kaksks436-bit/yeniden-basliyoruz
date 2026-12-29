@@ -89,6 +89,19 @@ ACTIONS = [
 \t\ttbl12.RNO(root)
 \tend)
 """),
+    # "methods kısmına control ekle, control objects ekle": riding another player is the one
+    # action that has to keep running once it starts, so it refuses a second ride (the feature
+    # toggles itself off when called again) and gets its own thread -- ControlCharacter holds a
+    # render loop until the ride ends, and it must not hold the apply queue with it.
+    ("Control Objects", """
+\tif not tbl7.States.ControlCharacter then
+\t\tlocal character = tbl12.Char(player)
+
+\t\tif character then
+\t\t\ttask.spawn(tbl12.ControlCharacter, character)
+\t\tend
+\tend
+"""),
 ]
 
 # the seven the user called useless ("çoğu işe yaramaz gereksiz bunları kaldır"): each one

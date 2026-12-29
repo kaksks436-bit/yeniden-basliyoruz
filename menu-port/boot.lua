@@ -131,6 +131,9 @@ local TARGET_PAGE = "Target people"
 
 local methods = lib.Options and lib.Options.MethodSettingsTargets
 local targetPick = lib.Options and lib.Options.TargetDropdown
+-- the target page's own "Apply Method (Selected players)" button; the control gate below rides
+-- a target through it, so it has to outlive the block that finds it
+local applyMethodsButton = nil
 local limbPicker = lib.Options and lib.Options.TargetActionsLimbDD
 
 local wanted = {
@@ -225,6 +228,7 @@ if methods then
 	end
 	expect("the renamed target page still has its apply buttons",
 	applyButton ~= nil and serverButton ~= nil)
+	applyMethodsButton = applyButton
 
 	if applyButton then
 		local ran, err = pcall(applyButton.Func)
@@ -287,7 +291,7 @@ local scriptSections = {
 	["Overview"] = { Left = {  }, Right = { "Session controls" }, Tabbox = {  } },
 	["Character"] = { Left = { "Movement values", "Animation controls" }, Right = { "Character behavior", "Character poses" }, Tabbox = {  } },
 	["Travel"] = { Left = { "Locations & travel" }, Right = { "Player destinations" }, Tabbox = {  } },
-	["Target people"] = { Left = { "Choose players", "Action behavior" }, Right = { "Run target actions" }, Tabbox = {  } },
+	["Target people"] = { Left = { "Choose players", "Method" }, Right = { "Run target actions" }, Tabbox = {  } },
 	["Grab & auras"] = { Left = { "Grab controls", "Click teleport", "Remove legs binds", "Remove arms binds", "Remove limbs binds", "Pallet spawn binds", "Object control binds" }, Right = { "Line tools", "Player auras", "Kill binds", "Void binds", "Fling binds", "Anchor binds", "Destroy binds" }, Tabbox = {  } },
 	["Defense"] = { Left = { "Protection switches", "Protection tuning" }, Right = { "Recovery & safeguards", "Response actions", "Network behavior" }, Tabbox = {  } },
 	["Aim controls"] = { Left = { "Silent aim controls" }, Right = { "Camera assistance" }, Tabbox = {  } },
@@ -473,6 +477,27 @@ for _, word in ipairs(descriptive) do
 end
 expect("captions describe their switches", back >= 8, back .. "/" .. #descriptive .. " missing: " .. table.concat(missing, ", "))
 expect("the option registry is populated", captions >= 200, captions)
+
+-- "target people sayfasindaki action behaivor ismini method yap": the box that carries the
+-- Methods dropdown is titled what was asked for, and the old title is gone.  This pair is
+-- pinned by hand on purpose -- the layout table above is regenerated from the layout stage, so
+-- it follows whatever that stage does and cannot notice the rename itself being lost.
+local renamedOn, staleBoxes = nil, {}
+for page, sides in pairs(stacked) do
+	for _, side in ipairs({ "Left", "Right" }) do
+		for _, entry in ipairs(sides[side] or {}) do
+			if entry.title == "Method" then renamedOn = page end
+			if entry.title == "Action behavior" then
+				table.insert(staleBoxes, page .. "/" .. side)
+			end
+		end
+	end
+end
+expect("the methods box carries the requested name", renamedOn == TARGET_PAGE,
+	"Method is on " .. tostring(renamedOn))
+expect("the box is not called action behavior any more", #staleBoxes == 0,
+	table.concat(staleBoxes, ", "))
+
 print("[boot] surface: " .. #names .. " pages, " .. sections .. " sections, "
 	.. captions .. " options, " .. panelCount .. " tab panels, " .. #scriptTabs
 	.. " pages in the source script")
@@ -876,16 +901,75 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			frame.Health = frame.MaxHealth
 		end
 	end
-	mouseStub.Target = nil
-	MockRaycastHit = nil
+
+	-- "methods kısmına control ekle, control objects ekle": the Method page's dropdown now carries
+	-- the ride as well, so selecting that entry and pressing the page's own apply button has to
+	-- put the rider below the map instead of on screen next to the target.
+	local rideLabel = "Control Objects"
+	local offered = false
+	for _, label in ipairs(methods ~= nil and methods.Values or {}) do
+		if label == rideLabel then offered = true break end
+	end
+	expect("the methods list offers riding a target", offered,
+		rideLabel .. " is" .. (offered and "" or " not") .. " in the methods list")
+
+	if offered and methods ~= nil and applyMethodsButton ~= nil and targetPick ~= nil then
+		mouseStub.Target = peerRoot
+		MockRaycastHit = peerRoot
+		targetPick:SetValue({ [peers[1]] = true })
+		methods:SetValue({ [rideLabel] = true })
+		applyMethodsButton.Func()
+		MockRun(8)
+		local riding, total = 0, 0
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				total = total + 1
+				if part.LocalTransparencyModifier == 1 then riding = riding + 1 end
+			end
+		end
+		expect("applying the methods list rides the target instead of showing our body",
+			total > 0 and riding == total and myRoot.CFrame.Position.Y < -200,
+			riding .. "/" .. total .. " hidden, y=" .. tostring(myRoot.CFrame.Position.Y))
+
+		-- and it has to let go again when the body under it stops being a body
+		peerFrame.Health = 0
+		MockRun(8)
+		local leftovers = 0
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") and part.LocalTransparencyModifier ~= 0 then leftovers = leftovers + 1 end
+		end
+		expect("a ride started from the methods list ends with the target", leftovers == 0
+			and myRoot.Anchored == false and myRoot.CanCollide == true,
+			leftovers .. " parts still hidden, anchored=" .. tostring(myRoot.Anchored))
+
+		local ridden = workspace:FindFirstChild(peers[1].Name)
+		local riddenFrame = ridden and ridden:FindFirstChildWhichIsA("Humanoid")
+		if riddenFrame ~= nil then
+			riddenFrame.Health = riddenFrame.MaxHealth
+		end
+		methods:SetValue({})
+	else
+		expect("applying the methods list rides the target instead of showing our body", false,
+			"dropdown=" .. tostring(methods ~= nil)
+			.. " button=" .. tostring(applyMethodsButton ~= nil))
+		expect("a ride started from the methods list ends with the target", false, "nothing applied")
+	end
 else
-	expect("control object hides our own character while riding", false,
-		"bind=" .. tostring(controlBind ~= nil) .. " root=" .. tostring(myRoot ~= nil)
-		.. " target=" .. tostring(peerRoot ~= nil) .. " mouse=" .. tostring(mouseStub ~= nil))
-	expect("the ridden body is stowed below the map, not under the target", false, "no ride")
-	expect("a flailing target does not lift our character into view", false, "no ride")
-	expect("control object gives the character back when the ride ends", false, "no ride")
+	-- the harness lost something the ride needs: say which, rather than pass silently
+	local missing = "bind=" .. tostring(controlBind ~= nil) .. " root=" .. tostring(myRoot ~= nil)
+		.. " target=" .. tostring(peerRoot ~= nil) .. " frame=" .. tostring(peerFrame ~= nil)
+	expect("control object hides our own character while riding", false, missing)
+	expect("the ridden body is stowed below the map, not under the target", false, missing)
+	expect("a flailing target does not lift our character into view", false, missing)
+	expect("control object gives the character back when the ride ends", false, missing)
+	expect("the methods list offers riding a target", false, missing)
+	expect("applying the methods list rides the target instead of showing our body", false, missing)
+	expect("a ride started from the methods list ends with the target", false, missing)
 end
+
+-- whatever happened above, the cursor is nobody's body again
+mouseStub.Target = nil
+MockRaycastHit = nil
 
 -- every member the shell touched that its instances do not have
 local audit = MockMemberAudit or {}

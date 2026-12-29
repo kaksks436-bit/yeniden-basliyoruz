@@ -86,6 +86,11 @@ PAGE_RENAME = {"Target actions": "Target people"}
 # whole sections that simply move page
 SECTION_MOVE = {"Plot destinations": ("House", "Right")}
 
+# a box the user renamed by hand: "target people sayfasindaki action behaivor ismini method yap".
+# The rename happens where the box is built, so the audit, the boot layout expectation and the
+# section patcher all follow it from here.
+SECTION_RENAME = {"Action behavior": "Method"}
+
 # the Bindings page dissolved into named sections on the grab page.  `flags` are the option
 # indices whose call sites are repointed at the new box; `rest` catches whatever else the old
 # box still holds (dividers, buttons, the mobile bind list).
@@ -280,6 +285,8 @@ def overlay(tabs, sections, note=print):
         if entry[3] in targets:
             handle, side = targets[entry[3]]
             entry = (handle, side, entry[2], entry[3], entry[4])
+        if entry[3] in SECTION_RENAME:
+            entry = (entry[0], entry[1], entry[2], SECTION_RENAME[entry[3]], entry[4])
         held.append(entry)
     for entry in KEYBIND_SECTIONS:
         if entry.get("host"):
@@ -290,6 +297,9 @@ def overlay(tabs, sections, note=print):
     held.append(("House", "Left", "Groupbox", "House controls", "map"))
     for handle, side, title, icon in ADMIN_SECTIONS:
         held.append((handle, side, "Groupbox", title, icon))
+    if SECTION_RENAME:
+        note("layout: %s" % ", ".join('"%s" is now "%s"' % (before, after)
+                                      for before, after in sorted(SECTION_RENAME.items())))
     note("layout: %d sections retired, %d added, %d moved page"
          % (len(SECTION_RETIRE),
             len(KEYBIND_SECTIONS) + 1 + len(ADMIN_SECTIONS) + 1, len(targets)))
@@ -564,6 +574,7 @@ def place_sections(text, tabs, sections, note=print):
 
     def rewrite(match):
         table, handle, side, kind, title, icon, rest = match.groups()
+        title = SECTION_RENAME.get(title, title)
         target = want.get(title)
         if target is None:
             raise SystemExit("layout: the section %r is not in the source script" % title)
