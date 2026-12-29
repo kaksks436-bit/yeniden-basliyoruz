@@ -3883,13 +3883,13 @@ local function makeKeyPicker(subject, idx, options)
 	self.SpecialKeys = modifierNames
 	self.ModifierCodes = modifierNames
 	self.SyncToggleState = options.SyncToggleState == true
-	-- Which shortcuts draw a row is the script's own decision and is honoured as written: a
-	-- toggle that carries a key (Flight, Walkspeed, Noclip) asks for NoUI = false and has to be
-	-- clickable, while a shortcut whose row only repeated its own caption asks for NoUI = true.
-	-- The port does add one thing: `tbl12.AddKeybind` passes NoUI = true for every shortcut, so
-	-- the two grab-page boxes that were kept for their binds mark themselves ShowKeybindRows and
-	-- the helper flips that one call -- a bind you cannot see is a bind you cannot set.
-	self.NoUI = options.NoUI == true
+	-- Every shortcut in this script that is not on the grab page either repeats a toggle that is
+	-- already on screen or asks for a key nobody was going to press, so a picker registers its
+	-- key and stays silent unless a caller explicitly asks for the row.  That is what keeps the
+	-- rest of the menu free of "None" boxes while the grab page's own boxes (marked
+	-- ShowKeybindRows by the layout, and routed through the port's version of `tbl12.AddKeybind`)
+	-- still show theirs.
+	self.NoUI = options.ShowRow ~= true
 	self.MenuVisible = true
 	local default = options.Default
 	if typeof(default) == "EnumItem" then
@@ -19569,6 +19569,10 @@ end
 				if k.Parent then
 					k.CanCollide = thread.CanCollide
 					k.CanQuery = thread.CanQuery
+					pcall(function()
+						k.LocalTransparencyModifier = thread.LocallyHidden or 0
+						k.Anchored = thread.Anchored and true or false
+					end)
 				end
 			end
 
@@ -19646,11 +19650,19 @@ end
 
 			local function measure(params, request)
 				for _, ticket in params:QueryDescendants("BasePart") do
-					controlCharacter.Parts[ticket] = { CanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery }
+					controlCharacter.Parts[ticket] = {
+						CanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery,
+						Anchored = ticket.Anchored, LocallyHidden = ticket.LocalTransparencyModifier,
+					}
 					ticket.CanCollide = false
 
 					if request then
 						ticket.CanQuery = false
+					else
+						-- our own body is not on screen while we are in someone else's
+						pcall(function()
+							ticket.LocalTransparencyModifier = 1
+						end)
 					end
 				end
 			end
@@ -19659,6 +19671,25 @@ end
 			measure(arg, true)
 			humanoid.AutoRotate = false
 			currentCamera.CameraSubject = humanoid
+
+			-- the ridden body stays out of sight: below the map rather than below the target, so
+			-- a grab, a fling or a thrash cannot lift our own character into the frame
+			local function stow()
+				local floor = -500
+				-- the game moves the kill plane around and the host may answer with anything, so
+				-- only a sane one is worth parking against
+				pcall(function()
+					local plane = tonumber(workspace.FallenPartsDestroyHeight)
+					if plane ~= nil and plane < 0 and plane > -20000 then
+						floor = plane
+					end
+				end)
+				local target = humanoidRootPart.Position
+				local depth = math.max(math.min(target.Y - 250, floor + 120), floor + 40)
+				payload.Anchored = true
+				payload.CFrame = CFrame.new(target.X, depth, target.Z)
+			end
+			stow()
 
 			controlCharacter.JumpConnection = UserInputService.JumpRequest:Connect(function()
 				if controlCharacter.Active and humanoid.Parent then
@@ -19679,7 +19710,7 @@ end
 								humanoidRootPart.CFrame = CFrame.lookAt(humanoidRootPart.Position, humanoidRootPart.Position + vector.Unit)
 							end
 
-							payload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)
+							stow()
 							local moveDirection = record.MoveDirection
 							local ticket = humanoid
 							local move = ticket.Move
@@ -30758,18 +30789,27 @@ Escape Timer: %*]]
 	do
 		catalog.CharBinds = catalog.Combat:AddLeftGroupbox("Click teleport", "magnet")
 		catalog.CharBinds.ShowKeybindRows = true
-		catalog.LegBinds = catalog.Combat
-		catalog.ArmBinds = catalog.Combat
-		catalog.LimbBinds = catalog.Combat
+		catalog.LegBinds = catalog.Combat:AddLeftGroupbox("Remove legs binds", "footprints")
+		catalog.LegBinds.ShowKeybindRows = true
+		catalog.ArmBinds = catalog.Combat:AddLeftGroupbox("Remove arms binds", "hand")
+		catalog.ArmBinds.ShowKeybindRows = true
+		catalog.LimbBinds = catalog.Combat:AddLeftGroupbox("Remove limbs binds", "activity")
+		catalog.LimbBinds.ShowKeybindRows = true
 		catalog.PlayerBinds = catalog.Combat
-		catalog.PalletBinds = catalog.Combat
-		catalog.ControlBinds = catalog.Combat:AddLeftGroupbox("Mobile buttons", "smartphone")
+		catalog.PalletBinds = catalog.Combat:AddLeftGroupbox("Pallet spawn binds", "blocks")
+		catalog.PalletBinds.ShowKeybindRows = true
+		catalog.ControlBinds = catalog.Combat:AddLeftGroupbox("Object control binds", "hand")
 		catalog.ControlBinds.ShowKeybindRows = true
-		catalog.KillBinds = catalog.Combat
-		catalog.VoidBinds = catalog.Combat
-		catalog.FlingBinds = catalog.Combat
-		catalog.AnchorBinds = catalog.Combat
-		catalog.DestroyBinds = catalog.Combat
+		catalog.KillBinds = catalog.Combat:AddRightGroupbox("Kill binds", "skull")
+		catalog.KillBinds.ShowKeybindRows = true
+		catalog.VoidBinds = catalog.Combat:AddRightGroupbox("Void binds", "orbit")
+		catalog.VoidBinds.ShowKeybindRows = true
+		catalog.FlingBinds = catalog.Combat:AddRightGroupbox("Fling binds", "rocket")
+		catalog.FlingBinds.ShowKeybindRows = true
+		catalog.AnchorBinds = catalog.Combat:AddRightGroupbox("Anchor binds", "anchor")
+		catalog.AnchorBinds.ShowKeybindRows = true
+		catalog.DestroyBinds = catalog.Combat:AddRightGroupbox("Destroy binds", "trash-2")
+		catalog.DestroyBinds.ShowKeybindRows = true
 
 		local Presets = catalog.AutoClicker:AddLeftGroupbox("Saved figures", "bookmark")
 		local settings = {}
@@ -31117,7 +31157,7 @@ Escape Timer: %*]]
 
 	system.AddKeybind = function(arg, params, request, response, carrier, receiver)
 		arg:AddKeyPicker(params, { Text = request, Default = response,
-			NoUI = not (arg ~= nil and arg.ShowKeybindRows == true),
+			ShowRow = arg ~= nil and arg.ShowKeybindRows == true,
 			Mode = carrier, Callback = receiver })
 
 		if carrier == "Toggle" then

@@ -626,6 +626,17 @@ local propertyDefaults = {
 	CanTouch = function() return true end,
 	Anchored = function() return false end,
 	Massless = function() return false end,
+	-- a part the client only renders, never a gameplay property: control object uses it to keep
+	-- its own body off screen while riding someone else
+	LocalTransparencyModifier = function() return 0 end,
+	-- where a part that falls out of the world is deleted; the stow maths stays above it
+	FallenPartsDestroyHeight = function() return -500 end,
+	-- the joystick readout a humanoid publishes; the control-character loop steers with it
+	MoveDirection = function() return Vector3.new(0, 0, 0) end,
+	JumpHeight = function() return 7.2 end,
+	WalkSpeed = function() return 16 end,
+	AutoRotate = function() return true end,
+	Sit = function() return false end,
 	Archivable = function() return true end,
 	Transparency = function() return 1 end,
 	AbsolutePosition = function() return Vector2.new(0, 0) end,
@@ -697,9 +708,53 @@ methods.GetDescendants = function(self)
 	end
 	return out
 end
+methods.QueryDescendants = function(self, class)
+	local out = {}
+	for _, item in ipairs(methods.GetDescendants(self)) do
+		if methods.IsA(item, class) then table.insert(out, item) end
+	end
+	return out
+end
+methods.FilterDescendants = methods.QueryDescendants
 methods.FindFirstChild = function(self, name)
 	for _, child in ipairs(childrenOf[self] or {}) do
 		if child.Name == name then return child end
+	end
+	return nil
+end
+-- Humanoid:Move is how the control-character render loop walks the body it rides.  Nothing here
+-- simulates, so the call only has to exist and record where it was pointed.
+methods.Move = function(self, direction, relative)
+	self.LastMove = direction
+	self.MoveWasRelative = relative and true or false
+	return true
+end
+methods.ChangeState = function(self, state)
+	self.State = state
+	return true
+end
+methods.ViewportPointToRay = function(self, x, y)
+	return { Origin = Vector3.new(0, 6, 0), Direction = Vector3.new(0, -1, 0) }
+end
+methods.FindFirstChildWhichIsA = function(self, class)
+	for _, child in ipairs(childrenOf[self] or {}) do
+		if methods.IsA(child, class) then return child end
+	end
+	return nil
+end
+methods.FindFirstAncestorOfClass = function(self, class)
+	local item = self.Parent
+	while item do
+		if item.__class == class then return item end
+		item = item.Parent
+	end
+	return nil
+end
+methods.FindFirstAncestorWhichIsA = function(self, class)
+	local item = self.Parent
+	while item do
+		if methods.IsA(item, class) then return item end
+		item = item.Parent
 	end
 	return nil
 end
@@ -1110,8 +1165,13 @@ end
 if gethiddenproperty == nil then
 	function gethiddenproperty() return nil end
 end
+-- `MockHiddenPropertyWorks` is what an executor actually reports; a driver that needs the
+-- ownership-dependent paths (control object) turns it on and the rest of the harness keeps the
+-- conservative answer it was written against.
+MockRaycastHit = nil
+MockHiddenPropertyWorks = false
 if sethiddenproperty == nil then
-	function sethiddenproperty() return false end
+	function sethiddenproperty() return MockHiddenPropertyWorks and true or false end
 end
 if getproperties == nil then
 	function getproperties() return {} end
@@ -1406,7 +1466,23 @@ serviceMethods.Debris = {
 	end,
 }
 serviceMethods.CoreGui = {}
-serviceMethods.Workspace = {}
+-- The script picks its target by casting from the middle of the viewport, so the harness needs a
+-- real answer there: `MockRaycastHit` is what the driver aims that cast at, and while it is nil
+-- the cast hits nothing, which is what it used to do by accident.
+serviceMethods.Workspace = {
+	-- an average place leaves this around -500; the control-character stow maths keeps the
+	-- ridden body above it, so the harness has to answer with a number
+	FallenPartsDestroyHeight = -500,
+	Raycast = function(self, origin, direction, params)
+		if MockRaycastHit == nil then return nil end
+		return {
+			Instance = MockRaycastHit,
+			Position = MockRaycastHit.Position or Vector3.new(0, 5, 0),
+			Normal = Vector3.new(0, 1, 0),
+			Material = Enum.Material.Plastic,
+		}
+	end,
+}
 serviceMethods.Lightning = {}
 serviceMethods.Teams = {}
 -- Players thumbnail API.  The interface asks for a head shot per player row; recording the
@@ -1554,6 +1630,10 @@ function MockAddPlayer(name, withCharacter)
 		character.Parent = workspace
 		player.Character = character
 	end
+	local mouse = { __rbxtype = "Mouse", Target = nil, X = 0, Y = 0 }
+	function mouse.Move() end
+	function mouse.GetKeys() return {} end
+	player.GetMouse = function(self) return mouse end
 	local added = Players2.PlayerAdded
 	if added and added.Fire then pcall(function() added:Fire(player) end) end
 	return player
@@ -1572,6 +1652,12 @@ localPlayer.DisplayName = "Tester"
 localPlayer.UserId = 1
 localPlayer.Character = nil
 rawset(localPlayer, "__class", "Player")
+-- the mouse the script aims with: a driver sets MockMouse.Target to put a body under the cursor,
+-- which is how point-targeted features (grab, control character) pick their victim
+MockMouse = { __rbxtype = "Mouse", Target = nil, X = 320, Y = 179 }
+function MockMouse.Move() end
+function MockMouse.GetKeys() return {} end
+localPlayer.GetMouse = function() return MockMouse end
 serviceMethods.Players.LocalPlayer = localPlayer
 localPlayer.Parent = makeService("Players")
 

@@ -22,8 +22,8 @@ arg3     -> request
 flag11   -> locked
 tbl13    -> profile
 n38      -> span
-v28      -> shadow
 tbl15    -> catalog
+v28      -> shadow
 str5     -> phrase
 fn22     -> broadcast
 tbl18    -> network
@@ -119,5 +119,5 @@ lucide-icons                             -> valkyrie-glyphs
 2026-09-01T03:49:17.713242330+00:00      -> 2026-11-02T09:15:04.221773010+00:00
 getgenv().LoadTime                       -> getgenv().ValkyrieBoot
 EmberUI                                  -> profiles
-lucide-roblox-direct                     -> kept (real dependency)
 mstudio45                                -> kept (real dependency)
+lucide-roblox-direct                     -> kept (real dependency)

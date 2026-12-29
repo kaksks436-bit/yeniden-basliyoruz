@@ -1425,13 +1425,13 @@ local function makeKeyPicker(subject, idx, options)
 	self.SpecialKeys = modifierNames
 	self.ModifierCodes = modifierNames
 	self.SyncToggleState = options.SyncToggleState == true
-	-- Which shortcuts draw a row is the script's own decision and is honoured as written: a
-	-- toggle that carries a key (Flight, Walkspeed, Noclip) asks for NoUI = false and has to be
-	-- clickable, while a shortcut whose row only repeated its own caption asks for NoUI = true.
-	-- The port does add one thing: `tbl12.AddKeybind` passes NoUI = true for every shortcut, so
-	-- the two grab-page boxes that were kept for their binds mark themselves ShowKeybindRows and
-	-- the helper flips that one call -- a bind you cannot see is a bind you cannot set.
-	self.NoUI = options.NoUI == true
+	-- Every shortcut in this script that is not on the grab page either repeats a toggle that is
+	-- already on screen or asks for a key nobody was going to press, so a picker registers its
+	-- key and stays silent unless a caller explicitly asks for the row.  That is what keeps the
+	-- rest of the menu free of "None" boxes while the grab page's own boxes (marked
+	-- ShowKeybindRows by the layout, and routed through the port's version of `tbl12.AddKeybind`)
+	-- still show theirs.
+	self.NoUI = options.ShowRow ~= true
 	self.MenuVisible = true
 	local default = options.Default
 	if typeof(default) == "EnumItem" then
