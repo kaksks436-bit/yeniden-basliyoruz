@@ -41,6 +41,11 @@ localPlayer.Character = character
 -- to select, with the character parts the actions look for
 local peers = { MockAddPlayer("PeerOne"), MockAddPlayer("PeerTwo") }
 
+-- The script reads its target off the mouse stub the host installs at load.  It stays aimless
+-- here -- the control-character gate below points it at a peer for as long as it needs a
+-- victim, because a mouse that always has a target changes what half the target features do.
+local mouseStub = MockMouse
+
 print("[boot] world seeded (" .. #Players:GetPlayers() .. " players), running Main the way Bootstrap does")
 local ok, result = xpcall(function()
 	return requireModule("Main")
@@ -224,7 +229,9 @@ if methods then
 	if applyButton then
 		local ran, err = pcall(applyButton.Func)
 		expect("apply did not throw", ran, err)
-		MockRun(12)
+		-- one frame per queued target: the world seed now lets more of the action bodies run to
+		-- completion, so the queue needs room to drain before the writes can be read
+		MockRun(40)
 
 		local reached = 0
 		for _, entry in ipairs(watched) do
@@ -281,7 +288,7 @@ local scriptSections = {
 	["Character"] = { Left = { "Movement values", "Animation controls" }, Right = { "Character behavior", "Character poses" }, Tabbox = {  } },
 	["Travel"] = { Left = { "Locations & travel" }, Right = { "Player destinations" }, Tabbox = {  } },
 	["Target people"] = { Left = { "Choose players", "Action behavior" }, Right = { "Run target actions" }, Tabbox = {  } },
-	["Grab & auras"] = { Left = { "Grab controls", "Click teleport", "Mobile buttons" }, Right = { "Line tools", "Player auras" }, Tabbox = {  } },
+	["Grab & auras"] = { Left = { "Grab controls", "Click teleport", "Remove legs binds", "Remove arms binds", "Remove limbs binds", "Pallet spawn binds", "Object control binds" }, Right = { "Line tools", "Player auras", "Kill binds", "Void binds", "Fling binds", "Anchor binds", "Destroy binds" }, Tabbox = {  } },
 	["Defense"] = { Left = { "Protection switches", "Protection tuning" }, Right = { "Recovery & safeguards", "Response actions", "Network behavior" }, Tabbox = {  } },
 	["Aim controls"] = { Left = { "Silent aim controls" }, Right = { "Camera assistance" }, Tabbox = {  } },
 	["Object tools"] = { Left = { "Anchoring", "Object utilities" }, Right = { "Object auras", "Aura behavior", "Object collections" }, Tabbox = {  } },
@@ -494,47 +501,59 @@ expect("the barrier status line moved to the house page with its switch",
 	status ~= nil and tostring((status.Tab or {}).Name or "") == "House",
 	status == nil and "no BarrierStatus label" or tostring(status.Tab and status.Tab.Name))
 
--- The follow-up to the same complaint: the two shortcut boxes that were kept on the grab page
--- came back empty, because `tbl12.AddKeybind` asks for a silent picker for every flag.  A bind
--- you cannot see is a bind you cannot set, so those boxes now draw their rows while every flag
--- whose box was dissolved stays silent.
+-- "sadece grabs & auras'daki keybindsleri geri getirecektin": the shortcut rows belong to the
+-- grab page and to nothing else.  Every bind listed there has to draw a row (a bind you cannot
+-- see is a bind you cannot set), while the target-page player shortcuts and every shortcut the
+-- script carries on other pages stay silent.
 local GRAB_PAGE = "Grab & auras"
-local rowedFlags = { ClickTPKey = true, ResetCharKey = true, SitOnBlobmanKey = true,
-	ZoomKey = true, OwnSelfKey = true, FrontflipKey = true, BackflipKey = true,
-	ControlObject = true, AutoClicker = true, ExpOnMouse = true }
-local silentFlags = { RemoveLegsKey1 = true, RemoveLegsKey = true, RemoveArmsKey1 = true,
-	RemoveArmsKey = true, RemoveAllKey1 = true, RemoveAllKey = true, rmgucciplr = true,
-	bringplr = true, bkickplr = true, killplr = true, SpawnPallet = true, anchorobject = true,
-	destroyobject = true, voidplr = true, flingplr = true }
--- a silent picker holds a dummy control; a drawn one holds the row the user can click, with the
--- bound key printed on its chip
+local rowedFlags = {
+	-- remove legs / arms / both
+	RemoveLegsKey1 = true, RemoveLegsKey = true, RemoveArmsKey1 = true, RemoveArmsKey = true,
+	RemoveAllKey1 = true, RemoveAllKey = true,
+	-- click teleport and the rest of the character binds
+	ClickTPKey = true, ResetCharKey = true, SitOnBlobmanKey = true, ZoomKey = true,
+	OwnSelfKey = true, FrontflipKey = true, BackflipKey = true,
+	-- object control, pallet, and the object moves
+	ControlObject = true, AutoClicker = true, ExpOnMouse = true, SpawnPallet = true,
+	anchorobject = true, destroyobject = true,
+	-- the three player moves the grab page grew its own shortcuts for
+	killplr = true, voidplr = true, flingplr = true,
+}
+local silentFlags = { rmgucciplr = true, bringplr = true, bkickplr = true,
+	GucciK = true, AntiNetK = true, AntiLagK = true }
+
 local function drawnRow(option)
 	local widget = option.UIElement
 	return type(widget) == "table" and widget.Frame ~= nil and widget.Chip ~= nil
 end
 
-local shown, missing, strays = 0, {}, {}
+local wanted, shown, missing, strays, offPage = 0, 0, {}, {}, {}
+for _ in pairs(rowedFlags) do wanted = wanted + 1 end
 for flag, option in pairs(lib.Options or {}) do
 	if option.Type == "KeyPicker" then
 		local drawn = drawnRow(option)
+		local page = tostring((option.Tab or {}).Name or "")
 		if rowedFlags[flag] then
-			if drawn then
-				shown = shown + 1
-				if tostring((option.Tab or {}).Name or "") ~= GRAB_PAGE then
-					table.insert(strays, flag .. " drawn on " .. tostring((option.Tab or {}).Name))
-				end
-			else
+			if not drawn then
 				table.insert(missing, flag)
+			else
+				shown = shown + 1
+				if page ~= GRAB_PAGE then
+					table.insert(strays, flag .. " drawn on " .. page)
+				end
 			end
-		elseif silentFlags[flag] then
-			if drawn then table.insert(strays, flag .. " still draws a row") end
-			if option.NoUI ~= true then table.insert(strays, flag .. " is not silent") end
+		elseif silentFlags[flag] and drawn then
+			table.insert(strays, flag .. " still draws a row")
+		elseif drawn and page ~= GRAB_PAGE then
+			-- the rest of the menu keeps its shortcuts silent, exactly as the last round asked
+			table.insert(offPage, flag .. " on " .. page)
 		end
 	end
 end
-expect("the kept shortcut boxes draw a row per bind", #missing == 0 and shown == 10,
+expect("all " .. wanted .. " grab page shortcuts draw a row", #missing == 0 and shown == wanted,
 	shown .. " rows, missing: " .. table.concat(missing, ", "))
-expect("the dissolved shortcut boxes stay silent", #strays == 0, table.concat(strays, ", "))
+expect("those rows sit on the grab page", #strays == 0, table.concat(strays, ", "))
+expect("no other page draws a keybind row", #offPage == 0, table.concat(offPage, ", "))
 
 -- and the row is not decoration: the bound key has to reach the shortcut
 local zoom = lib.Options.ZoomKey
@@ -766,6 +785,106 @@ if roster ~= nil and run ~= nil and #peers >= 2 then
 else
 	expect("the admin page ships its controls", false,
 		"roster=" .. tostring(roster ~= nil) .. " run=" .. tostring(run ~= nil) .. " peers=" .. #peers)
+end
+
+-- "kontrol ederken adam çırpınınca bizim karakterimiz yukarı çıkıyor, hiç görünmemesi lazım":
+-- riding another player used to park our own body ten studs under theirs, so every grab, fling
+-- or thrash dragged it back into frame.  It has to go under the map, stay there while the target
+-- moves, be locally invisible, and come back intact when the ride ends.
+local controlBind = lib.Options and lib.Options.ControlObject
+local myRoot = character:FindFirstChild("HumanoidRootPart")
+local peerBody = workspace:FindFirstChild(peers[1].Name)
+local peerRoot = peerBody and peerBody:FindFirstChild("HumanoidRootPart")
+local peerFrame = peerBody and peerBody:FindFirstChildWhichIsA("Humanoid")
+if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil then
+	-- the feature is gated on checks an average place answers: a head the local client owns
+	-- (Head > PartOwner), the Ragdolled child the humanoid guard looks for, a SpawnLocation to
+	-- measure distance against, and a body under the cursor to ride.  They are seeded here rather
+	-- than with the rest of the world because every one of them opens code paths the other gates
+	-- expect to stay closed.
+	local myHead = seed(character, "Head", "Part")
+	seed(myHead, "PartOwner", "StringValue").Value = localPlayer.Name
+	seed(humanoid, "Ragdolled", "Attachment")
+	local spawnPoint = seed(workspace, "SpawnLocation", "SpawnLocation")
+	spawnPoint.Position = Vector3.new(0, 5, 0)
+	for _, peer in ipairs(peers) do
+		local body = workspace:FindFirstChild(peer.Name)
+		local frame = body and body:FindFirstChildWhichIsA("Humanoid")
+		if frame ~= nil then
+			frame.Health = frame.MaxHealth
+		end
+		local head = body and body:FindFirstChild("Head")
+		if head ~= nil and head:FindFirstChild("PartOwner") == nil then
+			seed(head, "PartOwner", "StringValue").Value = localPlayer.Name
+		end
+	end
+	-- the script lowers the kill plane while it runs; put it back where a normal place has it
+	workspace.FallenPartsDestroyHeight = -500
+	mouseStub.Target = peerRoot
+	MockRaycastHit = peerRoot
+
+	local controlKey = "K"
+	controlBind:SetValue(controlKey)
+	local pressed = { KeyCode = Enum.KeyCode.K, UserInputType = Enum.UserInputType.Keyboard }
+	local input = game:GetService("UserInputService")
+	-- the ride holds a render loop inside the key handler, so the press has to run in a thread of
+	-- its own or it would spin the driver
+	task.spawn(function() input.InputBegan:Fire(pressed, false) end)
+	MockRun(6)
+
+	local parts, hidden = 0, 0
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			parts = parts + 1
+			if part.LocalTransparencyModifier == 1 then hidden = hidden + 1 end
+		end
+	end
+	expect("control object hides our own character while riding", parts > 0 and hidden == parts,
+		hidden .. "/" .. parts .. " parts locally hidden")
+
+	local parked = myRoot.CFrame.Position.Y
+	expect("the ridden body is stowed below the map, not under the target",
+		parked < -200 and parked > -500 and myRoot.Anchored == true,
+		"y=" .. tostring(parked) .. " anchored=" .. tostring(myRoot.Anchored))
+
+	-- the reported bug itself: the target is thrown upward, and our character has to stay put
+	peerRoot.CFrame = CFrame.new(0, 900, 0)
+	peerRoot.Position = Vector3.new(0, 900, 0)
+	MockRun(6)
+	local stillParked = myRoot.CFrame.Position.Y
+	expect("a flailing target does not lift our character into view",
+		stillParked < -200 and stillParked < 900 - 200,
+		"target y=900, ours y=" .. tostring(stillParked))
+
+	-- the ride ends when the body under it stops being a body: the loop's own guard
+	peerFrame.Health = 0
+	MockRun(6)
+	local leftHidden = 0
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") and part.LocalTransparencyModifier ~= 0 then leftHidden = leftHidden + 1 end
+	end
+	expect("control object gives the character back when the ride ends", leftHidden == 0
+		and myRoot.Anchored == false and myRoot.CanCollide == true
+		and myRoot.CFrame.Position.Y > -100,
+		leftHidden .. " parts still hidden, y=" .. tostring(myRoot.CFrame.Position.Y)
+		.. " anchored=" .. tostring(myRoot.Anchored) .. " collide=" .. tostring(myRoot.CanCollide))
+
+	for _, peer in ipairs(peers) do
+		local body = workspace:FindFirstChild(peer.Name)
+		local frame = body and body:FindFirstChildWhichIsA("Humanoid")
+		if frame ~= nil then
+			frame.Health = frame.MaxHealth
+		end
+	end
+	mouseStub.Target = nil
+	MockRaycastHit = nil
+else
+	expect("control object hides our own character while riding", false,
+		"bind=" .. tostring(controlBind ~= nil) .. " root=" .. tostring(myRoot ~= nil)
+		.. " target=" .. tostring(peerRoot ~= nil) .. " mouse=" .. tostring(mouseStub ~= nil))
+	expect("the ridden body is stowed below the map, not under the target", false, "no ride")
+	expect("a flailing target does not lift our character into view", false, "no ride")
+	expect("control object gives the character back when the ride ends", false, "no ride")
 end
 
 -- every member the shell touched that its instances do not have

@@ -23,9 +23,18 @@ Target people  [scan-face]  Target people
 Grab & auras  [orbit]  Grab & auras
     L 1.  Grab controls
     L 2.  Click teleport
-    L 3.  Mobile buttons
+    L 3.  Remove legs binds
+    L 4.  Remove arms binds
+    L 5.  Remove limbs binds
+    L 6.  Pallet spawn binds
+    L 7.  Object control binds
     R 1.  Line tools
     R 2.  Player auras
+    R 3.  Kill binds
+    R 4.  Void binds
+    R 5.  Fling binds
+    R 6.  Anchor binds
+    R 7.  Destroy binds
 
 Defense  [shield-half]  Defense
     L 1.  Protection switches

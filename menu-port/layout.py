@@ -96,22 +96,32 @@ SECTION_MOVE = {"Plot destinations": ("House", "Right")}
 # the binding still registers, and no empty box is left on the page.  Two sections carried
 # real switches next to their shortcuts, so they stay -- renamed to what they now hold.
 KEYBIND_SECTIONS = (
+    # "sadece grabs & auras'daki keybindsleri geri getir": the shortcuts below are the ones the
+    # grab page owns, so they keep a box and a row per bind.  The only section left dissolved is
+    # PlayerBinds -- bringing, kicking and stripping a player is a target action, and the target
+    # page runs it from its own list.
     dict(var="CharBinds", side="Left", title="Click teleport", icon="magnet",
          flags=["SmoothClickTP", "ClickTPKey", "ResetCharKey", "SitOnBlobmanKey", "ZoomKey",
                 "OwnSelfKey", "FrontflipKey", "BackflipKey"]),
-    dict(var="LegBinds", side="Left", host=True, flags=["RemoveLegsKey1", "RemoveLegsKey"]),
-    dict(var="ArmBinds", side="Left", host=True, flags=["RemoveArmsKey1", "RemoveArmsKey"]),
-    dict(var="LimbBinds", side="Left", host=True, flags=["RemoveAllKey1", "RemoveAllKey"]),
+    dict(var="LegBinds", side="Left", title="Remove legs binds", icon="footprints",
+         flags=["RemoveLegsKey1", "RemoveLegsKey"]),
+    dict(var="ArmBinds", side="Left", title="Remove arms binds", icon="hand",
+         flags=["RemoveArmsKey1", "RemoveArmsKey"]),
+    dict(var="LimbBinds", side="Left", title="Remove limbs binds", icon="activity",
+         flags=["RemoveAllKey1", "RemoveAllKey"]),
     dict(var="PlayerBinds", side="Left", host=True,
          flags=["rmgucciplr", "bringplr", "bkickplr"]),
-    dict(var="PalletBinds", side="Left", host=True, flags=["SpawnPallet"]),
-    dict(var="ControlBinds", side="Left", title="Mobile buttons", icon="smartphone",
+    dict(var="PalletBinds", side="Left", title="Pallet spawn binds", icon="blocks",
+         flags=["SpawnPallet"]),
+    dict(var="ControlBinds", side="Left", title="Object control binds", icon="hand",
          flags=["ControlObject", "AutoClicker", "ExpOnMouse", "MobileKeybindsList"]),
-    dict(var="KillBinds", side="Right", host=True, flags=["killplr"]),
-    dict(var="VoidBinds", side="Right", host=True, flags=[]),
-    dict(var="FlingBinds", side="Right", host=True, flags=[]),
-    dict(var="AnchorBinds", side="Right", host=True, flags=["anchorobject"]),
-    dict(var="DestroyBinds", side="Right", host=True, flags=["destroyobject"]),
+    dict(var="KillBinds", side="Right", title="Kill binds", icon="skull", flags=["killplr"]),
+    dict(var="VoidBinds", side="Right", title="Void binds", icon="orbit", flags=[]),
+    dict(var="FlingBinds", side="Right", title="Fling binds", icon="rocket", flags=[]),
+    dict(var="AnchorBinds", side="Right", title="Anchor binds", icon="anchor",
+         flags=["anchorobject"]),
+    dict(var="DestroyBinds", side="Right", title="Destroy binds", icon="trash-2",
+         flags=["destroyobject"]),
 )
 # where the leftovers of each dissolved box end up
 KEYBIND_FALLBACK = {"LocalPlayer": "CharBinds", "Players2": "PlayerBinds",
@@ -167,7 +177,7 @@ KEYBIND_CAPTION = re.compile(r'(\b[\w.]+):AddLabel\((?:"[^"]*"|[^()\n]*)\):AddKe
 BINDING_HELPER = ('\t\targ:AddKeyPicker(arg2, { Text = arg3, Default = arg4, NoUI = true, '
                   'Mode = arg5, Callback = arg6 })')
 BINDING_HELPER_ROWED = ('\t\targ:AddKeyPicker(arg2, { Text = arg3, Default = arg4,\n\t\t\t'
-                        'NoUI = not (arg ~= nil and arg.ShowKeybindRows == true),\n\t\t\t'
+                        'ShowRow = arg ~= nil and arg.ShowKeybindRows == true,\n\t\t\t'
                         'Mode = arg5, Callback = arg6 })')
 # the two sections the admin page is built out of, in the order its script creates them
 ADMIN_SECTIONS = (
@@ -413,10 +423,10 @@ def add_house_page(text, note=print):
 def row_keybind_boxes(text, note=print):
     """Let the kept shortcut boxes draw their bind rows again.
 
-    The grab page was left with two boxes, and `tbl12.AddKeybind` asked for a silent picker for
-    every flag in the script, so those boxes held controls the user could neither see nor set.
-    A box that marks itself `ShowKeybindRows` gets its rows; the dissolved sections alias to a
-    host page and stay silent exactly as they were when the boxes were removed.
+    The picker is silent by default now, and `tbl12.AddKeybind` never asks for a row at all, so
+    a box that marks itself `ShowKeybindRows` has to have that turned into the one option the
+    library listens to.  The dissolved sections carry no mark and stay silent, exactly as they
+    were when their boxes were removed.
     """
     if text.count(BINDING_HELPER) != 1:
         raise SystemExit("layout: the shortcut helper was not found (%d times)"
