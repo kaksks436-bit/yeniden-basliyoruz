@@ -624,4 +624,10 @@ for index = 1, math.min(#warnings, 30) do
 end
 print("[boot] VERDICT: " .. (ok and (menu and "MENU BUILT" or "no menu gui") or "MAIN THREW")
 	.. " | checks " .. (expectations - failures) .. "/" .. expectations)
+
+-- compose.mjs cannot read a Lua return value, so a failed check has to throw: that is what
+-- makes `.tools/ship.sh --check` able to stop a ship.
+if failures > 0 or not ok then
+	error("[boot] " .. tostring(failures) .. " check(s) failed" .. (ok and "" or " (Main threw)"), 0)
+end
 return ok and failures == 0 and 0 or 1

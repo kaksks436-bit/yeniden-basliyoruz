@@ -98,7 +98,15 @@ try {
   const chunk = state.loadstring(composed, "@composed");
   if (typeof chunk !== "function") throw new Error(String(chunk));
   const results = await chunk();
+  // every driver reports its failure count (boot: 0/1 status) as its first return value,
+  // so a printed FAIL is not the only thing that can stop a ship
+  const list = Array.isArray(results) ? results : [results];
+  const reported = list.find((value) => typeof value === "number");
   console.log(`[luau:${mode}] driver returned`, JSON.stringify(results));
+  if (typeof reported === "number" && reported !== 0) {
+    console.error(`[luau:${mode}] driver reported ${reported} failed check(s)`);
+    process.exit(1);
+  }
 } catch (error) {
   console.error("[luau:" + mode + "] " + String(error && error.message || error).split("\n").slice(0,8).join("\n"));
   process.exit(1);

@@ -759,4 +759,5 @@ step("unload", function()
 end)
 
 print("LUAU DRIVER: " .. passed .. " passed, " .. failures .. " failed, " .. tostring(MockInstances and MockInstances() or "?") .. " instances")
+if failures > 0 then error("[drive] " .. tostring(failures) .. " check(s) failed", 0) end
 return failures
