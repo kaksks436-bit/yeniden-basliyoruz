@@ -58,8 +58,9 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$run_check" = "1" ]; then
-  echo "· build + boot + driver + integrate + smoke"
+  echo "· build + parse-all + boot + driver + integrate + smoke"
   python3 menu-port/build.py >/dev/null
+  node .tools/parse-all.mjs | tail -1
   node .tools/compose.mjs --boot | tail -1
   node .tools/compose.mjs | tail -2 | head -1
   node .tools/compose.mjs --integrate | tail -2 | head -1

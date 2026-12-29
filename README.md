@@ -2,8 +2,24 @@
 
 ## Menü portu: VALKYRIE
 
-`script` (bvc.dabest 5.1) içindeki menü, `ana-menu.lua`'daki **VALKYRIE** arayüzüyle
-değiştirildi. Çıktı: `ana-script.lua`.
+`script` (bvc.dabest 5.1) içindeki menü, **VALKYRIE** arayüzüyle (`menu-port/` altındaki
+katmanlar) değiştirildi. Çıktı: `ana-script.lua`.
+
+### Hangi dosya çalıştırılır
+
+**`ana-script.lua`** — repodaki tek deliverable; 1.1 MB, ~34.000 satır. Kökteki eski
+`ana-menu.lua` **değil**: o dosya arayüz katmanının tarihsel kaynağıdır, PR #1'den beri
+bozuk (68. satıra başka bir script'in kimlik-doğrulama bloğu yapışmış) ve çalıştırılırsa
+`Expected identifier when parsing expression, got 'local'` verir. Arşiv olarak
+`menu-port/legacy/ana-menu.lua` altında duruyor.
+
+```lua
+-- 1.1 MB'ı panele yapıştırmak yerine uzaktan yükle:
+loadstring(game:HttpGet("https://raw.githubusercontent.com/kaksks436-bit/yeniden-basliyoruz/main/ana-script.lua"))()
+```
+
+Yapıştırarak yüklüyorsan dosya başına `-- VALKYRIE: combat script running on the Valkyrie
+interface.` satırını gör; o satır yoksa kopya yarım kalmış demektir.
 
 Orijinal `Library` modülü silinmedi; `sources.Library`, `sources.ThemeManager` ve
 `sources.SaveManager` yerlerinde duruyor (`lib2` / `lib3` onları kullanmaya devam ediyor).
@@ -14,7 +30,8 @@ Sadece `Main` modülünün `lib` değişkeni yeni menüye bağlandı.
 | Yol | Açıklama |
 | --- | --- |
 | `ana-script.lua` | Deliverable — `script` + VALKYRIE menüsü. `build.py` üretir, elle düzenlenmez. |
-| `menu-port/valkyrie-core.lua` | `ana-menu.lua`'dan üretilen arayüz katmanı (splice satırları çıkarılmış). |
+| `menu-port/valkyrie-core.lua` | `legacy/ana-menu.lua`'dan üretilen arayüz katmanı (splice satırları çıkarılmış). |
+| `menu-port/legacy/ana-menu.lua` | **Arşiv** — çalıştırılmaz; arayüzün tarihi kaynağı, 68. satırı bozuk. |
 | `menu-port/build-ui.py` | `valkyrie-core.lua` → `valkyrie-ui.lua` üreteci. |
 | `menu-port/valkyrie-lib.lua` | Eski `Library` API'sini karşılayan facade. |
 | `menu-port/build.py` | Tüm parçaları birleştirip `script` içine yerleştirir. |
@@ -26,6 +43,8 @@ Sadece `Main` modülünün `lib` değişkeni yeni menüye bağlandı.
 | `menu-port/boot.lua` | Gerçek menüyü mock evrende kurup sayfa/sıra/özellik paritesini doğrulayan harness. |
 | `menu-port/smoke.lua` | Mock Roblox ortamında Lua 5.5 smoke harness'ı. |
 | `menu-port/mock.luau` + `menu-port/luau-drive.lua` | Gerçek Luau VM (luau-web) içinde çalışan harness. |
+| `.tools/parse-all.mjs` | Depodaki **her** `.lua`/`.luau` dosyasını derler; bozuk olanlar gerekçeli listede tutulur (sessizce kırık dosya birikmez). |
+| `.tools/ship.sh` | Biten işi taşır: commit → push → PR → ready → merge. `--check` önce test koşumlarını çalıştırır, biri kırılırsa dokunmaz. |
 
 ### Yerleşim ve terimler
 
@@ -187,11 +206,13 @@ adımı, kullanıcının hatasındaki tam zinciri (ThemeManager → facade → f
 python3 .tools/extract-sources.py ana-script.lua /tmp/merged
 node .tools/luau-check.mjs ana-script.lua ana-script /tmp/merged/*.luau
 
-# 2) Lua 5.5 (lupa) smoke harness — 19 adım (menu-port/ içinde çalıştır)
-cd menu-port && /tmp/luav/bin/python -c \
-  'from lupa import LuaRuntime; LuaRuntime().execute(open("smoke.lua").read())'
+# 2) Depodaki tüm lua/luau dosyaları derleniyor mu (arşiv hariç)
+node .tools/parse-all.mjs
 
-# 3) Gerçek Luau VM çalıştırmaları (node .tools/compose.mjs)
+# 3) Lua 5.5 (lupa) smoke harness — 19 adım
+/tmp/luav/bin/python3 .tools/runsmoke.py   # menu-port/valkyrie.lua + smoke.lua
+
+# 4) Gerçek Luau VM çalıştırmaları (node .tools/compose.mjs)
 node .tools/compose.mjs             # facade + UI: 22 adım
 node .tools/compose.mjs --integrate # gerçek Presentation/Startup/Neon/ThemeManager + facade: 12 adım
 node .tools/compose.mjs --boot      # tüm Main modülü, Bootstrap gibi; menü inşa edilmeli
@@ -208,9 +229,9 @@ başarısız sayılır (`menu-port/check_build.py`). Not: `luau-web`'in `loadstr
 fırlatmaz, hata metnini **string olarak döner** — kontrol bu yüzden return tipine bakıyor.
 
 2026-12-27 itibarıyla hepsi yeşil: Luau derleme OK (9 modül + loader),
-`SMOKE OK (470 instances)`, `LUAU DRIVER: 23 passed, 0 failed`,
-`INTEGRATION: 12 passed, 0 failed` ve
-`VERDICT: MENU BUILT | checks 25/25` — `--boot` yüzeyi: **18 sayfa, 58 bölüm, 445 seçenek,
+`node .tools/parse-all.mjs` → 9 dosya (1 arşiv atlandı), `SMOKE OK (480 instances)`,
+`LUAU DRIVER: 23 passed, 0 failed`, `INTEGRATION: 12 passed, 0 failed` ve
+`VERDICT: MENU BUILT | checks 40/40` — `--boot` yüzeyi: **19 sayfa, 69 bölüm, 449 seçenek,
 5 tab paneli**; sayfa sayısı ve sırası `script`'in kendi değeriyle karşılaştırılır
 (target actions dispatch + font/enum hattı dahil). Derleme kapısı ayrıca iki şeyi daha
 doğruluyor: 7 dinamik `Enum.Font` erişiminin hepsinin guard'a bağlandığı ve porttaki her
@@ -219,3 +240,9 @@ statik `Enum.Font.<X>` adının gerçek Roblox üyesi olduğu.
 > **Not:** Bu testler Roblox içinde çalıştırılmadı; Lua VM'i ve Roblox API'sinin
 > taklitleri (mock) üzerinden doğrulandı. Gerçek istemcide görsel/performans
 > davranışı ayrıca denenmeli.
+
+`--boot` ayrıca iki gerçek-istemci sınıfını da kilitliyor: (1) arayüz bir Instance'a
+olmayan bir üye yazıyor/okuyorsa (`SearchCaption is not a valid member of TextButton`)
+test kırılıyor — `mock.luau`'daki `MockMemberAudit` bunu sayıyor; (2) `instance.ChildName`
+artık Roblox gibi gerçek çocuğu döndürüyor, önceden phantom düğüme yazdığı için bu sınıf
+hata testte görünmüyordu.
