@@ -93,13 +93,24 @@ ACTIONS = [
     # action that has to keep running once it starts, so it refuses a second ride (the feature
     # toggles itself off when called again) and gets its own thread -- ControlCharacter holds a
     # render loop until the ride ends, and it must not hold the apply queue with it.
-    ("Control Objects", """
+    ("Control Player", """
 \tif not tbl7.States.ControlCharacter then
 \t\tlocal character = tbl12.Char(player)
 
 \t\tif character then
 \t\t\ttask.spawn(tbl12.ControlCharacter, character)
 \t\tend
+\tend
+"""),
+    # the same ride held the way the grab & auras page's "Infinite" mode holds a part: the grab
+    # is re-fired on every frame of the ride so the target cannot be handed back mid-ride.
+    # ("arada control v1.1 yap oda fark olarak tutmada ... infinite varya o olsun")
+    ("Control v1.1", """
+\tlocal running = tbl7.States.ControlCharacter
+\tlocal character = tbl12.Char(player)
+
+\tif character and not (running and running.Mode == "Infinite") then
+\t\ttask.spawn(tbl12.ControlCharacter, character, { Mode = "Infinite" })
 \tend
 """),
 ]

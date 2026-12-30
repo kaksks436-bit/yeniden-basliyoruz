@@ -539,7 +539,8 @@ local rowedFlags = {
 	ClickTPKey = true, ResetCharKey = true, SitOnBlobmanKey = true, ZoomKey = true,
 	OwnSelfKey = true, FrontflipKey = true, BackflipKey = true,
 	-- object control, pallet, and the object moves
-	ControlObject = true, AutoClicker = true, ExpOnMouse = true, SpawnPallet = true,
+	ControlObject = true, ControlObjectHold = true, AutoClicker = true, ExpOnMouse = true,
+	SpawnPallet = true,
 	anchorobject = true, destroyobject = true,
 	-- the three player moves the grab page grew its own shortcuts for
 	killplr = true, voidplr = true, flingplr = true,
@@ -680,14 +681,20 @@ local function plateOf(row)
 	return nil
 end
 
+-- an account that exists but holds no player in this server, and a row that only carries the
+-- numeric handle the script's own formatter prints for a player it could not resolve
+if MockRememberAccount then MockRememberAccount("OldFriend", 55501) end
 local byName, unknown = nil, "Ghost (@nobody)"
 if targetPick and peers[2] ~= nil then byName = tostring(peers[2].Name) end
 if targetPick then
 	local mixed = {}
 	for _, player in ipairs(targetPick.Values or {}) do table.insert(mixed, player) end
-	-- three row kinds have to work: the Player instance, a caption that names a real player
-	-- (the admin / whitelist lists store those), and a name nobody in the server has
+	-- four row kinds have to work: the Player instance, a caption that names a real player
+	-- (the admin / whitelist lists store those), a row that only carries an id, and a name
+	-- nobody in the server has
 	table.insert(mixed, byName)
+	table.insert(mixed, "Handle (@24681357)")
+	table.insert(mixed, "OldFriend")
 	table.insert(mixed, unknown)
 	targetPick:SetValues(mixed)
 end
@@ -723,6 +730,52 @@ expect("a name nobody has gets an initial instead of a hole",
 expect("every profile slot shows a face or an initial", faceless == 0 and plates > 0,
 	plates .. " plates, " .. faceless .. " empty, " .. initials .. " initials")
 expect("the head shots come from the game's thumbnail API", fetched > 0, fetched .. " fetches")
+expect("a row that only carries a user id still asks for that head shot",
+	fetchedIds[24681357] == true, "fetched=" .. tostring(fetched))
+expect("a player who is not in this server is looked up by name",
+	fetchedIds[55501] == true, "fetched=" .. tostring(fetched))
+
+local function rowLike(needle)
+	for _, option in pairs(lib.Options or {}) do
+		if option.SpecialType == "Player" then
+			for _, row in ipairs(rowsOf(option)) do
+				local caption = row:FindFirstChild("Caption", true)
+				if caption ~= nil and tostring(caption.Text):find(needle, 1, true) then return row end
+			end
+		end
+	end
+	return nil
+end
+local function faceOfRow(needle)
+	local row = rowLike(needle)
+	if row == nil then return false, "no row printed " .. needle end
+	local plate = plateOf(row)
+	local face = plate ~= nil and plate:FindFirstChild("Avatar") or nil
+	local mark = plate ~= nil and plate:FindFirstChild("AvatarFallback") or nil
+	return face ~= nil and tostring(face.Image) ~= "" and mark == nil,
+		needle .. " image=" .. tostring(face and face.Image) .. " initial=" .. tostring(mark ~= nil)
+end
+
+-- "avatar olan yerde avatar gösterilecek": a service that answers the first request with nothing
+-- must not leave the row empty -- the dropdown keeps asking in other shapes
+if MockRefuseThumbnail and targetPick and MockRememberAccount then
+	MockRememberAccount("Bustless", 55502)
+	MockRefuseThumbnail(55502, 2)
+	local extra = {}
+	for _, player in ipairs(targetPick.Values or {}) do table.insert(extra, player) end
+	table.insert(extra, "Bustless")
+	targetPick:SetValues(extra)
+	MockRun(10)
+	local bustShown, bustWhy = faceOfRow("Bustless")
+	expect("a row whose first thumbnail requests fail still shows a face", bustShown, bustWhy)
+else
+	expect("a row whose first thumbnail requests fail still shows a face", false,
+		"lookup=" .. tostring(MockRefuseThumbnail ~= nil))
+end
+local handleShown, handleWhy = faceOfRow("24681357")
+expect("the row that carries an id shows a face, not an initial", handleShown, handleWhy)
+local friendShown, friendWhy = faceOfRow("OldFriend")
+expect("the row for a player who is not here shows a face too", friendShown, friendWhy)
 
 local uiWindow = (window and window.UIWindow) or lib.UIWindow or window
 local search = uiWindow and uiWindow.SearchBox
@@ -1011,7 +1064,7 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	peerFrame.Health = 0
 	MockRun(8)
 	local dropped, droppedWhy = givenBack()
-	expect("control object gives the character back when the ride ends", dropped, droppedWhy)
+	expect("control player gives the character back when the ride ends", dropped, droppedWhy)
 
 	for _, peer in ipairs(peers) do
 		local body = workspace:FindFirstChild(peer.Name)
@@ -1027,7 +1080,7 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	-- "methods kısmına control ekle, control objects ekle": the Method page's dropdown now carries
 	-- the ride as well, so selecting that entry and pressing the page's own apply button has to
 	-- hold the target and hide our body exactly like the bind does.
-	local rideLabel = "Control Objects"
+	local rideLabel = "Control Player"
 	local offered = false
 	for _, label in ipairs(methods ~= nil and methods.Values or {}) do
 		if label == rideLabel then offered = true break end
@@ -1058,6 +1111,57 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		if riddenFrame ~= nil then
 			riddenFrame.Health = riddenFrame.MaxHealth
 		end
+
+		-- "arada control v1.1 yap oda fark olarak tutmada hani grab & auras sayfasındaki infinite
+		-- varya o olsun öyle tutsun": the same list offers the ride held the way that mode holds a
+		-- part, so choosing it has to take the target over as well.
+		local holdLabel = "Control v1.1"
+		local holdOffered = false
+		for _, label in ipairs(methods.Values or {}) do
+			if label == holdLabel then holdOffered = true break end
+		end
+		expect("the methods list offers the infinite hold as well", holdOffered,
+			holdLabel .. " is" .. (holdOffered and "" or " not") .. " in the methods list")
+
+		if holdOffered then
+			mouseStub.Target = peerRoot
+			MockRaycastHit = peerRoot
+			targetPick:SetValue({ [peers[1]] = true })
+			methods:SetValue({ [holdLabel] = true })
+			applyMethodsButton.Func()
+			MockRun(8)
+			local v11Held, v11Why = riding()
+			expect("applying the infinite hold takes the target too", v11Held, v11Why)
+			local v11Hidden, v11Shown = seeThrough()
+			expect("the infinite hold hides our character as well", v11Shown == 0,
+				v11Shown .. " parts left visible")
+
+			-- the ride is running in the other mode, so the bind of the ride that is running is
+			-- the one that ends it
+			local holdBind = lib.Options and lib.Options.ControlObjectHold
+			if holdBind ~= nil then
+				holdBind:SetValue("L")
+				task.spawn(function()
+					input.InputBegan:Fire({ KeyCode = Enum.KeyCode.L,
+						UserInputType = Enum.UserInputType.Keyboard }, false)
+				end)
+				MockRun(8)
+				local ended, endWhy = givenBack()
+				expect("the infinite hold gives the character back when it is pressed again",
+					ended and not riding(), endWhy)
+			else
+				expect("the infinite hold gives the character back when it is pressed again", false,
+					"no Control v1.1 bind row")
+			end
+			local ridden2 = workspace:FindFirstChild(peers[1].Name)
+			local frame2 = ridden2 and ridden2:FindFirstChildWhichIsA("Humanoid")
+			if frame2 ~= nil then frame2.Health = frame2.MaxHealth end
+		else
+			expect("applying the infinite hold takes the target too", false, "not offered")
+			expect("the infinite hold hides our character as well", false, "not offered")
+			expect("the infinite hold gives the character back when it is pressed again", false,
+				"not offered")
+		end
 		methods:SetValue({})
 	else
 		expect("applying the methods list holds the target", false,
@@ -1066,6 +1170,132 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		expect("the methods list hides our character too", false, "nothing applied")
 		expect("the bind also stops a ride started from the methods list", false, "nothing applied")
 	end
+	-- "arada control v1.1 yap oda fark olarak tutmada hani grab & auras sayfasındaki infinite
+	-- varya o olsun öyle tutsun control edilen oyuncuları": the second variant is its own row on
+	-- the grab page, and what differs is the frames in between.  The renamed ride takes the body
+	-- and drives it; the infinite hold keeps firing the game's own grab for the target, which is
+	-- the whole of what bundle.Grabs.Infinite does to a part it never lets go of.
+	local holdBind = lib.Options and lib.Options.ControlObjectHold
+	local ownerRemote = MockGrabRemotes and MockGrabRemotes.SetNetworkOwner
+	local function ticks(count)
+		local beat = game:GetService("RunService").Heartbeat
+		for _ = 1, count do
+			beat:Fire(0.016, 0.016)
+			MockRun(1)
+		end
+	end
+	local function grabbed()
+		if MockRemoteHits == nil or ownerRemote == nil then return -1 end
+		return MockRemoteHits(ownerRemote)
+	end
+	local holdReady = holdBind ~= nil and ownerRemote ~= nil and MockRemoteHits ~= nil
+
+	if holdReady then
+		local holdPressed = { KeyCode = Enum.KeyCode.J, UserInputType = Enum.UserInputType.Keyboard }
+		holdBind:SetValue("J")
+		local function pressHold()
+			task.spawn(function() input.InputBegan:Fire(holdPressed, false) end)
+			MockRun(8)
+		end
+
+		mouseStub.Target = peerRoot
+		MockRaycastHit = peerRoot
+
+		press()
+		local followHeld, followWhy = riding()
+		local claimed = grabbed()
+		ticks(12)
+		local followFires = grabbed() - claimed
+
+		expect("the renamed ride holds the player from its own bind row", followHeld, followWhy)
+		expect("the infinite hold has a keybind row of its own",
+			holdBind ~= nil and drawnRow(holdBind), "row=" .. tostring(holdBind ~= nil))
+
+		press()
+		pressHold()
+		local holdHeld, holdWhy = riding()
+		local holdBefore = grabbed()
+		ticks(12)
+		local holdFires = grabbed() - holdBefore
+		expect("the infinite hold re-fires the grab on every frame of the ride",
+			holdHeld and holdFires >= 8 and holdFires > followFires + 4,
+			"infinite=" .. holdFires .. " follow=" .. followFires .. " held=" .. tostring(holdHeld)
+			.. " " .. holdWhy)
+
+		-- asking for the other variant switches the hold; it does not end the ride, and it does
+		-- not leave a second one running behind the first
+		press()
+		local switched, switchedWhy = riding()
+		local switchedBefore = grabbed()
+		ticks(12)
+		expect("switching variants keeps the same target held", switched, switchedWhy)
+		expect("switching back to the plain ride stops the endless re-fire",
+			grabbed() - switchedBefore < 8, "fires=" .. tostring(grabbed() - switchedBefore))
+		press()
+
+		local letGo, letGoWhy = givenBack()
+		expect("the infinite hold leaves nothing of our character changed", letGo and not riding(),
+			letGoWhy)
+
+		-- the ride and the invisibility switch hide the same body: ending a ride may not clear a
+		-- switch the player never turned off, and switching off may not leave the body hidden
+		local invisibleToggle = (lib.Toggles or {}).InvisibleT
+		if invisibleToggle ~= nil then
+			press()
+			invisibleToggle:SetValue(true)
+			press()
+			local stillHidden = 0
+			for _, part in ipairs(character:GetDescendants()) do
+				if part:IsA("BasePart") and part.Transparency ~= 1 then stillHidden += 1 end
+			end
+			expect("an ending ride does not undo a switched-on invisibility", stillHidden == 0,
+				stillHidden .. " parts visible again")
+			invisibleToggle:SetValue(false)
+			local cameBack = 0
+			for _, part in ipairs(character:GetDescendants()) do
+				if part:IsA("BasePart") and part.Transparency ~= 0 then cameBack += 1 end
+			end
+			expect("switching the invisibility off after a ride brings the body back", cameBack == 0,
+				cameBack .. " parts still hidden")
+		else
+			expect("an ending ride does not undo a switched-on invisibility", false, "no toggle")
+			expect("switching the invisibility off after a ride brings the body back", false,
+				"no toggle")
+		end
+	else
+		expect("the renamed ride holds the player from its own bind row", false,
+			"bind=" .. tostring(holdBind ~= nil) .. " remote=" .. tostring(ownerRemote ~= nil))
+		expect("the infinite hold has a keybind row of its own", false, "no row")
+		expect("the infinite hold re-fires the grab on every frame of the ride", false,
+			"the grab remote is not reachable")
+		expect("switching variants keeps the same target held", false, "no hold bind")
+		expect("switching back to the plain ride stops the endless re-fire", false, "no hold bind")
+		expect("the infinite hold leaves nothing of our character changed", false, "no hold bind")
+		expect("an ending ride does not undo a switched-on invisibility", false, "no hold bind")
+		expect("switching the invisibility off after a ride brings the body back", false,
+			"no hold bind")
+	end
+
+	-- "control objects ismini control player yap": nowhere in the built menu may the ride still be
+	-- called an object -- the option keys stay, the words the player reads do not
+	local stale, staleWhere = 0, ""
+	local function readCaptions(node, depth)
+		if node == nil or depth > 14 then return end
+		local ok, value = pcall(function() return node.Text end)
+		if ok and type(value) == "string" and value:find("Control Object", 1, true) then
+			stale += 1
+			if staleWhere == "" then staleWhere = value end
+		end
+		local listed, kids = pcall(function() return node:GetChildren() end)
+		if listed and type(kids) == "table" then
+			for _, child in ipairs(kids) do
+				if child ~= nil then readCaptions(child, depth + 1) end
+			end
+		end
+	end
+	readCaptions(game:GetService("CoreGui"), 0)
+	expect("no caption in the menu calls the ride an object any more", stale == 0,
+		stale .. " captions, first: " .. staleWhere)
 else
 	-- the harness lost something the ride needs: say which, rather than pass silently
 	local missing = "bind=" .. tostring(controlBind ~= nil) .. " root=" .. tostring(myRoot ~= nil)
@@ -1081,7 +1311,7 @@ else
 	expect("pressing the bind a second time gives our character back", false, missing)
 	expect("another target can be ridden after the first ride ended", false, missing)
 	expect("the ride leaves nothing of our character changed", false, missing)
-	expect("control object gives the character back when the ride ends", false, missing)
+	expect("control player gives the character back when the ride ends", false, missing)
 	expect("the methods list offers riding a target", false, missing)
 	expect("applying the methods list holds the target", false, missing)
 	expect("the methods list hides our character too", false, missing)
@@ -1183,8 +1413,10 @@ if invisible ~= nil and myRoot ~= nil then
 
 	-- the game dresses its characters on its own frames, so a single application would be
 	-- undone the moment it repaints
+	MockTraceWrites = true
 	repaint(0)
 	frames(20)
+	MockTraceWrites = false
 	local kept, lost = survey()
 	expect("the invisibility survives the game repainting our character", lost == 0,
 		lost .. " parts visible again")
