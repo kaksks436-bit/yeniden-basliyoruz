@@ -19697,10 +19697,28 @@ end
 				end
 			end)
 
+			-- how many frames the target has been out of our hands so far; the loop
+			-- below uses it to decide when it is worth asking for the body back
+			local missed = 0
+
 			local ok, result = pcall(function()
 				while true do
 					if controlCharacter.Active and not locked and bundle.States.ControlCharacter == controlCharacter and arg.Parent and humanoidRootPart.Parent and humanoid.Health > 0 and thread.Parent and payload.Parent and record.Health > 0 then
-						if not (not system.IsPartOwner(humanoidRootPart) and not system.SNO(humanoidRootPart, 0.2)) then
+						if not system.IsPartOwner(humanoidRootPart) then
+							missed = missed + 1
+
+							-- taking the body back is a blocking call, so it is worth asking for now
+							-- and then rather than on every frame of the ride
+							if missed % 20 == 1 then
+								-- a failed ownership attempt has no business ending the ride: it reaches
+								-- into the game's own parts and can throw on any of them
+								pcall(system.SNO, humanoidRootPart, 0.2)
+							end
+						end
+
+						-- the attempt above yields, and the ride can have been ended from the keybind
+						-- while it was in there, so the state is checked again before driving the body
+						if controlCharacter.Active and bundle.States.ControlCharacter == controlCharacter then
 							currentCamera.CameraSubject = humanoid
 							humanoid.Sit = false
 							local lookVector = currentCamera.CFrame.LookVector
@@ -31558,7 +31576,9 @@ Escape Timer: %*]]
 			parent2 = parent2 and parent2.Parent
 
 			if parent2 or records.ControllingSomeone then
-				system.ControlCharacter(parent2)
+				-- the ride runs a render loop until it ends: called from this handler it would keep
+				-- the handler busy and the next press of the same key would never get through
+				task.spawn(system.ControlCharacter, parent2)
 			end
 		end)
 
