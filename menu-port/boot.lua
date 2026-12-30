@@ -812,12 +812,12 @@ else
 		"roster=" .. tostring(roster ~= nil) .. " run=" .. tostring(run ~= nil) .. " peers=" .. #peers)
 end
 
--- "kontrol ederken adam çırpınınca bizim karakterimiz yukarı çıkıyor, hiç görünmemesi lazım" and
--- "tutmak bi süre sonra bırakıyo, görünmemezlik client sidesa kaldır, herkesde görünmememiz lazım":
--- riding another player used to park our own body ten studs under theirs, so every grab, fling or
--- thrash dragged it back into frame.  It now goes under the map -- which is invisible to every
--- player, not merely to us -- and it has to stay there alive, because parking below the game's
--- kill plane voids the character and ends the ride.
+-- "eski control object kullanak ... hem arada karakteri bırakıyo hemde başka şeyleri tutamıyorum":
+-- the invisible-under-the-map version of the ride worked against the script's own reach checks --
+-- ownership is only granted for a body within 31 studs, the auto clicker grabs at 20 -- so nothing
+-- else could be held while it ran, and the game's void checks reached the parked body and ended the
+-- ride.  It follows its target again, like the original did, and it is hidden with a replicated
+-- property (Transparency on parts we simulate ourselves) instead of by walking away.
 local controlBind = lib.Options and lib.Options.ControlObject
 local myRoot = character:FindFirstChild("HumanoidRootPart")
 local peerBody = workspace:FindFirstChild(peers[1].Name)
@@ -853,8 +853,21 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			victimOwner = tag
 		end
 	end
-	-- the script lowers the kill plane while it runs; start from where a normal place has it
-	workspace.FallenPartsDestroyHeight = -500
+
+	-- a visible baseline: our own parts are opaque and collidable, and the name tag is on, so
+	-- that "hidden" and "given back" both mean something below
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.Transparency = 0
+			part.CanCollide = true
+			part.CanQuery = true
+			part.Anchored = false
+		end
+	end
+	humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.AlwaysShow
+	local shownTag = Enum.HumanoidDisplayDistanceType.AlwaysShow
+	local hiddenTag = Enum.HumanoidDisplayDistanceType.None
+
 	mouseStub.Target = peerRoot
 	MockRaycastHit = peerRoot
 
@@ -863,16 +876,45 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	local pressed = { KeyCode = Enum.KeyCode.K, UserInputType = Enum.UserInputType.Keyboard }
 	local input = game:GetService("UserInputService")
 
-	-- parked: anchored, below the floor line (which is what hides the body from every player) and
-	-- never so deep that the game's own kill plane can reach it
-	local function parked()
-		local depth = myRoot.CFrame.Position.Y
-		return myRoot.Anchored == true and depth < -40 and depth > -200,
-			"y=" .. tostring(depth) .. " anchored=" .. tostring(myRoot.Anchored)
+	-- the ride is alive while our root keeps trailing the body it drives, ten studs under it
+	local function riding()
+		local here = myRoot.CFrame.Position
+		local there = peerRoot.CFrame.Position
+		local gap = (here - (there + Vector3.new(0, -10, 0))).Magnitude
+		return gap < 2, "gap=" .. string.format("%.1f", gap) .. " ours y=" .. tostring(here.Y)
+			.. " target y=" .. tostring(there.Y)
 	end
-	-- nothing may be hidden by a local-only trick: the body is out of sight because it is under
-	-- the floor for every player, not because we made it transparent on our own screen
-	local function locallyHidden()
+	-- how our body sits against the reach limits the script's own grab code uses: 31 studs for
+	-- ownership, 20 for the auto clicker, and never below the plane parts are deleted at
+	local function inReach()
+		local here = myRoot.CFrame.Position
+		local there = peerRoot.CFrame.Position
+		-- the script's own Disable Void toggle sets this to (0/0) at load, and a nan plane is
+		-- "never delete anything": only a number here can be compared against
+		local plane = tonumber(workspace.FallenPartsDestroyHeight)
+		if plane == nil or plane ~= plane then
+			plane = -500
+		end
+		local gap = (here - there).Magnitude
+		return gap <= 40 and here.Y > -40 and here.Y > plane,
+			"gap=" .. string.format("%.1f", gap) .. " ours y=" .. tostring(here.Y)
+			.. " plane=" .. tostring(plane)
+	end
+	-- invisible for every player means the replicated property, not a local one
+	local function seeThrough()
+		local hidden, opaque = 0, 0
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if part.Transparency == 1 then
+					hidden = hidden + 1
+				else
+					opaque = opaque + 1
+				end
+			end
+		end
+		return hidden, opaque
+	end
+	local function localOnly()
 		local count = 0
 		for _, part in ipairs(character:GetDescendants()) do
 			if part:IsA("BasePart") and part.LocalTransparencyModifier ~= 0 then
@@ -881,11 +923,20 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		end
 		return count
 	end
-	local function released()
-		local depth = myRoot.CFrame.Position.Y
-		return myRoot.Anchored == false and myRoot.CanCollide == true and depth > -1,
-			"y=" .. tostring(depth) .. " anchored=" .. tostring(myRoot.Anchored)
-			.. " collide=" .. tostring(myRoot.CanCollide)
+	-- our character has to come back exactly as it was found: a part left non-colliding,
+	-- unqueryable or transparent is a body that cannot hold anything afterwards
+	local function givenBack()
+		local wrong = 0
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart")
+			and (part.Transparency ~= 0 or part.CanCollide ~= true or part.CanQuery ~= true
+				or part.Anchored ~= false) then
+				wrong = wrong + 1
+			end
+		end
+		local named = humanoid.DisplayDistanceType
+		return wrong == 0 and named == shownTag, wrong .. " parts still changed"
+			.. " named=" .. tostring(named)
 	end
 	local function press()
 		task.spawn(function() input.InputBegan:Fire(pressed, false) end)
@@ -893,37 +944,45 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	end
 
 	press()
-	local under, where = parked()
-	expect("the ride parks our body under the map, where no player can see it", under, where)
-	expect("the hiding is not a client-side trick", locallyHidden() == 0,
-		locallyHidden() .. " parts hidden locally")
+	local hidden, opaque = seeThrough()
+	expect("the ride makes our character invisible to every player", hidden > 0 and opaque == 0
+		and humanoid.DisplayDistanceType == hiddenTag,
+		hidden .. "/" .. (hidden + opaque) .. " parts invisible, named="
+		.. tostring(humanoid.DisplayDistanceType))
+	expect("the hiding is not a client-side trick", localOnly() == 0,
+		localOnly() .. " parts hidden only on our screen")
 
-	-- the target is thrown upward: our character has to stay where it was parked
+	local held, where = riding()
+	expect("the ride keeps holding the target it was pressed on", held, where)
+	local reach, reachWhy = inReach()
+	expect("the ride stays within reach of everything else we hold", reach, reachWhy)
+
+	-- a game that repaints its characters must not bring us back into view mid-ride
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.Transparency = 0
+		end
+	end
+	MockRun(4)
+	local repainted, stillVisible = seeThrough()
+	expect("the hiding survives the game repainting our character", stillVisible == 0,
+		stillVisible .. " parts visible again")
+
+	-- the target is thrown upward: the ride follows it, it does not strand the body it drives
 	peerRoot.CFrame = CFrame.new(0, 900, 0)
 	peerRoot.Position = Vector3.new(0, 900, 0)
 	MockRun(6)
-	local held, heldWhere = parked()
-	expect("a flailing target does not lift our character into view", held,
-		"target y=900, ours " .. heldWhere)
-
-	-- "tutmak bi süre sonra bırakıyo": other features of this script raise the kill plane to
-	-- -100, and a body parked deeper than that is destroyed -- the ride died with it
-	workspace.FallenPartsDestroyHeight = -100
-	MockRun(8)
-	local safe, safeWhere = parked()
-	expect("the parked body stays above a raised kill plane", safe
-		and myRoot.CFrame.Position.Y > -100, safeWhere)
-	expect("the ride survives the kill plane being raised", safe and humanoid.Health > 0
-		and myRoot.Parent ~= nil, safeWhere .. " health=" .. tostring(humanoid.Health))
-	workspace.FallenPartsDestroyHeight = 0 / 0
-	MockRun(6)
+	local followed, followWhy = riding()
+	expect("a flailing target does not strand our character", followed, followWhy)
+	local stillReach, stillWhy = inReach()
+	expect("the ride is never left below the map while following", stillReach, stillWhy)
 
 	-- "adamı kontrol ediyom kontrol etmeyi bırakıyo": the game takes the target back for a moment
 	-- on every ragdoll, teleport and fling, and the ride used to end on the first one
 	if victimOwner ~= nil then
 		victimOwner.Value = "Nobody"
 		MockRun(14)
-		local kept, keptWhere = parked()
+		local kept, keptWhere = riding()
 		expect("an ownership flicker does not drop the ride", kept, keptWhere)
 		victimOwner.Value = localPlayer.Name
 		MockRun(6)
@@ -934,19 +993,25 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 
 	-- "tekrar T'ye bastığımda kontrolü durdursun": the same press has to give the body back
 	press()
-	local off, offWhy = released()
-	expect("pressing the bind a second time stops the ride", off, offWhy)
+	local back, backWhy = givenBack()
+	expect("pressing the bind a second time gives our character back", back and not riding(),
+		backWhy)
 
-	-- and the bind has to arm again afterwards, not stay swallowed
+	-- and the ride has to arm again afterwards: a state left behind is a feature that cannot be
+	-- used a second time, which is what "başka şeyleri tutamıyorum" felt like
 	press()
-	local again, againWhere = parked()
-	expect("the bind starts a new ride after the previous one was stopped", again, againWhere)
+	local again, againWhere = riding()
+	expect("another target can be ridden after the first ride ended", again, againWhere)
+
+	press()
+	local clean, cleanWhy = givenBack()
+	expect("the ride leaves nothing of our character changed", clean, cleanWhy)
 
 	-- the ride still ends when the body under it stops being a body: the loop's own guard
 	peerFrame.Health = 0
 	MockRun(8)
-	local gone, goneWhy = released()
-	expect("control object gives the character back when the ride ends", gone, goneWhy)
+	local dropped, droppedWhy = givenBack()
+	expect("control object gives the character back when the ride ends", dropped, droppedWhy)
 
 	for _, peer in ipairs(peers) do
 		local body = workspace:FindFirstChild(peer.Name)
@@ -955,10 +1020,13 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			frame.Health = frame.MaxHealth
 		end
 	end
+	peerRoot.CFrame = CFrame.new(0, 5, 0)
+	peerRoot.Position = Vector3.new(0, 5, 0)
+	MockRun(4)
 
 	-- "methods kısmına control ekle, control objects ekle": the Method page's dropdown now carries
 	-- the ride as well, so selecting that entry and pressing the page's own apply button has to
-	-- park our body under the map exactly like the bind does.
+	-- hold the target and hide our body exactly like the bind does.
 	local rideLabel = "Control Objects"
 	local offered = false
 	for _, label in ipairs(methods ~= nil and methods.Values or {}) do
@@ -974,14 +1042,16 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		methods:SetValue({ [rideLabel] = true })
 		applyMethodsButton.Func()
 		MockRun(8)
-		local applied, appliedWhere = parked()
-		expect("applying the methods list rides the target instead of showing our body",
-			applied, appliedWhere)
+		local applied, appliedWhere = riding()
+		expect("applying the methods list holds the target", applied, appliedWhere)
+		local appliedHidden, appliedVisible = seeThrough()
+		expect("the methods list hides our character too", appliedVisible == 0,
+			appliedVisible .. " parts left visible")
 
 		-- the two entry points share one state, so the bind has to end a ride the dropdown started
 		press()
-		local letGo, why = released()
-		expect("the bind also stops a ride started from the methods list", letGo, why)
+		local letGo, why = givenBack()
+		expect("the bind also stops a ride started from the methods list", letGo and not riding(), why)
 
 		local ridden = workspace:FindFirstChild(peers[1].Name)
 		local riddenFrame = ridden and ridden:FindFirstChildWhichIsA("Humanoid")
@@ -990,26 +1060,31 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		end
 		methods:SetValue({})
 	else
-		expect("applying the methods list rides the target instead of showing our body", false,
+		expect("applying the methods list holds the target", false,
 			"dropdown=" .. tostring(methods ~= nil)
 			.. " button=" .. tostring(applyMethodsButton ~= nil))
+		expect("the methods list hides our character too", false, "nothing applied")
 		expect("the bind also stops a ride started from the methods list", false, "nothing applied")
 	end
 else
 	-- the harness lost something the ride needs: say which, rather than pass silently
 	local missing = "bind=" .. tostring(controlBind ~= nil) .. " root=" .. tostring(myRoot ~= nil)
 		.. " target=" .. tostring(peerRoot ~= nil) .. " frame=" .. tostring(peerFrame ~= nil)
-	expect("the ride parks our body under the map, where no player can see it", false, missing)
+	expect("the ride makes our character invisible to every player", false, missing)
 	expect("the hiding is not a client-side trick", false, missing)
-	expect("a flailing target does not lift our character into view", false, missing)
-	expect("the parked body stays above a raised kill plane", false, missing)
-	expect("the ride survives the kill plane being raised", false, missing)
+	expect("the ride keeps holding the target it was pressed on", false, missing)
+	expect("the ride stays within reach of everything else we hold", false, missing)
+	expect("the hiding survives the game repainting our character", false, missing)
+	expect("a flailing target does not strand our character", false, missing)
+	expect("the ride is never left below the map while following", false, missing)
 	expect("an ownership flicker does not drop the ride", false, missing)
-	expect("pressing the bind a second time stops the ride", false, missing)
-	expect("the bind starts a new ride after the previous one was stopped", false, missing)
+	expect("pressing the bind a second time gives our character back", false, missing)
+	expect("another target can be ridden after the first ride ended", false, missing)
+	expect("the ride leaves nothing of our character changed", false, missing)
 	expect("control object gives the character back when the ride ends", false, missing)
 	expect("the methods list offers riding a target", false, missing)
-	expect("applying the methods list rides the target instead of showing our body", false, missing)
+	expect("applying the methods list holds the target", false, missing)
+	expect("the methods list hides our character too", false, missing)
 	expect("the bind also stops a ride started from the methods list", false, missing)
 end
 
