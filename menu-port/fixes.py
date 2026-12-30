@@ -7,8 +7,8 @@ and the fix belongs to the feature, not to the menu.  Each rule has to fire exac
 rule that stops matching after an upstream change fails the build instead of shipping the bug
 back.
 
-  control object   the ridden body is parked out of sight, the bind stops what it started,
-                   and a momentary loss of ownership no longer ends the ride
+  control object   the ridden body is parked under the map for every player, the bind stops
+                   what it started, and a momentary loss of ownership no longer ends the ride
 """
 
 LABEL = "script fixes"
@@ -21,26 +21,40 @@ LABEL = "script fixes"
 # the local character is lifted with it -- straight into the frame, because the camera is
 # looking at the target.  It is supposed to be out of sight entirely while control lasts.
 #
-# The park spot is now below the map instead of below the target: at least 250 studs under the
-# body being ridden, never closer than 40 studs to FallenPartsDestroyHeight (so the character
-# survives to be returned), and anchored so it cannot fall out of the world while waiting.  Its
-# parts are also made locally transparent, and everything is put back on the way out.
+# The park spot is now below the map instead of below the target, at a fixed depth that always
+# stays clear of FallenPartsDestroyHeight (the game moves that plane, and dying in the void is
+# what ended the ride), and anchored so it cannot fall out of the world while it waits.  There is
+# deliberately no client-side trick in it: "eğer o görünmemezlik client sidesa kaldır, herkesde
+# görünmememiz lazım" -- the body is hidden by being under the floor for every player, not by
+# LocalTransparencyModifier, which only ever hides it on our own screen.
 CONTROL_STOW = '''\t\t\tcurrentCamera.CameraSubject = humanoid
 
-\t\t\t-- the ridden body stays out of sight: below the map rather than below the target, so
-\t\t\t-- a grab, a fling or a thrash cannot lift our own character into the frame
+\t\t\t-- the ridden body is put where nobody can see it: under the map, for every player, not
+\t\t\t-- merely on our own screen.  It is parked at a fixed depth instead of underneath the
+\t\t\t-- target, so a grab, a fling or a thrash cannot lift it back into the frame.
 \t\t\tlocal function stow()
-\t\t\t\tlocal floor = -500
-\t\t\t\t-- the game moves the kill plane around and the host may answer with anything, so
-\t\t\t\t-- only a sane one is worth parking against
+\t\t\t\tlocal plane = -500
+
+\t\t\t\t-- the game, and this script's own void features, move that plane around and it is
+\t\t\t\t-- regularly not even a number.  Parking below it would destroy the character and
+\t\t\t\t-- end the ride, which is what "tutmak bir süre sonra bırakıyo" was, so only a sane
+\t\t\t\t-- plane is worth parking against and the spot always stays above it.
 \t\t\t\tpcall(function()
-\t\t\t\t\tlocal plane = tonumber(workspace.FallenPartsDestroyHeight)
-\t\t\t\t\tif plane ~= nil and plane < 0 and plane > -20000 then
-\t\t\t\t\t\tfloor = plane
+\t\t\t\t\tlocal value = tonumber(workspace.FallenPartsDestroyHeight)
+
+\t\t\t\t\tif value ~= nil and value < 0 and value > -20000 then
+\t\t\t\t\t\tplane = value
 \t\t\t\t\tend
 \t\t\t\tend)
+
+\t\t\t\tlocal floor = plane + 40
 \t\t\t\tlocal target = humanoidRootPart.Position
-\t\t\t\tlocal depth = math.max(math.min(target.Y - 250, floor + 120), floor + 40)
+\t\t\t\tlocal depth = math.max(-120, floor)
+
+\t\t\t\tif target.Y - 40 < depth then
+\t\t\t\t\tdepth = math.max(target.Y - 40, floor)
+\t\t\t\tend
+
 \t\t\t\tpayload.Anchored = true
 \t\t\t\tpayload.CFrame = CFrame.new(target.X, depth, target.Z)
 \t\t\tend
@@ -57,17 +71,12 @@ CONTROL_LOOP_OLD = "\t\t\t\t\t\t\tpayload.CFrame = humanoidRootPart.CFrame * CFr
 
 CONTROL_MEASURE = '''\t\t\t\t\tcontrolCharacter.Parts[ticket] = {
 \t\t\t\t\t\tCanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery,
-\t\t\t\t\t\tAnchored = ticket.Anchored, LocallyHidden = ticket.LocalTransparencyModifier,
+\t\t\t\t\t\tAnchored = ticket.Anchored,
 \t\t\t\t\t}
 \t\t\t\t\tticket.CanCollide = false
 
 \t\t\t\t\tif request then
 \t\t\t\t\t\tticket.CanQuery = false
-\t\t\t\t\telse
-\t\t\t\t\t\t-- our own body is not on screen while we are in someone else's
-\t\t\t\t\t\tpcall(function()
-\t\t\t\t\t\t\tticket.LocalTransparencyModifier = 1
-\t\t\t\t\t\tend)
 \t\t\t\t\tend'''
 
 CONTROL_MEASURE_OLD = '''\t\t\t\t\tcontrolCharacter.Parts[ticket] = { CanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery }
@@ -79,8 +88,8 @@ CONTROL_MEASURE_OLD = '''\t\t\t\t\tcontrolCharacter.Parts[ticket] = { CanCollide
 
 CONTROL_RESTORE = '''\t\t\t\t\tk.CanCollide = thread.CanCollide
 \t\t\t\t\tk.CanQuery = thread.CanQuery
+
 \t\t\t\t\tpcall(function()
-\t\t\t\t\t\tk.LocalTransparencyModifier = thread.LocallyHidden or 0
 \t\t\t\t\t\tk.Anchored = thread.Anchored and true or false
 \t\t\t\t\tend)'''
 
@@ -139,12 +148,13 @@ CONTROL_GRAB_NEW = '''\t\t\t\t\t\tif not system.IsPartOwner(humanoidRootPart) th
 \t\t\t\t\t\tif controlCharacter.Active and bundle.States.ControlCharacter == controlCharacter then'''
 
 RULES = (
-    ("control object: the ridden body is stowed below the map", CONTROL_STOW_OLD, CONTROL_STOW),
-    ("control object: every frame re-stows it, not ten studs under the target",
+    ("control object: the ridden body is parked under the map, clear of the kill plane",
+     CONTROL_STOW_OLD, CONTROL_STOW),
+    ("control object: every frame re-parks it, instead of trailing the target",
      CONTROL_LOOP_OLD, CONTROL_LOOP),
-    ("control object: the local character is hidden while control lasts",
+    ("control object: the parts remember their anchoring",
      CONTROL_MEASURE_OLD, CONTROL_MEASURE),
-    ("control object: hiding and anchoring are undone on the way out",
+    ("control object: the anchoring is undone on the way out",
      CONTROL_RESTORE_OLD, CONTROL_RESTORE),
     ("control object: the bind can be pressed again to stop the ride",
      CONTROL_BIND_OLD, CONTROL_BIND),
@@ -171,5 +181,9 @@ def apply(text):
         raise SystemExit("control object still parks the local body under the target")
     if "if not (not system.IsPartOwner(humanoidRootPart)" in body:
         raise SystemExit("control object still ends the ride on the first ownership flicker")
+    if "LocalTransparencyModifier" in body:
+        raise SystemExit("control object still hides the body with a client-side trick")
+    if "bundle.States.ControlCharacter = controlCharacter" not in body:
+        raise SystemExit("control body region lost its state guard")
     print("%s: %d rules fired" % (LABEL, len(RULES)))
     return text

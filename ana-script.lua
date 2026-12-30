@@ -19569,8 +19569,8 @@ end
 				if k.Parent then
 					k.CanCollide = thread.CanCollide
 					k.CanQuery = thread.CanQuery
+
 					pcall(function()
-						k.LocalTransparencyModifier = thread.LocallyHidden or 0
 						k.Anchored = thread.Anchored and true or false
 					end)
 				end
@@ -19652,17 +19652,12 @@ end
 				for _, ticket in params:QueryDescendants("BasePart") do
 					controlCharacter.Parts[ticket] = {
 						CanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery,
-						Anchored = ticket.Anchored, LocallyHidden = ticket.LocalTransparencyModifier,
+						Anchored = ticket.Anchored,
 					}
 					ticket.CanCollide = false
 
 					if request then
 						ticket.CanQuery = false
-					else
-						-- our own body is not on screen while we are in someone else's
-						pcall(function()
-							ticket.LocalTransparencyModifier = 1
-						end)
 					end
 				end
 			end
@@ -19672,20 +19667,32 @@ end
 			humanoid.AutoRotate = false
 			currentCamera.CameraSubject = humanoid
 
-			-- the ridden body stays out of sight: below the map rather than below the target, so
-			-- a grab, a fling or a thrash cannot lift our own character into the frame
+			-- the ridden body is put where nobody can see it: under the map, for every player, not
+			-- merely on our own screen.  It is parked at a fixed depth instead of underneath the
+			-- target, so a grab, a fling or a thrash cannot lift it back into the frame.
 			local function stow()
-				local floor = -500
-				-- the game moves the kill plane around and the host may answer with anything, so
-				-- only a sane one is worth parking against
+				local plane = -500
+
+				-- the game, and this script's own void features, move that plane around and it is
+				-- regularly not even a number.  Parking below it would destroy the character and
+				-- end the ride, which is what "tutmak bir süre sonra bırakıyo" was, so only a sane
+				-- plane is worth parking against and the spot always stays above it.
 				pcall(function()
-					local plane = tonumber(workspace.FallenPartsDestroyHeight)
-					if plane ~= nil and plane < 0 and plane > -20000 then
-						floor = plane
+					local value = tonumber(workspace.FallenPartsDestroyHeight)
+
+					if value ~= nil and value < 0 and value > -20000 then
+						plane = value
 					end
 				end)
+
+				local floor = plane + 40
 				local target = humanoidRootPart.Position
-				local depth = math.max(math.min(target.Y - 250, floor + 120), floor + 40)
+				local depth = math.max(-120, floor)
+
+				if target.Y - 40 < depth then
+					depth = math.max(target.Y - 40, floor)
+				end
+
 				payload.Anchored = true
 				payload.CFrame = CFrame.new(target.X, depth, target.Z)
 			end
