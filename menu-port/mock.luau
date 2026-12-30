@@ -734,6 +734,11 @@ methods.ChangeState = function(self, state)
 	self.State = state
 	return true
 end
+-- Humanoid:GetState() is how a driver (and the ride's own ragdoll check) reads back what
+-- ChangeState put there; a humanoid that was never moved has no state of its own.
+methods.GetState = function(self)
+	return self.State
+end
 methods.ViewportPointToRay = function(self, x, y)
 	return { Origin = Vector3.new(0, 6, 0), Direction = Vector3.new(0, -1, 0) }
 end
@@ -1065,9 +1070,16 @@ function instanceMeta.__index(instance, key)
 end
 
 function instanceMeta.__newindex(instance, key, value)
-	if MockTraceWrites and key == "Transparency" and instance.Name == "Head" then
-	warn("[write] Head.Transparency = " .. tostring(value) .. " << "
-			.. tostring(debug.traceback("", 2)):gsub("\n", " | "))
+	-- The harness models positions, not rotations, so a driver that has to know whether a loop
+	-- touched a body at all counts the writes instead: MockWatchCFrame starts the counter for one
+	-- instance and MockCFrameHits reads it back (-1 for an instance nobody is watching).
+	local watched = MockWriteCounts[instance]
+	if watched ~= nil then
+		local slot = watched[key]
+		if slot ~= nil then
+			slot.total = slot.total + 1
+			if value == true then slot.set = slot.set + 1 end
+		end
 	end
 	if key == "Parent" then
 		local props = rawget(instance, "__props")
@@ -1149,7 +1161,34 @@ function Instance.new(className)
 	return instance
 end
 
---------------------------------------------------------------------- services
+-------------------- Per-instance property-write counters, declared before the first instance is built.  The
+-- harness models positions and not rotations, so a driver that has to know whether a loop
+-- touched a body -- or how often it armed a flag -- counts the writes instead of reading the
+-- value back.  Both counters read -1 for something nobody is watching.
+MockWriteCounts = setmetatable({}, { __mode = "k" })
+function MockWatchWrite(instance, key)
+	if instance == nil then return instance end
+	local slots = MockWriteCounts[instance]
+	if slots == nil then
+		slots = {}
+		MockWriteCounts[instance] = slots
+	end
+	slots[key] = { total = 0, set = 0 }
+	return instance
+end
+function MockWriteHits(instance, key)
+	local slots = instance ~= nil and MockWriteCounts[instance] or nil
+	local slot = slots ~= nil and key ~= nil and slots[key] or nil
+	if slot == nil then return -1, -1 end
+	return slot.total, slot.set
+end
+function MockWatchCFrame(instance) return MockWatchWrite(instance, "CFrame") end
+function MockCFrameHits(instance)
+	local total = MockWriteHits(instance, "CFrame")
+	return total
+end
+
+--------------------------------------------------- services
 
 -- extra executor / Roblox globals the script reaches for
 if tick == nil then
@@ -1271,6 +1310,9 @@ local signalNames = {
 	ThemeChanged = true, LocalPlayerChanged = true, CameraChanged = true, ViewportSizeChanged = true,
 	WindowFocused = true, WindowFocusReleased = true, MovementStateChanged = true, StateChanged = true,
 	PromptTriggered = true, Triggered = true, Changed2 = true, Stepped2 = true,
+	-- a keybind listening for the jump press is a real signal, and the driver has to be able to
+	-- press it; without this entry the read falls through to a stub and the press goes nowhere
+	JumpRequest = true, CharAdded = true,
 }
 
 local function jsonEncode(value, indent, seen)

@@ -1262,6 +1262,91 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			expect("switching the invisibility off after a ride brings the body back", false,
 				"no toggle")
 		end
+		-- "adam ragdoll girince infjump gibi bişi oluyo (bu control içinde dahil v1 olan)": a
+		-- ragdolled body is being thrown around by the game's own constraints, and the ride wrote
+		-- a CFrame onto it every single frame.  The two fight, and the target pops upward once per
+		-- frame -- the infinite-jump look.  The ride has to leave a body that is down alone, in
+		-- both variants, and come back to it when it stands.
+		local targetTag = seed(peerFrame, "Ragdolled", "BoolValue")
+		MockWatchCFrame(peerRoot)
+		MockWatchCFrame(myRoot)
+
+		pressHold()
+		ticks(6)
+		local droveTarget = MockCFrameHits(peerRoot)
+		local droveUs = MockCFrameHits(myRoot)
+		expect("the ride writes onto the target it is driving", droveTarget > 0 and droveUs > 0,
+			"target=" .. droveTarget .. " ours=" .. droveUs)
+
+		-- the press arms a jump for one frame only: a Humanoid.Jump left standing is the classic
+		-- infinite jump, and it is exactly what a body that cannot jump keeps holding
+		local jumpRequest = input.JumpRequest
+		local beat = game:GetService("RunService").Heartbeat
+		jumpRequest:Fire()
+		-- one heartbeat, nothing else: the ride has to spend the press on the frame it sees it
+		beat:Fire(0.016, 0.016)
+		local armed = peerFrame.Jump
+		-- the press arms a jump for one frame only: a Humanoid.Jump left standing is the
+		-- classic infinite jump, and it is exactly what a body that cannot jump keeps holding
+		MockWatchWrite(peerFrame, "Jump")
+		local jumpRequest = input.JumpRequest
+		jumpRequest:Fire()
+		ticks(3)
+		local jumpWrites, jumpArmed = MockWriteHits(peerFrame, "Jump")
+		expect("a jump press makes the target jump once, not forever",
+			jumpArmed == 1 and jumpWrites >= 2 and peerFrame.Jump == false,
+			"armed " .. jumpArmed .. " of " .. jumpWrites .. " frames, flag=" .. tostring(peerFrame.Jump))
+
+		-- counting the frames the guard spends (it clears the jump flag on every one of them)
+		-- is what tells resting apart from a ride that quietly died on the first ragdoll frame
+		targetTag.Value = true
+		MockWatchWrite(peerFrame, "Jump")
+		local restTarget, restUs = MockCFrameHits(peerRoot), MockCFrameHits(myRoot)
+		local restFires = grabbed()
+		ticks(8)
+		local restFrames, restArmed = MockWriteHits(peerFrame, "Jump")
+		expect("a ragdolled target is left to the game's own forces",
+			MockCFrameHits(peerRoot) == restTarget and restFrames >= 6 and restArmed == 0,
+			tostring(MockCFrameHits(peerRoot) - restTarget) .. " writes onto a body that is down, "
+			.. restFrames .. " resting frames, " .. restArmed .. " of them armed")
+		expect("our body is not parked under a ragdolled target",
+			MockCFrameHits(myRoot) == restUs,
+			tostring(MockCFrameHits(myRoot) - restUs) .. " writes while the target is down")
+		expect("the infinite hold does not re-grab a body that is down",
+			grabbed() - restFires == 0, tostring(grabbed() - restFires) .. " re-grabs")
+
+		-- the ride waits it out rather than dropping the player
+		targetTag.Value = false
+		ticks(8)
+		local stoodUp, stoodWhy = riding()
+		expect("the ride takes the target back when they stand up", stoodUp, stoodWhy)
+
+		-- a game that only says "Physics" has to be rested on too
+		peerFrame:ChangeState(Enum.HumanoidStateType.Physics)
+		local stateTarget, stateUs = MockCFrameHits(peerRoot), MockCFrameHits(myRoot)
+		ticks(8)
+		expect("a ragdoll the game reports by state is rested on too",
+			MockCFrameHits(peerRoot) == stateTarget and MockCFrameHits(myRoot) == stateUs,
+			"target=" .. tostring(MockCFrameHits(peerRoot) - stateTarget)
+			.. " ours=" .. tostring(MockCFrameHits(myRoot) - stateUs))
+		peerFrame:ChangeState(Enum.HumanoidStateType.Running)
+		ticks(8)
+		local stateBack, stateWhy = riding()
+		expect("the ride drives again once the body is off the ground", stateBack, stateWhy)
+
+		-- a target that never gets up has to be let go all the same: the rest sits after the
+		-- "is this ride still wanted" check, so the release wins on a body that is down too
+		peerFrame:ChangeState(Enum.HumanoidStateType.Physics)
+		pressHold()
+		ticks(4)
+		local released, releasedWhy = riding()
+		expect("the ride lets go of a target that is still down", released == false,
+			"still driven: " .. releasedWhy)
+
+		targetTag:Destroy()
+		local restClean, restCleanWhy = givenBack()
+		expect("a ride that waited out a ragdoll still gives the character back", restClean,
+			restCleanWhy)
 	else
 		expect("the renamed ride holds the player from its own bind row", false,
 			"bind=" .. tostring(holdBind ~= nil) .. " remote=" .. tostring(ownerRemote ~= nil))
@@ -1273,6 +1358,17 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		expect("the infinite hold leaves nothing of our character changed", false, "no hold bind")
 		expect("an ending ride does not undo a switched-on invisibility", false, "no hold bind")
 		expect("switching the invisibility off after a ride brings the body back", false,
+			"no hold bind")
+		expect("the ride writes onto the target it is driving", false, "no hold bind")
+		expect("a jump press makes the target jump once, not forever", false, "no hold bind")
+		expect("a ragdolled target is left to the game's own forces", false, "no hold bind")
+		expect("our body is not parked under a ragdolled target", false, "no hold bind")
+		expect("the infinite hold does not re-grab a body that is down", false, "no hold bind")
+		expect("the ride takes the target back when they stand up", false, "no hold bind")
+		expect("a ragdoll the game reports by state is rested on too", false, "no hold bind")
+		expect("the ride drives again once the body is off the ground", false, "no hold bind")
+		expect("the ride lets go of a target that is still down", false, "no hold bind")
+		expect("a ride that waited out a ragdoll still gives the character back", false,
 			"no hold bind")
 	end
 
@@ -1413,10 +1509,8 @@ if invisible ~= nil and myRoot ~= nil then
 
 	-- the game dresses its characters on its own frames, so a single application would be
 	-- undone the moment it repaints
-	MockTraceWrites = true
 	repaint(0)
 	frames(20)
-	MockTraceWrites = false
 	local kept, lost = survey()
 	expect("the invisibility survives the game repainting our character", lost == 0,
 		lost .. " parts visible again")
