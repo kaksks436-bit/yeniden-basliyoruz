@@ -19677,8 +19677,15 @@ end
 			if record ~= nil then
 				if bundle.States.InvisibleTags == nil then
 					bundle.States.InvisibleTags = {}
+					-- a control ride takes the name tag down as well: the value the ride FOUND on
+					-- the humanoid is what the body goes back to, not the value the ride wrote there
+					local riding = bundle.States.ControlCharacter
 					pcall(function()
-						bundle.States.InvisibleTags.DisplayDistanceType = record.DisplayDistanceType
+						local named = record.DisplayDistanceType
+						if riding ~= nil and riding.DisplayName ~= nil then
+							named = riding.DisplayName
+						end
+						bundle.States.InvisibleTags.DisplayDistanceType = named
 						bundle.States.InvisibleTags.HealthDisplayType = record.HealthDisplayType
 					end)
 				end
@@ -19820,6 +19827,43 @@ end
 			end
 		end
 
+		local ridePhysicsState = nil
+		pcall(function()
+			ridePhysicsState = Enum.HumanoidStateType.Physics
+		end)
+
+		-- Is the body lying in a ragdoll right now?  This game keeps a Ragdolled value inside the
+		-- humanoid (system.Ragdoll is written against exactly that), and the plain Roblox answer for
+		-- a game that does not is the Physics state.  Anything else is a body the ride drives.
+		system.IsRagdolled = function(humanoid)
+			if humanoid == nil then
+				return false
+			end
+
+			local marker = nil
+			pcall(function()
+				marker = humanoid:FindFirstChild("Ragdolled")
+			end)
+
+			if marker ~= nil then
+				local held = nil
+				pcall(function()
+					held = marker.Value
+				end)
+
+				if held == true or held == 1 then
+					return true
+				end
+			end
+
+			local state = nil
+			pcall(function()
+				state = humanoid:GetState()
+			end)
+
+			return ridePhysicsState ~= nil and state == ridePhysicsState
+		end
+
 		system.ControlCharacter = function(arg, options)
 			local wanted = type(options) == "table" and options.Mode or "Follow"
 			local running = bundle.States.ControlCharacter
@@ -19938,7 +19982,10 @@ end
 
 			controlCharacter.JumpConnection = UserInputService.JumpRequest:Connect(function()
 				if controlCharacter.Active and humanoid.Parent then
-					humanoid.Jump = true
+					-- the press is queued, not written: a Humanoid.Jump left standing is the classic
+					-- infinite jump, and a body that cannot jump (ragdolled, mid-air, dead) never
+					-- consumes the flag, so it fires again the moment it touches the ground
+					controlCharacter.JumpQueued = true
 				end
 			end)
 
@@ -19966,6 +20013,21 @@ end
 						if controlCharacter.Active and bundle.States.ControlCharacter == controlCharacter then
 							currentCamera.CameraSubject = humanoid
 							humanoid.Sit = false
+
+							-- "adam ragdoll girince infjump gibi bişi oluyo": a ragdolled body is being
+							-- thrown around by the game's own constraints, and a CFrame written on top of
+							-- that every single frame is the two forces fighting -- the body pops upward
+							-- once per frame, which is the infinite-jump look.  So nothing is written onto
+							-- a body that is down: no re-levelling, no push, and the endless re-grab waits
+							-- with it.  Our own body stays where it stands instead of being parked ten
+							-- studs under a flying one.  The ride is NOT ended -- the next frame drives
+							-- them again the moment they are back on their feet.
+							if system.IsRagdolled(humanoid) then
+								humanoid.Jump = false
+								conceal()
+								RunService.Heartbeat:Wait()
+								continue
+							end
 							local lookVector = currentCamera.CFrame.LookVector
 							local vector = Vector3.new(lookVector.X, 0, lookVector.Z)
 
@@ -19980,7 +20042,12 @@ end
 							if controlCharacter.Holding then
 								pcall(system.Grab, humanoidRootPart)
 							end
-							local moveDirection = record.MoveDirection
+							-- one press, one jump: the flag is held for exactly one frame of the ride,
+						-- which is what lets the engine start the jump and be done with it
+						humanoid.Jump = controlCharacter.JumpQueued == true
+						controlCharacter.JumpQueued = false
+
+						local moveDirection = record.MoveDirection
 							local ticket = humanoid
 							local move = ticket.Move
 

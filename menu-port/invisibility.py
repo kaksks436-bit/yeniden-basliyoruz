@@ -71,8 +71,15 @@ DEFINITION_NEW = '''\t\t-- the values we took away, per part, so that switching 
 \t\t\tif record ~= nil then
 \t\t\t\tif bundle.States.InvisibleTags == nil then
 \t\t\t\t\tbundle.States.InvisibleTags = {}
+\t\t\t\t\t-- a control ride takes the name tag down as well: the value the ride FOUND on
+\t\t\t\t\t-- the humanoid is what the body goes back to, not the value the ride wrote there
+\t\t\t\t\tlocal riding = bundle.States.ControlCharacter
 \t\t\t\t\tpcall(function()
-\t\t\t\t\t\tbundle.States.InvisibleTags.DisplayDistanceType = record.DisplayDistanceType
+\t\t\t\t\t\tlocal named = record.DisplayDistanceType
+\t\t\t\t\t\tif riding ~= nil and riding.DisplayName ~= nil then
+\t\t\t\t\t\t\tnamed = riding.DisplayName
+\t\t\t\t\t\tend
+\t\t\t\t\t\tbundle.States.InvisibleTags.DisplayDistanceType = named
 \t\t\t\t\t\tbundle.States.InvisibleTags.HealthDisplayType = record.HealthDisplayType
 \t\t\t\t\tend)
 \t\t\t\tend
@@ -222,6 +229,7 @@ def apply(text):
         ("part.Transparency = 1", "never makes the body invisible"),
         ("bundle.States.InvisibleThread", "would let a repaint or a respawn bring the body back into view"),
         ("local ride = bundle.States.ControlCharacter", "would remember a ride's transparency as the original"),
+        ("local riding = bundle.States.ControlCharacter", "would remember a ride's name tag as the original"),
         ("system.InvisibleParts[part] = seen", "forgets the values it replaces"),
     ):
         if needle not in body:
