@@ -49,6 +49,7 @@ import layout  # noqa: E402
 import rename  # noqa: E402
 import target_actions  # noqa: E402
 import fixes  # noqa: E402
+import invisibility  # noqa: E402
 
 # --- dynamic enum lookups ----------------------------------------------------
 # Roblox RAISES ("X is not a valid member of "Enum.Font"") when an enum is indexed with
@@ -310,6 +311,7 @@ def main():
     # a handful of shipped features misbehave in ways the menu cannot patch around; those are
     # fixed here, one asserted rule each, after the rename so the rules read like the file
     merged = fixes.apply(merged)
+    merged = invisibility.apply(merged)
 
     leftovers = _re.findall(r"[Bb][Vv][Cc]", merged)
     if leftovers:

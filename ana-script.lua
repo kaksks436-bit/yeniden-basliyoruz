@@ -19548,6 +19548,116 @@ end
 			end
 		end
 
+		-- the values we took away, per part, so that switching the toggle off puts
+		-- the character back exactly as it was found
+		system.InvisibleParts = {}
+
+		system.ApplyInvisible = function()
+			local thread, payload, record = system.Char()
+
+			if not thread then
+				return
+			end
+
+			-- our character is simulated by us, so these properties reach every player: the body is
+			-- gone for them too, not merely from our screen
+			for _, part in ipairs(thread:GetDescendants()) do
+				if part:IsA("BasePart") then
+					local seen = system.InvisibleParts[part]
+
+					if seen == nil then
+						seen = { Transparency = part.Transparency, CastShadow = part.CastShadow }
+						system.InvisibleParts[part] = seen
+					end
+
+					if part.Transparency < 1 then
+						part.Transparency = 1
+					end
+
+					if part.CastShadow then
+						part.CastShadow = false
+					end
+				end
+			end
+
+			if record ~= nil then
+				if bundle.States.InvisibleTags == nil then
+					bundle.States.InvisibleTags = {}
+					pcall(function()
+						bundle.States.InvisibleTags.DisplayDistanceType = record.DisplayDistanceType
+						bundle.States.InvisibleTags.HealthDisplayType = record.HealthDisplayType
+					end)
+				end
+
+				-- the name and health bar above the body would give the invisibility away
+				pcall(function()
+					record.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+				end)
+				pcall(function()
+					record.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+				end)
+			end
+		end
+
+		system.GiveBackInvisible = function()
+			local saved = system.InvisibleParts
+			system.InvisibleParts = {}
+
+			for part, seen in pairs(saved) do
+				if part.Parent then
+					part.Transparency = seen.Transparency
+					part.CastShadow = seen.CastShadow
+				end
+			end
+
+			local thread, payload, record = system.Char()
+			local tags = bundle.States.InvisibleTags
+
+			if record ~= nil and tags ~= nil then
+				pcall(function()
+					record.DisplayDistanceType = tags.DisplayDistanceType
+				end)
+				pcall(function()
+					record.HealthDisplayType = tags.HealthDisplayType
+				end)
+			end
+
+			bundle.States.InvisibleTags = nil
+		end
+
+		system.SetInvisible = function(arg)
+			local wanted = arg and true or false
+
+			if wanted == bundle.States.Invisible then
+				-- already in the state being asked for: a repeated call has to keep the body hidden
+				-- rather than do nothing, because the character may have been repainted since
+				if wanted then
+					system.ApplyInvisible()
+				end
+				return
+			end
+
+			bundle.States.Invisible = wanted
+
+			if not wanted then
+				if bundle.States.InvisibleThread ~= nil then
+					bundle.States.InvisibleThread:Disconnect()
+					bundle.States.InvisibleThread = nil
+				end
+
+				system.GiveBackInvisible()
+				return
+			end
+
+			system.ApplyInvisible()
+
+			-- the game writes over character properties on its own frames, so keeping the body
+			-- hidden is a per-frame job: one application when the switch is thrown is not enough
+			if bundle.States.InvisibleThread == nil then
+				bundle.States.InvisibleThread = RunService.Heartbeat:Connect(system.ApplyInvisible)
+			end
+		end
+
 		system.StopControlCharacter = function(arg)
 			local controlCharacter = arg or bundle.States.ControlCharacter
 			if not controlCharacter then
@@ -29971,6 +30081,13 @@ Escape Timer: %*]]
 		})
 
 		system.AddRainbowToggle(Character, "RGBChinaHat", "RGB China Hat", "ChinaHatColor")
+
+		Character:AddToggle("InvisibleT", {
+			Text = "Invisible (Everyone)",
+			Default = false,
+			Tooltip = "Hides your character for every player in the server. Your own client simulates your character, so this replicates instead of only clearing it from your screen.",
+			Callback = system.SetInvisible,
+		})
 	end
 
 	do
@@ -33984,6 +34101,7 @@ Rejoined: %rejoinedPlayer%, %listCount%]],
 		pcall(system.ClearMutedSounds)
 		pcall(system.WakeRuntimeGates)
 		pcall(system.DisconnectRuntimeConnections)
+		pcall(system.SetInvisible, false)
 		pcall(system.StopControlCharacter)
 		pcall(system.StopFly)
 		pcall(scope.CancelAll)
