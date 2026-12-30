@@ -626,10 +626,11 @@ local propertyDefaults = {
 	CanTouch = function() return true end,
 	Anchored = function() return false end,
 	Massless = function() return false end,
-	-- a part the client only renders, never a gameplay property: control object uses it to keep
-	-- its own body off screen while riding someone else
+	-- a part the client only renders, never a gameplay property: it hides a body on one screen and
+	-- on that screen only, so nothing in the port writes it
 	LocalTransparencyModifier = function() return 0 end,
-	-- where a part that falls out of the world is deleted; the stow maths stays above it
+	-- where a part that falls out of the world is deleted; the script's own void features move it
+	-- around, and its Disable Void toggle (default on) sets it to a number that is not one
 	FallenPartsDestroyHeight = function() return -500 end,
 	-- the joystick readout a humanoid publishes; the control-character loop steers with it
 	MoveDirection = function() return Vector3.new(0, 0, 0) end,

@@ -7,94 +7,156 @@ and the fix belongs to the feature, not to the menu.  Each rule has to fire exac
 rule that stops matching after an upstream change fails the build instead of shipping the bug
 back.
 
-  control object   the ridden body is parked under the map for every player, the bind stops
-                   what it started, and a momentary loss of ownership no longer ends the ride
+  control object   the ride keeps holding the target, stays within reach of everything else the
+                   script does, and hides our own character with a property every player sees
 """
 
 LABEL = "script fixes"
 
 # --------------------------------------------------------------------------- control object
-# "kontrol ederken adam çırpınınca bizim karakterimiz yukarı çıkıyor, hiç görünmemesi lazım"
+# "eski control object kullanak ... hem arada karakteri bırakıyo hemde başka şeyleri tutamıyorum"
 #
-# While riding another player the script parks its own character under the body it is driving,
-# ten studs below it, on every Heartbeat.  As soon as that target is grabbed, flung or thrashed
-# the local character is lifted with it -- straight into the frame, because the camera is
-# looking at the target.  It is supposed to be out of sight entirely while control lasts.
+# Getting the riding body out of sight was tried two ways and both of them broke something:
 #
-# The park spot is now below the map instead of below the target, at a fixed depth that always
-# stays clear of FallenPartsDestroyHeight (the game moves that plane, and dying in the void is
-# what ended the ride), and anchored so it cannot fall out of the world while it waits.  There is
-# deliberately no client-side trick in it: "eğer o görünmemezlik client sidesa kaldır, herkesde
-# görünmememiz lazım" -- the body is hidden by being under the floor for every player, not by
-# LocalTransparencyModifier, which only ever hides it on our own screen.
-CONTROL_STOW = '''\t\t\tcurrentCamera.CameraSubject = humanoid
+#   LocalTransparencyModifier -- hides the body on our own screen only, so every other player
+#                                still saw it ("herkesde görünmememiz lazım").  Never used here.
+#   parking it under the map -- invisible for everyone, but it also moved us out of reach of the
+#                                script's own grab machinery: SNO only takes a body within 31
+#                                studs, the auto clicker works at 20, and a body below the map is
+#                                what the game's void checks delete.  Nothing else could be held
+#                                any more and the ride kept falling over.
+#
+# So the geometry goes back to what the original did -- our root trails the ridden body, ten
+# studs under it, which is precisely the distance those ownership checks expect -- and the hiding
+# is done with Transparency instead.  The client simulates its own character, so its parts'
+# Transparency is a replicated property: everyone in the server stops seeing us, and we stay
+# within arm's reach of whatever we grab next.  The parts remember what they were and get it back
+# when the ride ends, so nothing is left behind.
+CONTROL_STATE = '''\t\t\t\tAutoRotate = humanoid.AutoRotate,
+\t\t\t\tParts = {},'''
 
-\t\t\t-- the ridden body is put where nobody can see it: under the map, for every player, not
-\t\t\t-- merely on our own screen.  It is parked at a fixed depth instead of underneath the
-\t\t\t-- target, so a grab, a fling or a thrash cannot lift it back into the frame.
-\t\t\tlocal function stow()
-\t\t\t\tlocal plane = -500
+CONTROL_STATE_NEW = '''\t\t\t\tAutoRotate = humanoid.AutoRotate,
+\t\t\t\tDisplayName = record.DisplayDistanceType,
+\t\t\t\tParts = {},
+\t\t\t\tOurs = {},'''
 
-\t\t\t\t-- the game, and this script's own void features, move that plane around and it is
-\t\t\t\t-- regularly not even a number.  Parking below it would destroy the character and
-\t\t\t\t-- end the ride, which is what "tutmak bir süre sonra bırakıyo" was, so only a sane
-\t\t\t\t-- plane is worth parking against and the spot always stays above it.
-\t\t\t\tpcall(function()
-\t\t\t\t\tlocal value = tonumber(workspace.FallenPartsDestroyHeight)
+CONTROL_MEASURE = '''\t\t\t\t\tcontrolCharacter.Parts[ticket] = { CanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery }
+\t\t\t\t\tticket.CanCollide = false
 
-\t\t\t\t\tif value ~= nil and value < 0 and value > -20000 then
-\t\t\t\t\t\tplane = value
-\t\t\t\t\tend
-\t\t\t\tend)
+\t\t\t\t\tif request then
+\t\t\t\t\t\tticket.CanQuery = false
+\t\t\t\t\tend'''
 
-\t\t\t\tlocal floor = plane + 40
-\t\t\t\tlocal target = humanoidRootPart.Position
-\t\t\t\tlocal depth = math.max(-120, floor)
-
-\t\t\t\tif target.Y - 40 < depth then
-\t\t\t\t\tdepth = math.max(target.Y - 40, floor)
-\t\t\t\tend
-
-\t\t\t\tpayload.Anchored = true
-\t\t\t\tpayload.CFrame = CFrame.new(target.X, depth, target.Z)
-\t\t\tend
-\t\t\tstow()
-
-\t\t\tcontrolCharacter.JumpConnection = UserInputService.JumpRequest:Connect(function()'''
-
-CONTROL_STOW_OLD = '''\t\t\tcurrentCamera.CameraSubject = humanoid
-
-\t\t\tcontrolCharacter.JumpConnection = UserInputService.JumpRequest:Connect(function()'''
-
-CONTROL_LOOP = "\t\t\t\t\t\t\tstow()"
-CONTROL_LOOP_OLD = "\t\t\t\t\t\t\tpayload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)"
-
-CONTROL_MEASURE = '''\t\t\t\t\tcontrolCharacter.Parts[ticket] = {
+CONTROL_MEASURE_NEW = '''\t\t\t\t\tcontrolCharacter.Parts[ticket] = {
 \t\t\t\t\t\tCanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery,
-\t\t\t\t\t\tAnchored = ticket.Anchored,
+\t\t\t\t\t\tTransparency = ticket.Transparency,
 \t\t\t\t\t}
 \t\t\t\t\tticket.CanCollide = false
 
 \t\t\t\t\tif request then
 \t\t\t\t\t\tticket.CanQuery = false
+\t\t\t\t\telse
+\t\t\t\t\t\t-- ours, and only ours: the body we ride from is made invisible with a property
+\t\t\t\t\t\t-- that replicates, because the client is the one simulating its own character.
+\t\t\t\t\t\t-- LocalTransparencyModifier is deliberately nowhere in here -- it hides the body
+\t\t\t\t\t\t-- on our screen only and every other player keeps seeing us.
+\t\t\t\t\t\ttable.insert(controlCharacter.Ours, ticket)
+\t\t\t\t\t\tticket.Transparency = 1
 \t\t\t\t\tend'''
 
-CONTROL_MEASURE_OLD = '''\t\t\t\t\tcontrolCharacter.Parts[ticket] = { CanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery }
-\t\t\t\t\tticket.CanCollide = false
+CONTROL_CONCEAL = '''\t\t\tcurrentCamera.CameraSubject = humanoid
 
-\t\t\t\t\tif request then
-\t\t\t\t\t\tticket.CanQuery = false
-\t\t\t\t\tend'''
+\t\t\tcontrolCharacter.JumpConnection = UserInputService.JumpRequest:Connect(function()'''
+
+CONTROL_CONCEAL_NEW = '''\t\t\tcurrentCamera.CameraSubject = humanoid
+
+\t\t\t-- the riding body is left where the original put it -- just under the target, which is
+\t\t\t-- what keeps every reach check happy -- and it is hidden by a property that reaches the
+\t\t\t-- server rather than by walking away.  Put back on every frame, because a game that
+\t\t\t-- repaints its characters would otherwise bring us back into view mid-ride.
+\t\t\tlocal function conceal()
+\t\t\t\tfor _, ticket in ipairs(controlCharacter.Ours) do
+\t\t\t\t\tif ticket.Transparency ~= 1 then
+\t\t\t\t\t\tticket.Transparency = 1
+\t\t\t\t\tend
+\t\t\t\tend
+
+\t\t\t\tpcall(function()
+\t\t\t\t\trecord.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+\t\t\t\tend)
+\t\t\tend
+\t\t\tconceal()
+
+\t\t\tcontrolCharacter.JumpConnection = UserInputService.JumpRequest:Connect(function()'''
+
+CONTROL_LOOP = '''\t\t\t\t\t\t\tpayload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)'''
+
+CONTROL_LOOP_NEW = '''\t\t\t\t\t\t\tconceal()
+\t\t\t\t\t\t\tpayload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)'''
 
 CONTROL_RESTORE = '''\t\t\t\t\tk.CanCollide = thread.CanCollide
-\t\t\t\t\tk.CanQuery = thread.CanQuery
-
-\t\t\t\t\tpcall(function()
-\t\t\t\t\t\tk.Anchored = thread.Anchored and true or false
-\t\t\t\t\tend)'''
-
-CONTROL_RESTORE_OLD = '''\t\t\t\t\tk.CanCollide = thread.CanCollide
 \t\t\t\t\tk.CanQuery = thread.CanQuery'''
+
+CONTROL_RESTORE_NEW = '''\t\t\t\t\tk.CanCollide = thread.CanCollide
+\t\t\t\t\tk.CanQuery = thread.CanQuery
+\t\t\t\t\tk.Transparency = thread.Transparency'''
+
+CONTROL_SHOWN = '''\t\t\tif controlCharacter.Humanoid.Parent then
+\t\t\t\tcontrolCharacter.Humanoid:Move(Vector3.zero, false)
+\t\t\t\tcontrolCharacter.Humanoid.Jump = false
+\t\t\t\tcontrolCharacter.Humanoid.AutoRotate = controlCharacter.AutoRotate
+\t\t\tend'''
+
+CONTROL_SHOWN_NEW = '''\t\t\tif controlCharacter.Humanoid.Parent then
+\t\t\t\tcontrolCharacter.Humanoid:Move(Vector3.zero, false)
+\t\t\t\tcontrolCharacter.Humanoid.Jump = false
+\t\t\t\tcontrolCharacter.Humanoid.AutoRotate = controlCharacter.AutoRotate
+\t\t\tend
+
+\t\t\t-- our own character is visible and named again, exactly as it was before the ride
+\t\t\tif controlCharacter.LocalHumanoid.Parent then
+\t\t\t\tpcall(function()
+\t\t\t\t\tcontrolCharacter.LocalHumanoid.DisplayDistanceType = controlCharacter.DisplayName
+\t\t\t\tend)
+\t\t\tend'''
+
+# "tuttu sanıyordum, arada bırakıyor"
+#
+# Taking the body takes up to 0.65 s: the ride asks the game for it, waits, and only then starts
+# driving.  A second press inside that window used to run straight into the "already riding
+# someone" branch and stop the ride that was about to begin -- a double tap, or a key that repeats
+# while it is held, killed the control on itself.  Starting up is now a state of its own: a press
+# during it is ignored instead of cancelling, and once the ride is actually driving the same press
+# stops it, as the label promises.
+CONTROL_STARTING = '''\t\t\t\tDisplayName = record.DisplayDistanceType,
+\t\t\t\tParts = {},
+\t\t\t\tOurs = {},'''
+
+CONTROL_STARTING_NEW = '''\t\t\t\tDisplayName = record.DisplayDistanceType,
+\t\t\t\tParts = {},
+\t\t\t\tOurs = {},
+\t\t\t\tStarting = true,'''
+
+CONTROL_EARLY = '''\t\t\tif bundle.States.ControlCharacter then
+\t\t\t\tsystem.StopControlCharacter()
+\t\t\t\treturn
+\t\t\tend'''
+
+CONTROL_EARLY_NEW = '''\t\t\tif bundle.States.ControlCharacter then
+\t\t\t\t-- still asking the game for the body: a press in this window is the same press that
+\t\t\t\t-- started it arriving twice, not a request to stop
+\t\t\t\tif not bundle.States.ControlCharacter.Starting then
+\t\t\t\t\tsystem.StopControlCharacter()
+\t\t\t\tend
+\t\t\t\treturn
+\t\t\tend'''
+
+CONTROL_DRIVING = '''\t\t\tlocal function measure(params, request)'''
+
+CONTROL_DRIVING_NEW = '''\t\t\t-- the ride is driving now: from here on the same key stops it
+\t\t\tcontrolCharacter.Starting = false
+
+\t\t\tlocal function measure(params, request)'''
 
 # "tekrar T'ye bastığımda kontrolü durdursun"
 #
@@ -103,13 +165,13 @@ CONTROL_RESTORE_OLD = '''\t\t\t\t\tk.CanCollide = thread.CanCollide
 # of the same key was swallowed.  Started on its own thread the handler returns, and the bind
 # behaves like the toggle its label promises.
 CONTROL_BIND = '''\t\t\tif parent2 or records.ControllingSomeone then
+\t\t\t\tsystem.ControlCharacter(parent2)
+\t\t\tend'''
+
+CONTROL_BIND_NEW = '''\t\t\tif parent2 or records.ControllingSomeone then
 \t\t\t\t-- the ride runs a render loop until it ends: called from this handler it would keep
 \t\t\t\t-- the handler busy and the next press of the same key would never get through
 \t\t\t\ttask.spawn(system.ControlCharacter, parent2)
-\t\t\tend'''
-
-CONTROL_BIND_OLD = '''\t\t\tif parent2 or records.ControllingSomeone then
-\t\t\t\tsystem.ControlCharacter(parent2)
 \t\t\tend'''
 
 # "adamı kontrol ediyom kontrol etmeyi bırakıyo"
@@ -117,8 +179,9 @@ CONTROL_BIND_OLD = '''\t\t\tif parent2 or records.ControllingSomeone then
 # Every frame the loop asked whether the target's body was ours and, when it was not, spent up to
 # 0.2 s of Heartbeats trying to take it back -- and if that failed the ride was over.  The server
 # reclaims ownership on every ragdoll, teleport and fling, so a ride rarely lasted.  It now holds
-# the target through those moments, re-asks for ownership only every so often (the attempt blocks),
-# and stops for the reasons that actually mean something.
+# the target through those moments, re-asks for ownership only every so often (the attempt blocks
+# and it holds the ownership lock every other feature needs), and stops for the reasons that
+# actually mean something.
 CONTROL_HOLD = '''\t\t\tlocal ok, result = pcall(function()
 \t\t\t\twhile true do'''
 
@@ -131,7 +194,7 @@ CONTROL_HOLD_NEW = '''\t\t\t-- how many frames the target has been out of our ha
 
 CONTROL_GRAB = '''\t\t\t\t\t\tif not (not system.IsPartOwner(humanoidRootPart) and not system.SNO(humanoidRootPart, 0.2)) then'''
 
-CONTROL_GRAB_NEW = '''\t\t\t\t\t\tif not system.IsPartOwner(humanoidRootPart) then
+CONTROL_GRAB_NEW = '''\t\t\t\t\t\t\tif not system.IsPartOwner(humanoidRootPart) then
 \t\t\t\t\t\t\tmissed = missed + 1
 
 \t\t\t\t\t\t\t-- taking the body back is a blocking call, so it is worth asking for now
@@ -148,16 +211,26 @@ CONTROL_GRAB_NEW = '''\t\t\t\t\t\tif not system.IsPartOwner(humanoidRootPart) th
 \t\t\t\t\t\tif controlCharacter.Active and bundle.States.ControlCharacter == controlCharacter then'''
 
 RULES = (
-    ("control object: the ridden body is parked under the map, clear of the kill plane",
-     CONTROL_STOW_OLD, CONTROL_STOW),
-    ("control object: every frame re-parks it, instead of trailing the target",
-     CONTROL_LOOP_OLD, CONTROL_LOOP),
-    ("control object: the parts remember their anchoring",
-     CONTROL_MEASURE_OLD, CONTROL_MEASURE),
-    ("control object: the anchoring is undone on the way out",
-     CONTROL_RESTORE_OLD, CONTROL_RESTORE),
+    ("control object: the ride remembers its own parts and the name tag",
+     CONTROL_STATE, CONTROL_STATE_NEW),
+    ("control object: our parts remember their transparency and go invisible for everyone",
+     CONTROL_MEASURE, CONTROL_MEASURE_NEW),
+    ("control object: the hiding is re-applied while the ride lasts",
+     CONTROL_CONCEAL, CONTROL_CONCEAL_NEW),
+    ("control object: the ride keeps trailing the target it holds",
+     CONTROL_LOOP, CONTROL_LOOP_NEW),
+    ("control object: the parts get their transparency back",
+     CONTROL_RESTORE, CONTROL_RESTORE_NEW),
+    ("control object: the name tag comes back with the body",
+     CONTROL_SHOWN, CONTROL_SHOWN_NEW),
+    ("control object: a ride that is still starting cannot be cancelled by the same press",
+     CONTROL_STARTING, CONTROL_STARTING_NEW),
+    ("control object: a press during the hand-over is ignored, not a stop",
+     CONTROL_EARLY, CONTROL_EARLY_NEW),
+    ("control object: the ride is stoppable from the moment it drives",
+     CONTROL_DRIVING, CONTROL_DRIVING_NEW),
     ("control object: the bind can be pressed again to stop the ride",
-     CONTROL_BIND_OLD, CONTROL_BIND),
+     CONTROL_BIND, CONTROL_BIND_NEW),
     ("control object: the loop counts the frames it is not holding the target",
      CONTROL_HOLD, CONTROL_HOLD_NEW),
     ("control object: an ownership flicker does not end the ride",
@@ -166,7 +239,7 @@ RULES = (
 
 
 def apply(text):
-    """Rewrite the places control object parks, hides, starts and keeps the ridden body."""
+    """Rewrite the places control object remembers, hides, starts and gives back the body."""
     for label, old, new in RULES:
         found = text.count(old)
         if found != 1:
@@ -177,12 +250,23 @@ def apply(text):
     start = text.index("system.ControlCharacter = function")
     stop = text.find("handles = {", start)
     body = text[start:stop if stop > start else len(text)]
-    if "CFrame.new(0, -10, 0)" in body:
-        raise SystemExit("control object still parks the local body under the target")
-    if "if not (not system.IsPartOwner(humanoidRootPart)" in body:
-        raise SystemExit("control object still ends the ride on the first ownership flicker")
-    if "LocalTransparencyModifier" in body:
+    if "CFrame.new(0, -10, 0)" not in body:
+        raise SystemExit("control object no longer follows the body it rides, so nothing else is in reach")
+    if "ticket.Transparency = 1" not in body:
+        raise SystemExit("control object no longer hides the local body for every player")
+    if "FallenPartsDestroyHeight" in body:
+        raise SystemExit("control object parks the local body against the kill plane again")
+    if ".LocalTransparencyModifier" in body or "LocalTransparencyModifier =" in body:
         raise SystemExit("control object still hides the body with a client-side trick")
+    for probe, why in (
+        ("Starting = true,", "a press that arrives during the hand-over can cancel a ride that is about to run"),
+        ("bundle.States.ControlCharacter.Starting", "the same-window guard is not in the stop branch"),
+        ("controlCharacter.Starting = false", "the ride is never marked as driving, so it cannot be stopped"),
+    ):
+        if probe not in body:
+            raise SystemExit("control object: " + why)
+    if "if not (not system.IsPartOwner(humanoidRootPart) and" in body:
+        raise SystemExit("control object still ends the ride on the first ownership flicker")
     if "bundle.States.ControlCharacter = controlCharacter" not in body:
         raise SystemExit("control body region lost its state guard")
     print("%s: %d rules fired" % (LABEL, len(RULES)))

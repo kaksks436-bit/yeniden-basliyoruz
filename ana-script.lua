@@ -19569,10 +19569,7 @@ end
 				if k.Parent then
 					k.CanCollide = thread.CanCollide
 					k.CanQuery = thread.CanQuery
-
-					pcall(function()
-						k.Anchored = thread.Anchored and true or false
-					end)
+					k.Transparency = thread.Transparency
 				end
 			end
 
@@ -19580,6 +19577,13 @@ end
 				controlCharacter.Humanoid:Move(Vector3.zero, false)
 				controlCharacter.Humanoid.Jump = false
 				controlCharacter.Humanoid.AutoRotate = controlCharacter.AutoRotate
+			end
+
+			-- our own character is visible and named again, exactly as it was before the ride
+			if controlCharacter.LocalHumanoid.Parent then
+				pcall(function()
+					controlCharacter.LocalHumanoid.DisplayDistanceType = controlCharacter.DisplayName
+				end)
 			end
 
 			if controlCharacter.Root.Parent then
@@ -19606,7 +19610,11 @@ end
 
 		system.ControlCharacter = function(arg)
 			if bundle.States.ControlCharacter then
-				system.StopControlCharacter()
+				-- still asking the game for the body: a press in this window is the same press that
+				-- started it arriving twice, not a request to stop
+				if not bundle.States.ControlCharacter.Starting then
+					system.StopControlCharacter()
+				end
 				return
 			end
 			local thread, payload, record = system.Char()
@@ -19638,7 +19646,10 @@ end
 				ReturnCFrame = payload.CFrame,
 				CameraSubject = currentCamera.CameraSubject,
 				AutoRotate = humanoid.AutoRotate,
+				DisplayName = record.DisplayDistanceType,
 				Parts = {},
+				Ours = {},
+				Starting = true,
 			}
 
 			bundle.States.ControlCharacter = controlCharacter
@@ -19648,16 +19659,26 @@ end
 				return
 			end
 
+			-- the ride is driving now: from here on the same key stops it
+			controlCharacter.Starting = false
+
 			local function measure(params, request)
 				for _, ticket in params:QueryDescendants("BasePart") do
 					controlCharacter.Parts[ticket] = {
 						CanCollide = ticket.CanCollide, CanQuery = ticket.CanQuery,
-						Anchored = ticket.Anchored,
+						Transparency = ticket.Transparency,
 					}
 					ticket.CanCollide = false
 
 					if request then
 						ticket.CanQuery = false
+					else
+						-- ours, and only ours: the body we ride from is made invisible with a property
+						-- that replicates, because the client is the one simulating its own character.
+						-- LocalTransparencyModifier is deliberately nowhere in here -- it hides the body
+						-- on our screen only and every other player keeps seeing us.
+						table.insert(controlCharacter.Ours, ticket)
+						ticket.Transparency = 1
 					end
 				end
 			end
@@ -19667,36 +19688,22 @@ end
 			humanoid.AutoRotate = false
 			currentCamera.CameraSubject = humanoid
 
-			-- the ridden body is put where nobody can see it: under the map, for every player, not
-			-- merely on our own screen.  It is parked at a fixed depth instead of underneath the
-			-- target, so a grab, a fling or a thrash cannot lift it back into the frame.
-			local function stow()
-				local plane = -500
-
-				-- the game, and this script's own void features, move that plane around and it is
-				-- regularly not even a number.  Parking below it would destroy the character and
-				-- end the ride, which is what "tutmak bir süre sonra bırakıyo" was, so only a sane
-				-- plane is worth parking against and the spot always stays above it.
-				pcall(function()
-					local value = tonumber(workspace.FallenPartsDestroyHeight)
-
-					if value ~= nil and value < 0 and value > -20000 then
-						plane = value
+			-- the riding body is left where the original put it -- just under the target, which is
+			-- what keeps every reach check happy -- and it is hidden by a property that reaches the
+			-- server rather than by walking away.  Put back on every frame, because a game that
+			-- repaints its characters would otherwise bring us back into view mid-ride.
+			local function conceal()
+				for _, ticket in ipairs(controlCharacter.Ours) do
+					if ticket.Transparency ~= 1 then
+						ticket.Transparency = 1
 					end
-				end)
-
-				local floor = plane + 40
-				local target = humanoidRootPart.Position
-				local depth = math.max(-120, floor)
-
-				if target.Y - 40 < depth then
-					depth = math.max(target.Y - 40, floor)
 				end
 
-				payload.Anchored = true
-				payload.CFrame = CFrame.new(target.X, depth, target.Z)
+				pcall(function()
+					record.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+				end)
 			end
-			stow()
+			conceal()
 
 			controlCharacter.JumpConnection = UserInputService.JumpRequest:Connect(function()
 				if controlCharacter.Active and humanoid.Parent then
@@ -19711,7 +19718,7 @@ end
 			local ok, result = pcall(function()
 				while true do
 					if controlCharacter.Active and not locked and bundle.States.ControlCharacter == controlCharacter and arg.Parent and humanoidRootPart.Parent and humanoid.Health > 0 and thread.Parent and payload.Parent and record.Health > 0 then
-						if not system.IsPartOwner(humanoidRootPart) then
+							if not system.IsPartOwner(humanoidRootPart) then
 							missed = missed + 1
 
 							-- taking the body back is a blocking call, so it is worth asking for now
@@ -19735,7 +19742,8 @@ end
 								humanoidRootPart.CFrame = CFrame.lookAt(humanoidRootPart.Position, humanoidRootPart.Position + vector.Unit)
 							end
 
-							stow()
+							conceal()
+							payload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)
 							local moveDirection = record.MoveDirection
 							local ticket = humanoid
 							local move = ticket.Move
