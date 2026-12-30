@@ -45,6 +45,16 @@ DEFINITION_NEW = '''\t\t-- the values we took away, per part, so that switching 
 
 \t\t\t\t\tif seen == nil then
 \t\t\t\t\t\tseen = { Transparency = part.Transparency, CastShadow = part.CastShadow }
+
+\t\t\t\t\t\t-- a control ride hides this same body: the value the RIDE found is what the
+\t\t\t\t\t\t-- character goes back to once everything is switched off, not the transparency
+\t\t\t\t\t\t-- the ride wrote there -- remembering that would leave the body invisible for good
+\t\t\t\t\t\tlocal ride = bundle.States.ControlCharacter
+\t\t\t\t\t\tlocal found = ride ~= nil and ride.Parts ~= nil and ride.Parts[part] or nil
+\t\t\t\t\t\tif found ~= nil and type(found.Transparency) == "number" then
+\t\t\t\t\t\t\tseen.Transparency = found.Transparency
+\t\t\t\t\t\tend
+
 \t\t\t\t\t\tsystem.InvisibleParts[part] = seen
 \t\t\t\t\tend
 
@@ -156,10 +166,32 @@ CLEANUP = '''\t\tpcall(system.StopControlCharacter)'''
 CLEANUP_NEW = '''\t\tpcall(system.SetInvisible, false)
 \t\tpcall(system.StopControlCharacter)'''
 
+SWEEP = '''\t\t\twhile task.wait(0.2) do
+\t\t\t\tif locked then
+\t\t\t\t\treturn
+\t\t\t\tend
+\t\t\t\tlocal thread = system.Char()'''
+
+SWEEP_NEW = '''\t\t\twhile task.wait(0.2) do
+\t\t\t\tif locked then
+\t\t\t\t\treturn
+\t\t\t\tend
+
+\t\t\t\t-- this is the script's own sweep that puts a character back into view, twenty times a
+\t\t\t\t-- minute.  It is meant for other people's invisibility tricks; while our own switch is
+\t\t\t\t-- up it would simply undo it, so the sweep stands down for as long as it is.
+\t\t\t\t-- both of our features hide the body on purpose: the switch, and a ride that is
+\t\t\t\t-- holding a player with our own character made invisible.  Neither may be undone here.
+\t\t\t\tif bundle.States.Invisible or bundle.States.ControlCharacter then
+\t\t\t\t\tcontinue
+\t\t\t\tend
+\t\t\t\tlocal thread = system.Char()'''
+
 RULES = (
     ("the feature is defined next to the other character code", DEFINITION, DEFINITION_NEW),
     ("the toggle is on the visual page", TOGGLE, TOGGLE_NEW),
     ("unloading gives the character back", CLEANUP, CLEANUP_NEW),
+    ("the script's own visibility sweep stands down", SWEEP, SWEEP_NEW),
 )
 
 FORBIDDEN = (
@@ -189,12 +221,16 @@ def apply(text):
     for needle, why in (
         ("part.Transparency = 1", "never makes the body invisible"),
         ("bundle.States.InvisibleThread", "would let a repaint or a respawn bring the body back into view"),
+        ("local ride = bundle.States.ControlCharacter", "would remember a ride's transparency as the original"),
         ("system.InvisibleParts[part] = seen", "forgets the values it replaces"),
     ):
         if needle not in body:
             raise SystemExit("%s: the invisibility %s" % (LABEL, why))
     if 'Text = "%s"' % NAME not in text:
         raise SystemExit("%s: the toggle caption is missing from the visual page" % LABEL)
+    if "or bundle.States.ControlCharacter then\n\t\t\t\t\tcontinue" not in text:
+        raise SystemExit("%s: the script's own sweep would clear the invisibility twenty times a "
+                         "minute" % LABEL)
     if "pcall(system.SetInvisible, false)" not in text:
         raise SystemExit("%s: unloading would leave the character invisible forever" % LABEL)
     print("%s: %d rules fired" % (LABEL, len(RULES)))

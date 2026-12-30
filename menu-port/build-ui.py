@@ -2939,7 +2939,15 @@ def main():
         r"""                local function captionFor(item)
                     if type(config.FormatOption) == "function" then
                         local ok, result = pcall(config.FormatOption, item)
-                        if ok and result ~= nil then return tostring(result) end
+                        -- "???" is what the script's own formatter answers for any value it
+                        -- cannot resolve to a player that is still here: a list of names would
+                        -- print three question marks where the row should print the name
+                        if ok and result ~= nil and not tostring(result):find("^%?+") then
+                            return tostring(result)
+                        end
+                    end
+                    if typeof ~= nil and typeof(item) == "Instance" and item.Name ~= nil then
+                        return "@" .. tostring(item.Name)
                     end
                     return tostring(item)
                 end
@@ -3001,19 +3009,107 @@ def main():
                     return specialPlayer or playerFor(item) ~= nil
                 end
 
+                -- An id is worth having even when the row cannot be matched to somebody in this
+                -- server.  The script's own caption prints "name (@userid)" for rows it cannot
+                -- resolve to a live player, and a name can be turned into an id by the players
+                -- service, so a row only falls back to an initial when neither route answers.
+                local function idFromValue(value)
+                    local id = tonumber(value)
+                    if id == nil then return nil end
+                    id = math.floor(id)
+                    -- roblox user ids are int64; the recent ranges sit far above 1e10, so an
+                    -- upper bound this low silently cost rows their faces
+                    if id > 0 and id < 1000000000000000 then return id end
+                    return nil
+                end
+                local function idFromText(value)
+                    local words = tostring(value)
+                    for digits in words:gmatch("@(%d+)") do return idFromValue(digits) end
+                    for digits in words:gmatch("%((%d+)%)") do return idFromValue(digits) end
+                    for digits in words:gmatch("(%d%d%d%d%d+)") do return idFromValue(digits) end
+                    return nil
+                end
                 local function avatarIdFor(item)
                     if teamList then return nil end
                     local probe = playerFor(item)
                     if probe == nil and specialPlayer then probe = item end
-                    if probe == nil then return nil end
                     local id = nil
-                    pcall(function() id = tonumber(probe.UserId) end)
-                    if id == nil and type(probe) == "table" then id = tonumber(rawget(probe, "UserId")) end
-                    if id == nil then id = tonumber(tostring(probe):match("%((%d+)%)")) end
-                    -- a whitelist saved as bare user ids is still a player row
-                    if id == nil then id = tonumber(probe) end
-                    if id ~= nil and id > 0 and id < 10000000000 then return math.floor(id) end
-                    return nil
+                    if probe ~= nil then
+                        pcall(function() id = idFromValue(probe.UserId) end)
+                        if id == nil and type(probe) == "table" then
+                            id = idFromValue(rawget(probe, "UserId"))
+                        end
+                    end
+                    -- a whitelist saved as bare ids, and the "@<id>" handles the formatter prints
+                    if id == nil then id = idFromText(item) end
+                    if id == nil then id = idFromValue(item) end
+                    return id
+                end
+
+                -- every face goes through the same worker: a cache, then the thumbnail api in
+                -- the shapes a rate-limited or partially blocked client still answers, then a
+                -- single retry a second later
+                local fetchedFaces = {}
+                local function headShotUrl(id)
+                    return "rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144"
+                end
+                local function showFace(face, mark, content)
+                    if type(content) ~= "string" or content == "" then return false end
+                    if face.Parent ~= nil then face.Image = content end
+                    if mark ~= nil and mark.Parent ~= nil then mark:Destroy() end
+                    return true
+                end
+                local function fetchFace(face, mark, id, name, retry)
+                    if face.Parent == nil then return end
+
+                    -- a row that names somebody this server holds no player for: the players
+                    -- service can still answer for the account, and that id is the face
+                    if id == nil and type(name) == "string" and name:find("%a") then
+                        local looked = nil
+                        pcall(function() looked = Players:GetUserIdFromNameAsync(name) end)
+                        id = idFromValue(looked)
+                        if id ~= nil then fetchedFaces[name] = id end
+                    elseif id == nil then
+                        id = fetchedFaces[name]
+                    end
+
+                    if id == nil then return end
+                    local cached = fetchedFaces[id]
+                    if showFace(face, mark, cached) then return end
+
+                    local content
+                    local shapes = {
+                        { Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150 },
+                        { Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size48x48 },
+                        { Enum.ThumbnailType.AvatarImage, Enum.ThumbnailSize.Size150x150 },
+                    }
+                    for _, shape in ipairs(shapes) do
+                        pcall(function()
+                            content = Players:GetUserThumbnailAsync(id, shape[1], shape[2])
+                        end)
+                        if type(content) == "string" and content ~= "" then break end
+                        pcall(function()
+                            content = Players:GetUserThumbnail(id, shape[1], shape[2])
+                        end)
+                        if type(content) == "string" and content ~= "" then break end
+                    end
+
+                    if showFace(face, mark, content) then
+                        fetchedFaces[id] = content
+                        return
+                    end
+
+                    if retry ~= false then
+                        task.delay(1, fetchFace, face, mark, id, name, false)
+                        return
+                    end
+
+                    -- nothing answered: the head-shot url is still a better guess than a letter,
+                    -- and an id we hold is worth keeping for the next repaint
+                    if face.Parent ~= nil and tostring(face.Image) == "" then
+                        face.Image = headShotUrl(id)
+                    end
+                    if mark ~= nil and mark.Parent ~= nil then mark:Destroy() end
                 end
 
                 local function decorateOption(option, item)
@@ -3021,6 +3117,7 @@ def main():
                         return
                     end
                     local id = avatarIdFor(item)
+                    local word = nameHint(item)
                     option.AutomaticSize = Enum.AutomaticSize.None
                     option.Size = UDim2.new(1, 0, 0, 28)
                     option.Text = ""
@@ -3033,42 +3130,29 @@ def main():
                     local face = make("ImageLabel", {
                         Name = "Avatar", BackgroundTransparency = 1, BorderSizePixel = 0,
                         Position = UDim2.fromOffset(1, 1), Size = UDim2.fromOffset(20, 20),
-                        Image = id and ("rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144") or "",
+                        Image = id and headShotUrl(id) or (fetchedFaces[word] or ""),
                     }, plate)
                     round(face, 10)
-                    if id == nil then
-                        local word = nameHint(item)
+                    if type(fetchedFaces[id]) == "string" then
+                        face.Image = fetchedFaces[id]
+                    end
+                    local mark = nil
+                    if id == nil and tostring(face.Image) == "" then
                         local head = string.upper(string.sub(word, 1, 1))
                         pcall(function()
                             if utf8 ~= nil and word ~= "" then
                                 head = string.upper(utf8.char(utf8.codepoint(word, 1)))
                             end
                         end)
-                        local mark = text(plate, head, 11, colors.silver)
+                        mark = text(plate, head, 11, colors.silver)
                         mark.Name = "AvatarFallback"
                         mark.Position = UDim2.fromOffset(0, 0)
                         mark.Size = UDim2.new(1, 0, 1, 0)
                         mark.BackgroundTransparency = 1
-                    else
-                        -- GetUserThumbnailAsync yields, so the row paints at once and the face
-                        -- is filled in by a worker; the old placeholder url stays until then.
-                        task.spawn(function()
-                            local content
-                            pcall(function()
-                                content = Players:GetUserThumbnailAsync(id, Enum.ThumbnailType.AvatarBust,
-                                    Enum.ThumbnailSize.Size150x150)
-                            end)
-                            if type(content) ~= "string" or content == "" then
-                                pcall(function()
-                                    content = Players:GetUserThumbnail(id, Enum.ThumbnailType.AvatarBust,
-                                        Enum.ThumbnailSize.Size150x150)
-                                end)
-                            end
-                            if type(content) == "string" and content ~= "" and face.Parent ~= nil then
-                                face.Image = content
-                            end
-                        end)
                     end
+                    -- GetUserThumbnailAsync yields, so the row paints at once and the worker
+                    -- fills the face in; a row without an id asks the players service for one
+                    task.spawn(fetchFace, face, mark, id, word)
                     local caption = text(option, captionFor(item), 12, colors.text)
                     caption.Name = "Caption"
                     caption.Font = Enum.Font.Gotham

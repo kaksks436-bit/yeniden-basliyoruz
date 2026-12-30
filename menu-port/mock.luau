@@ -819,6 +819,21 @@ methods.Destroy = function(self)
 end
 methods.Remove = methods.Destroy
 methods.Clone = function(self) return Instance.new(self.__class) end
+-- RemoteEvents answer the client-side call with a counted no-op, both per instance and by name.
+-- The script resolves its grab remotes once when it starts and fires SetNetworkOwner on every
+-- frame that it holds a part, so this is how a driver can see an infinite hold from outside.
+MockRemoteCalls = setmetatable({}, { __mode = "k" })
+MockRemoteNames = {}
+methods.FireServer = function(self, ...)
+	MockRemoteCalls[self] = (MockRemoteCalls[self] or 0) + 1
+	local label = tostring(self.Name)
+	MockRemoteNames[label] = (MockRemoteNames[label] or 0) + 1
+	return nil
+end
+function MockRemoteHits(instance)
+	if instance == nil then return -1 end
+	return MockRemoteCalls[instance] or 0
+end
 methods.AddToTag = function() end
 methods.HasTag = function() return false end
 methods.GetFullName = function(self) return self.Name end
@@ -1050,6 +1065,10 @@ function instanceMeta.__index(instance, key)
 end
 
 function instanceMeta.__newindex(instance, key, value)
+	if MockTraceWrites and key == "Transparency" and instance.Name == "Head" then
+	warn("[write] Head.Transparency = " .. tostring(value) .. " << "
+			.. tostring(debug.traceback("", 2)):gsub("\n", " | "))
+	end
 	if key == "Parent" then
 		local props = rawget(instance, "__props")
 		local previous = props.Parent
@@ -1490,17 +1509,48 @@ serviceMethods.Teams = {}
 -- request is what lets the harness prove the row really fetched one instead of trusting a
 -- placeholder image url that no mock can resolve.
 local thumbnailRequests = {}
+local accounts = {}
+-- A real thumbnail service refuses some requests for some accounts. `MockRefuseThumbnail` makes
+-- the next N requests for one user fail, which is how a driver checks that a row keeps looking for
+-- a picture instead of giving up on the first answer it does not like.
+MockRefusals = {}
+function MockRefuseThumbnail(userId, times)
+	local id = math.floor(tonumber(userId) or 0)
+	MockRefusals[id] = (MockRefusals[id] or 0) + (times or 1)
+end
 serviceMethods.Players = {
 	GetUserThumbnailAsync = function(self, userId, kind, size)
 		local id = math.floor(tonumber(userId) or 0)
 		if id <= 0 then return "" end
+		if (MockRefusals[id] or 0) > 0 then
+			MockRefusals[id] = MockRefusals[id] - 1
+			error("the thumbnail service has no picture for this request", 0)
+		end
 		table.insert(thumbnailRequests, id)
 		return "rbxasset://faces/" .. tostring(id) .. "-bust.png"
 	end,
 	GetUserThumbnail = function(self, userId, kind, size)
 		return serviceMethods.Players.GetUserThumbnailAsync(nil, userId, kind, size)
 	end,
+	-- the account directory: a name the server does not hold a player for can still resolve to
+	-- an id, which is what a saved target list needs a face for
+	GetUserIdFromNameAsync = function(self, name)
+		local wanted = string.lower(tostring(name or ""))
+		if wanted == "" then return nil end
+		if accounts[wanted] ~= nil then return accounts[wanted] end
+		for _, player in ipairs(childrenOf[services.Players] or {}) do
+			local named = string.lower(tostring(rawget(player, "Name") or ""))
+			local shown = string.lower(tostring(rawget(player, "DisplayName") or ""))
+			if named == wanted or shown == wanted then
+				return player.UserId
+			end
+		end
+		return tonumber(wanted)
+	end,
 }
+function MockRememberAccount(name, userId)
+	accounts[string.lower(tostring(name))] = userId
+end
 function MockThumbnailRequests()
 	local unique = {}
 	for _, id in ipairs(thumbnailRequests) do unique[id] = true end
@@ -1732,6 +1782,27 @@ function setfflag() end
 function getgenvsafe() return _G end
 
 -- luau-web keeps _G separate from the real global table, so publish both.
+-- the game's own grab remotes, present before the script resolves them.  Without real children
+-- here every lookup handed the script a fresh anonymous stub, so nothing that fires a grab could
+-- be followed from the harness -- and the control rides are exactly that.
+do
+	local storage = makeService("ReplicatedStorage")
+	local grabEvents = Instance.new("Folder")
+	grabEvents.Name = "GrabEvents"
+	grabEvents.Parent = storage
+	local function seedRemote(name)
+		local remote = Instance.new("RemoteEvent")
+		remote.Name = name
+		remote.Parent = grabEvents
+		return remote
+	end
+	MockGrabRemotes = {
+		SetNetworkOwner = seedRemote("SetNetworkOwner"),
+		CreateGrabLine = seedRemote("CreateGrabLine"),
+		DestroyGrabLine = seedRemote("DestroyGrabLine"),
+	}
+end
+
 MockInstances = function() return instanceCount end
 MockServices = services
 MockFilesystem = filesystem

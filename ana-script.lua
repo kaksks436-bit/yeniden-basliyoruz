@@ -1026,7 +1026,15 @@ local UI = (function()
                 local function captionFor(item)
                     if type(config.FormatOption) == "function" then
                         local ok, result = pcall(config.FormatOption, item)
-                        if ok and result ~= nil then return tostring(result) end
+                        -- "???" is what the script's own formatter answers for any value it
+                        -- cannot resolve to a player that is still here: a list of names would
+                        -- print three question marks where the row should print the name
+                        if ok and result ~= nil and not tostring(result):find("^%?+") then
+                            return tostring(result)
+                        end
+                    end
+                    if typeof ~= nil and typeof(item) == "Instance" and item.Name ~= nil then
+                        return "@" .. tostring(item.Name)
                     end
                     return tostring(item)
                 end
@@ -1088,19 +1096,107 @@ local UI = (function()
                     return specialPlayer or playerFor(item) ~= nil
                 end
 
+                -- An id is worth having even when the row cannot be matched to somebody in this
+                -- server.  The script's own caption prints "name (@userid)" for rows it cannot
+                -- resolve to a live player, and a name can be turned into an id by the players
+                -- service, so a row only falls back to an initial when neither route answers.
+                local function idFromValue(value)
+                    local id = tonumber(value)
+                    if id == nil then return nil end
+                    id = math.floor(id)
+                    -- roblox user ids are int64; the recent ranges sit far above 1e10, so an
+                    -- upper bound this low silently cost rows their faces
+                    if id > 0 and id < 1000000000000000 then return id end
+                    return nil
+                end
+                local function idFromText(value)
+                    local words = tostring(value)
+                    for digits in words:gmatch("@(%d+)") do return idFromValue(digits) end
+                    for digits in words:gmatch("%((%d+)%)") do return idFromValue(digits) end
+                    for digits in words:gmatch("(%d%d%d%d%d+)") do return idFromValue(digits) end
+                    return nil
+                end
                 local function avatarIdFor(item)
                     if teamList then return nil end
                     local probe = playerFor(item)
                     if probe == nil and specialPlayer then probe = item end
-                    if probe == nil then return nil end
                     local id = nil
-                    pcall(function() id = tonumber(probe.UserId) end)
-                    if id == nil and type(probe) == "table" then id = tonumber(rawget(probe, "UserId")) end
-                    if id == nil then id = tonumber(tostring(probe):match("%((%d+)%)")) end
-                    -- a whitelist saved as bare user ids is still a player row
-                    if id == nil then id = tonumber(probe) end
-                    if id ~= nil and id > 0 and id < 10000000000 then return math.floor(id) end
-                    return nil
+                    if probe ~= nil then
+                        pcall(function() id = idFromValue(probe.UserId) end)
+                        if id == nil and type(probe) == "table" then
+                            id = idFromValue(rawget(probe, "UserId"))
+                        end
+                    end
+                    -- a whitelist saved as bare ids, and the "@<id>" handles the formatter prints
+                    if id == nil then id = idFromText(item) end
+                    if id == nil then id = idFromValue(item) end
+                    return id
+                end
+
+                -- every face goes through the same worker: a cache, then the thumbnail api in
+                -- the shapes a rate-limited or partially blocked client still answers, then a
+                -- single retry a second later
+                local fetchedFaces = {}
+                local function headShotUrl(id)
+                    return "rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144"
+                end
+                local function showFace(face, mark, content)
+                    if type(content) ~= "string" or content == "" then return false end
+                    if face.Parent ~= nil then face.Image = content end
+                    if mark ~= nil and mark.Parent ~= nil then mark:Destroy() end
+                    return true
+                end
+                local function fetchFace(face, mark, id, name, retry)
+                    if face.Parent == nil then return end
+
+                    -- a row that names somebody this server holds no player for: the players
+                    -- service can still answer for the account, and that id is the face
+                    if id == nil and type(name) == "string" and name:find("%a") then
+                        local looked = nil
+                        pcall(function() looked = Players:GetUserIdFromNameAsync(name) end)
+                        id = idFromValue(looked)
+                        if id ~= nil then fetchedFaces[name] = id end
+                    elseif id == nil then
+                        id = fetchedFaces[name]
+                    end
+
+                    if id == nil then return end
+                    local cached = fetchedFaces[id]
+                    if showFace(face, mark, cached) then return end
+
+                    local content
+                    local shapes = {
+                        { Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150 },
+                        { Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size48x48 },
+                        { Enum.ThumbnailType.AvatarImage, Enum.ThumbnailSize.Size150x150 },
+                    }
+                    for _, shape in ipairs(shapes) do
+                        pcall(function()
+                            content = Players:GetUserThumbnailAsync(id, shape[1], shape[2])
+                        end)
+                        if type(content) == "string" and content ~= "" then break end
+                        pcall(function()
+                            content = Players:GetUserThumbnail(id, shape[1], shape[2])
+                        end)
+                        if type(content) == "string" and content ~= "" then break end
+                    end
+
+                    if showFace(face, mark, content) then
+                        fetchedFaces[id] = content
+                        return
+                    end
+
+                    if retry ~= false then
+                        task.delay(1, fetchFace, face, mark, id, name, false)
+                        return
+                    end
+
+                    -- nothing answered: the head-shot url is still a better guess than a letter,
+                    -- and an id we hold is worth keeping for the next repaint
+                    if face.Parent ~= nil and tostring(face.Image) == "" then
+                        face.Image = headShotUrl(id)
+                    end
+                    if mark ~= nil and mark.Parent ~= nil then mark:Destroy() end
                 end
 
                 local function decorateOption(option, item)
@@ -1108,6 +1204,7 @@ local UI = (function()
                         return
                     end
                     local id = avatarIdFor(item)
+                    local word = nameHint(item)
                     option.AutomaticSize = Enum.AutomaticSize.None
                     option.Size = UDim2.new(1, 0, 0, 28)
                     option.Text = ""
@@ -1120,42 +1217,29 @@ local UI = (function()
                     local face = make("ImageLabel", {
                         Name = "Avatar", BackgroundTransparency = 1, BorderSizePixel = 0,
                         Position = UDim2.fromOffset(1, 1), Size = UDim2.fromOffset(20, 20),
-                        Image = id and ("rbxthumb://type=AvatarHeadShot&id=" .. tostring(id) .. "&w=144&h=144") or "",
+                        Image = id and headShotUrl(id) or (fetchedFaces[word] or ""),
                     }, plate)
                     round(face, 10)
-                    if id == nil then
-                        local word = nameHint(item)
+                    if type(fetchedFaces[id]) == "string" then
+                        face.Image = fetchedFaces[id]
+                    end
+                    local mark = nil
+                    if id == nil and tostring(face.Image) == "" then
                         local head = string.upper(string.sub(word, 1, 1))
                         pcall(function()
                             if utf8 ~= nil and word ~= "" then
                                 head = string.upper(utf8.char(utf8.codepoint(word, 1)))
                             end
                         end)
-                        local mark = text(plate, head, 11, colors.silver)
+                        mark = text(plate, head, 11, colors.silver)
                         mark.Name = "AvatarFallback"
                         mark.Position = UDim2.fromOffset(0, 0)
                         mark.Size = UDim2.new(1, 0, 1, 0)
                         mark.BackgroundTransparency = 1
-                    else
-                        -- GetUserThumbnailAsync yields, so the row paints at once and the face
-                        -- is filled in by a worker; the old placeholder url stays until then.
-                        task.spawn(function()
-                            local content
-                            pcall(function()
-                                content = Players:GetUserThumbnailAsync(id, Enum.ThumbnailType.AvatarBust,
-                                    Enum.ThumbnailSize.Size150x150)
-                            end)
-                            if type(content) ~= "string" or content == "" then
-                                pcall(function()
-                                    content = Players:GetUserThumbnail(id, Enum.ThumbnailType.AvatarBust,
-                                        Enum.ThumbnailSize.Size150x150)
-                                end)
-                            end
-                            if type(content) == "string" and content ~= "" and face.Parent ~= nil then
-                                face.Image = content
-                            end
-                        end)
                     end
+                    -- GetUserThumbnailAsync yields, so the row paints at once and the worker
+                    -- fills the face in; a row without an id asks the players service for one
+                    task.spawn(fetchFace, face, mark, id, word)
                     local caption = text(option, captionFor(item), 12, colors.text)
                     caption.Name = "Caption"
                     caption.Font = Enum.Font.Gotham
@@ -19567,6 +19651,16 @@ end
 
 					if seen == nil then
 						seen = { Transparency = part.Transparency, CastShadow = part.CastShadow }
+
+						-- a control ride hides this same body: the value the RIDE found is what the
+						-- character goes back to once everything is switched off, not the transparency
+						-- the ride wrote there -- remembering that would leave the body invisible for good
+						local ride = bundle.States.ControlCharacter
+						local found = ride ~= nil and ride.Parts ~= nil and ride.Parts[part] or nil
+						if found ~= nil and type(found.Transparency) == "number" then
+							seen.Transparency = found.Transparency
+						end
+
 						system.InvisibleParts[part] = seen
 					end
 
@@ -19675,11 +19769,19 @@ end
 				controlCharacter.JumpConnection:Disconnect()
 			end
 
+			-- our own parts are only on loan: the "Invisible (Everyone)" switch owns
+			-- the body's transparency while it is up, and handing back the value the ride found
+			-- there would clear a switch the player never turned off
+			local ours = {}
+			for _, part in ipairs(controlCharacter.Ours) do
+				ours[part] = true
+			end
+
 			for k, thread in controlCharacter.Parts, nil, nil do
 				if k.Parent then
 					k.CanCollide = thread.CanCollide
 					k.CanQuery = thread.CanQuery
-					k.Transparency = thread.Transparency
+					k.Transparency = (ours[k] and bundle.States.Invisible) and 1 or thread.Transparency
 				end
 			end
 
@@ -19718,14 +19820,23 @@ end
 			end
 		end
 
-		system.ControlCharacter = function(arg)
-			if bundle.States.ControlCharacter then
-				-- still asking the game for the body: a press in this window is the same press that
-				-- started it arriving twice, not a request to stop
-				if not bundle.States.ControlCharacter.Starting then
-					system.StopControlCharacter()
+		system.ControlCharacter = function(arg, options)
+			local wanted = type(options) == "table" and options.Mode or "Follow"
+			local running = bundle.States.ControlCharacter
+
+			if running then
+				if wanted == running.Mode then
+					-- still asking the game for the body: a press in this window is the same press that
+					-- started it arriving twice, not a request to stop
+					if not running.Starting then
+						system.StopControlCharacter()
+					end
+					return
 				end
-				return
+
+				-- asking for the other variant switches the hold instead of refusing it: the body is
+				-- handed back and taken again the way the ride that is starting holds it
+				system.StopControlCharacter()
 			end
 			local thread, payload, record = system.Char()
 			if not (thread and payload and record and record.Health > 0) then
@@ -19759,11 +19870,21 @@ end
 				DisplayName = record.DisplayDistanceType,
 				Parts = {},
 				Ours = {},
+				Mode = wanted,
+				Holding = wanted == "Infinite",
 				Starting = true,
 			}
 
 			bundle.States.ControlCharacter = controlCharacter
 			records.ControllingSomeone = true
+			-- "Control v1.1" holds the target the way the grab & auras page holds a part it
+			-- never lets go of: the game's own end-grab is removed and the grab is re-fired for
+			-- every frame of the ride, so a server handing the body back loses it again at once
+			if controlCharacter.Holding then
+				system.DisableEndGrabEarly()
+				pcall(system.Grab, humanoidRootPart)
+			end
+
 			if not system.SNO(humanoidRootPart) or not controlCharacter.Active or bundle.States.ControlCharacter ~= controlCharacter then
 				system.StopControlCharacter(controlCharacter)
 				return
@@ -19854,6 +19975,11 @@ end
 
 							conceal()
 							payload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)
+
+							-- the infinite hold, frame after frame, exactly like bundle.Grabs.Infinite
+							if controlCharacter.Holding then
+								pcall(system.Grab, humanoidRootPart)
+							end
 							local moveDirection = record.MoveDirection
 							local ticket = humanoid
 							local move = ticket.Move
@@ -21754,7 +21880,7 @@ end
 		-- another player.  Each body copies the implementation already used by the
 		-- auras / counter-attack / toy-effect / bindings code, so the same action
 		-- behaves identically no matter which page it was reached from.
-		system.TargetExtrasOrder = { "Delete Limbs", "Delete Legs", "Delete Arms", "Fling", "Oven", "Microwave", "Campfire", "Banana Ragdoll", "Ragdoll", "Unstick", "Grab", "Anchor", "Teleport to Spawn", "Sky", "Control Objects" }
+		system.TargetExtrasOrder = { "Delete Limbs", "Delete Legs", "Delete Arms", "Fling", "Oven", "Microwave", "Campfire", "Banana Ragdoll", "Ragdoll", "Unstick", "Grab", "Anchor", "Teleport to Spawn", "Sky", "Control Player", "Control v1.1" }
 		system.TargetExtras = {
 			["Delete Limbs"] = function(player)
 				system.BreakLimb(player, ledger.TargetedLimbTAct or "All")
@@ -21838,13 +21964,21 @@ end
 					system.RNO(root)
 				end)
 			end,
-			["Control Objects"] = function(player)
+			["Control Player"] = function(player)
 				if not bundle.States.ControlCharacter then
 					local character = system.Char(player)
 
 					if character then
 						task.spawn(system.ControlCharacter, character)
 					end
+				end
+			end,
+			["Control v1.1"] = function(player)
+				local running = bundle.States.ControlCharacter
+				local character = system.Char(player)
+
+				if character and not (running and running.Mode == "Infinite") then
+					task.spawn(system.ControlCharacter, character, { Mode = "Infinite" })
 				end
 			end,
 		}
@@ -22230,6 +22364,15 @@ end
 			while task.wait(0.2) do
 				if locked then
 					return
+				end
+
+				-- this is the script's own sweep that puts a character back into view, twenty times a
+				-- minute.  It is meant for other people's invisibility tricks; while our own switch is
+				-- up it would simply undo it, so the sweep stands down for as long as it is.
+				-- both of our features hide the body on purpose: the switch, and a ride that is
+				-- holding a player with our own character made invisible.  Neither may be undone here.
+				if bundle.States.Invisible or bundle.States.ControlCharacter then
+					continue
 				end
 				local thread = system.Char()
 
@@ -27333,7 +27476,8 @@ Escape Timer: %*]]
 				"Anchor",
 				"Teleport to Spawn",
 				"Sky",
-				"Control Objects",
+				"Control Player",
+				"Control v1.1",
 			},
 			Multi = true,
 			AllowNull = true,
@@ -31703,7 +31847,7 @@ Escape Timer: %*]]
 			end
 		end)
 
-		system.AddKeybind(catalog.ControlBinds, "ControlObject", "Control Object", nil, "Press", function()
+		system.AddKeybind(catalog.ControlBinds, "ControlObject", "Control Player", nil, "Press", function()
 			local parent2 = system.GetTarget()
 			parent2 = parent2 and parent2.Parent
 
@@ -31711,6 +31855,16 @@ Escape Timer: %*]]
 				-- the ride runs a render loop until it ends: called from this handler it would keep
 				-- the handler busy and the next press of the same key would never get through
 				task.spawn(system.ControlCharacter, parent2)
+			end
+		end)
+
+		system.AddKeybind(catalog.ControlBinds, "ControlObjectHold", "Control v1.1", nil, "Press", function()
+			local parent2 = system.GetTarget()
+			parent2 = parent2 and parent2.Parent
+
+			if parent2 or records.ControllingSomeone then
+				-- same ride, held the way the grab & auras page's Infinite mode holds a part
+				task.spawn(system.ControlCharacter, parent2, { Mode = "Infinite" })
 			end
 		end)
 
