@@ -1092,6 +1092,170 @@ end
 mouseStub.Target = nil
 MockRaycastHit = nil
 
+-- "herkesin görebilceği bi görünmezlik yap, client side olmasını istemiyorum": an invisibility that
+-- reaches the server.  Our own client simulates our character, so its parts' Transparency and
+-- CastShadow replicate to every player; LocalTransparencyModifier -- what a client-side invisibility
+-- is built out of -- hides the body on one screen and on that screen only, and is not used here.
+local runService = game:GetService("RunService")
+-- the shell's own signals are never fired by MockRun: a feature that keeps something applied
+-- every frame has to be driven the way a real client drives it
+local function frames(count)
+	for _ = 1, count do
+		runService.Heartbeat:Fire(0.016, 0.016)
+	end
+	MockRun(2)
+end
+local invisible = (lib.Toggles and lib.Toggles.InvisibleT) or (lib.Options and lib.Options.InvisibleT)
+if invisible ~= nil and myRoot ~= nil then
+	local section = invisible.Parent
+	local titled = section ~= nil and tostring(section.Name or section.Title or "?") or "no parent"
+	expect("the invisibility is offered next to the other character looks",
+		titled:find("Character", 1, true) ~= nil, "the toggle sits in " .. titled)
+
+	-- a baseline to be reversed against: partly see-through parts, shadows on, name and health
+	-- bar above the head
+	local BASE = 0.25
+	local function dressUp()
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.Transparency = BASE
+				part.CastShadow = true
+			end
+		end
+		humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.AlwaysShow
+		humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysShow
+	end
+	local function survey()
+		local hidden, visible = 0, 0
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if part.Transparency == 1 then
+					hidden = hidden + 1
+				else
+					visible = visible + 1
+				end
+			end
+		end
+		return hidden, visible
+	end
+	-- the difference between an invisibility and a screensaver: a part made invisible for us only
+	-- is still drawn for everyone else
+	local function onlyOnOurScreen()
+		local count = 0
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") and part.LocalTransparencyModifier ~= 0 then
+				count = count + 1
+			end
+		end
+		return count
+	end
+	local function repaint(value)
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.Transparency = value
+			end
+		end
+	end
+
+	dressUp()
+	local standing = myRoot.CFrame.Position.Y
+
+	invisible:SetValue(true)
+	frames(20)
+	local gone, left = survey()
+	expect("the invisibility hides our character from every player", gone > 0 and left == 0,
+		gone .. "/" .. (gone + left) .. " parts invisible")
+	expect("the invisibility is not a client-side trick", onlyOnOurScreen() == 0 and left == 0,
+		onlyOnOurScreen() .. " parts hidden on our screen only")
+	expect("the name tag goes with the body",
+		humanoid.DisplayDistanceType == Enum.HumanoidDisplayDistanceType.None,
+		tostring(humanoid.DisplayDistanceType))
+	expect("the body casts no shadow either", myRoot.CastShadow == false,
+		tostring(myRoot.CastShadow))
+
+	-- nothing about it moves us: parking the body out of sight is what broke every grab the
+	-- script makes, so an invisibility has to leave the character standing where it stands
+	expect("the invisibility leaves the body where it stands",
+		myRoot.Anchored == false and myRoot.CanCollide == true
+		and math.abs(myRoot.CFrame.Position.Y - standing) < 1,
+		"anchored=" .. tostring(myRoot.Anchored) .. " collide=" .. tostring(myRoot.CanCollide)
+		.. " y=" .. tostring(myRoot.CFrame.Position.Y) .. " was=" .. tostring(standing))
+
+	-- the game dresses its characters on its own frames, so a single application would be
+	-- undone the moment it repaints
+	repaint(0)
+	frames(20)
+	local kept, lost = survey()
+	expect("the invisibility survives the game repainting our character", lost == 0,
+		lost .. " parts visible again")
+
+	-- and neither can something that appears on the body afterwards: a respawn, an accessory,
+	-- a tool handed to us
+	local late = seed(character, "LateHat", "Part")
+	late.Transparency = 0
+	frames(20)
+	expect("what appears on the body afterwards is hidden too", late.Transparency == 1,
+		"the new part is at " .. tostring(late.Transparency))
+
+	invisible:SetValue(false)
+	frames(20)
+	local stillGone = 0
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") and part.Transparency == 1 then
+			stillGone = stillGone + 1
+		end
+	end
+	expect("switching it off gives the character back", stillGone == 0
+		and myRoot.Transparency == BASE and myRoot.CastShadow == true
+		and humanoid.DisplayDistanceType == Enum.HumanoidDisplayDistanceType.AlwaysShow
+		and humanoid.HealthDisplayType == Enum.HumanoidHealthDisplayType.AlwaysShow,
+		stillGone .. " parts left invisible, root=" .. tostring(myRoot.Transparency)
+		.. " shadow=" .. tostring(myRoot.CastShadow)
+		.. " named=" .. tostring(humanoid.DisplayDistanceType))
+
+	-- the per-frame keeper has to die with the toggle, otherwise it fights every feature that
+	-- dresses the character afterwards
+	repaint(0.5)
+	frames(20)
+	local creeping = 0
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") and part.Transparency == 1 then
+			creeping = creeping + 1
+		end
+	end
+	expect("switching it off stops the loop that keeps the body hidden", creeping == 0,
+		creeping .. " parts were hidden again after the toggle was switched off")
+
+	-- and the whole thing has to work twice, not be a one-shot
+	invisible:SetValue(true)
+	frames(20)
+	local again, againVisible = survey()
+	expect("the invisibility can be switched on a second time", againVisible == 0 and again > 0,
+		againVisible .. " parts visible on the second switch")
+	invisible:SetValue(false)
+	frames(20)
+
+	dressUp()
+	local stray = character:FindFirstChild("LateHat")
+	if stray ~= nil then
+		stray:Destroy()
+	end
+else
+	expect("the invisibility is offered next to the other character looks", false,
+		"the visual page has no invisibility toggle")
+	expect("the invisibility hides our character from every player", false, "no toggle")
+	expect("the invisibility is not a client-side trick", false, "no toggle")
+	expect("the name tag goes with the body", false, "no toggle")
+	expect("the body casts no shadow either", false, "no toggle")
+	expect("the invisibility leaves the body where it stands", false, "no toggle")
+	expect("the invisibility survives the game repainting our character", false, "no toggle")
+	expect("what appears on the body afterwards is hidden too", false, "no toggle")
+	expect("switching it off gives the character back", false, "no toggle")
+	expect("switching it off stops the loop that keeps the body hidden", false, "no toggle")
+	expect("the invisibility can be switched on a second time", false, "no toggle")
+end
+
+
 -- every member the shell touched that its instances do not have
 local audit = MockMemberAudit or {}
 local touched, reported = 0, {}
