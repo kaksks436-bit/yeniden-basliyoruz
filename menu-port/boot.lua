@@ -812,10 +812,12 @@ else
 		"roster=" .. tostring(roster ~= nil) .. " run=" .. tostring(run ~= nil) .. " peers=" .. #peers)
 end
 
--- "kontrol ederken adam çırpınınca bizim karakterimiz yukarı çıkıyor, hiç görünmemesi lazım":
--- riding another player used to park our own body ten studs under theirs, so every grab, fling
--- or thrash dragged it back into frame.  It has to go under the map, stay there while the target
--- moves, be locally invisible, and come back intact when the ride ends.
+-- "kontrol ederken adam çırpınınca bizim karakterimiz yukarı çıkıyor, hiç görünmemesi lazım" and
+-- "tutmak bi süre sonra bırakıyo, görünmemezlik client sidesa kaldır, herkesde görünmememiz lazım":
+-- riding another player used to park our own body ten studs under theirs, so every grab, fling or
+-- thrash dragged it back into frame.  It now goes under the map -- which is invisible to every
+-- player, not merely to us -- and it has to stay there alive, because parking below the game's
+-- kill plane voids the character and ends the ride.
 local controlBind = lib.Options and lib.Options.ControlObject
 local myRoot = character:FindFirstChild("HumanoidRootPart")
 local peerBody = workspace:FindFirstChild(peers[1].Name)
@@ -851,7 +853,7 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			victimOwner = tag
 		end
 	end
-	-- the script lowers the kill plane while it runs; put it back where a normal place has it
+	-- the script lowers the kill plane while it runs; start from where a normal place has it
 	workspace.FallenPartsDestroyHeight = -500
 	mouseStub.Target = peerRoot
 	MockRaycastHit = peerRoot
@@ -861,54 +863,68 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	local pressed = { KeyCode = Enum.KeyCode.K, UserInputType = Enum.UserInputType.Keyboard }
 	local input = game:GetService("UserInputService")
 
-	-- how much of the local character is out of sight, and whether it is back on screen
-	local function hiddenParts()
-		local total, hidden = 0, 0
+	-- parked: anchored, below the floor line (which is what hides the body from every player) and
+	-- never so deep that the game's own kill plane can reach it
+	local function parked()
+		local depth = myRoot.CFrame.Position.Y
+		return myRoot.Anchored == true and depth < -40 and depth > -200,
+			"y=" .. tostring(depth) .. " anchored=" .. tostring(myRoot.Anchored)
+	end
+	-- nothing may be hidden by a local-only trick: the body is out of sight because it is under
+	-- the floor for every player, not because we made it transparent on our own screen
+	local function locallyHidden()
+		local count = 0
 		for _, part in ipairs(character:GetDescendants()) do
-			if part:IsA("BasePart") then
-				total = total + 1
-				if part.LocalTransparencyModifier == 1 then hidden = hidden + 1 end
+			if part:IsA("BasePart") and part.LocalTransparencyModifier ~= 0 then
+				count = count + 1
 			end
 		end
-		return total, hidden
+		return count
 	end
 	local function released()
-		local total, hidden = hiddenParts()
-		return hidden == 0 and myRoot.Anchored == false and myRoot.CanCollide == true
-			and myRoot.CFrame.Position.Y > -100,
-			hidden .. "/" .. total .. " hidden, y=" .. tostring(myRoot.CFrame.Position.Y)
-			.. " anchored=" .. tostring(myRoot.Anchored) .. " collide=" .. tostring(myRoot.CanCollide)
+		local depth = myRoot.CFrame.Position.Y
+		return myRoot.Anchored == false and myRoot.CanCollide == true and depth > -1,
+			"y=" .. tostring(depth) .. " anchored=" .. tostring(myRoot.Anchored)
+			.. " collide=" .. tostring(myRoot.CanCollide)
+	end
+	local function press()
+		task.spawn(function() input.InputBegan:Fire(pressed, false) end)
+		MockRun(8)
 	end
 
-	task.spawn(function() input.InputBegan:Fire(pressed, false) end)
-	MockRun(6)
-	local parts, hidden = hiddenParts()
-	expect("control object hides our own character while riding", parts > 0 and hidden == parts,
-		hidden .. "/" .. parts .. " parts locally hidden")
+	press()
+	local under, where = parked()
+	expect("the ride parks our body under the map, where no player can see it", under, where)
+	expect("the hiding is not a client-side trick", locallyHidden() == 0,
+		locallyHidden() .. " parts hidden locally")
 
-	local parked = myRoot.CFrame.Position.Y
-	expect("the ridden body is stowed below the map, not under the target",
-		parked < -200 and parked > -500 and myRoot.Anchored == true,
-		"y=" .. tostring(parked) .. " anchored=" .. tostring(myRoot.Anchored))
-
-	-- the reported bug itself: the target is thrown upward, and our character has to stay put
+	-- the target is thrown upward: our character has to stay where it was parked
 	peerRoot.CFrame = CFrame.new(0, 900, 0)
 	peerRoot.Position = Vector3.new(0, 900, 0)
 	MockRun(6)
-	local stillParked = myRoot.CFrame.Position.Y
-	expect("a flailing target does not lift our character into view",
-		stillParked < -200 and stillParked < 900 - 200,
-		"target y=900, ours y=" .. tostring(stillParked))
+	local held, heldWhere = parked()
+	expect("a flailing target does not lift our character into view", held,
+		"target y=900, ours " .. heldWhere)
 
-	-- "adamı kontrol ediyom kontrol etmeyi bırakıyo": the server reclaims the target's ownership
-	-- for a moment on every ragdoll, teleport and fling, and the ride used to end on the first one
+	-- "tutmak bi süre sonra bırakıyo": other features of this script raise the kill plane to
+	-- -100, and a body parked deeper than that is destroyed -- the ride died with it
+	workspace.FallenPartsDestroyHeight = -100
+	MockRun(8)
+	local safe, safeWhere = parked()
+	expect("the parked body stays above a raised kill plane", safe
+		and myRoot.CFrame.Position.Y > -100, safeWhere)
+	expect("the ride survives the kill plane being raised", safe and humanoid.Health > 0
+		and myRoot.Parent ~= nil, safeWhere .. " health=" .. tostring(humanoid.Health))
+	workspace.FallenPartsDestroyHeight = 0 / 0
+	MockRun(6)
+
+	-- "adamı kontrol ediyom kontrol etmeyi bırakıyo": the game takes the target back for a moment
+	-- on every ragdoll, teleport and fling, and the ride used to end on the first one
 	if victimOwner ~= nil then
 		victimOwner.Value = "Nobody"
 		MockRun(14)
-		local held, heldHidden = hiddenParts()
-		expect("an ownership flicker does not drop the ride", held > 0 and heldHidden == held
-			and myRoot.CFrame.Position.Y < -200,
-			heldHidden .. "/" .. held .. " still hidden, y=" .. tostring(myRoot.CFrame.Position.Y))
+		local kept, keptWhere = parked()
+		expect("an ownership flicker does not drop the ride", kept, keptWhere)
 		victimOwner.Value = localPlayer.Name
 		MockRun(6)
 	else
@@ -917,18 +933,14 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	end
 
 	-- "tekrar T'ye bastığımda kontrolü durdursun": the same press has to give the body back
-	task.spawn(function() input.InputBegan:Fire(pressed, false) end)
-	MockRun(6)
+	press()
 	local off, offWhy = released()
 	expect("pressing the bind a second time stops the ride", off, offWhy)
 
 	-- and the bind has to arm again afterwards, not stay swallowed
-	task.spawn(function() input.InputBegan:Fire(pressed, false) end)
-	MockRun(8)
-	local rearmed, rearmedHidden = hiddenParts()
-	expect("the bind starts a new ride after the previous one was stopped",
-		rearmed > 0 and rearmedHidden == rearmed and myRoot.CFrame.Position.Y < -200,
-		rearmedHidden .. "/" .. rearmed .. " hidden, y=" .. tostring(myRoot.CFrame.Position.Y))
+	press()
+	local again, againWhere = parked()
+	expect("the bind starts a new ride after the previous one was stopped", again, againWhere)
 
 	-- the ride still ends when the body under it stops being a body: the loop's own guard
 	peerFrame.Health = 0
@@ -946,7 +958,7 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 
 	-- "methods kısmına control ekle, control objects ekle": the Method page's dropdown now carries
 	-- the ride as well, so selecting that entry and pressing the page's own apply button has to
-	-- put the rider below the map instead of on screen next to the target.
+	-- park our body under the map exactly like the bind does.
 	local rideLabel = "Control Objects"
 	local offered = false
 	for _, label in ipairs(methods ~= nil and methods.Values or {}) do
@@ -962,20 +974,12 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		methods:SetValue({ [rideLabel] = true })
 		applyMethodsButton.Func()
 		MockRun(8)
-		local riding, total = 0, 0
-		for _, part in ipairs(character:GetDescendants()) do
-			if part:IsA("BasePart") then
-				total = total + 1
-				if part.LocalTransparencyModifier == 1 then riding = riding + 1 end
-			end
-		end
+		local applied, appliedWhere = parked()
 		expect("applying the methods list rides the target instead of showing our body",
-			total > 0 and riding == total and myRoot.CFrame.Position.Y < -200,
-			riding .. "/" .. total .. " hidden, y=" .. tostring(myRoot.CFrame.Position.Y))
+			applied, appliedWhere)
 
 		-- the two entry points share one state, so the bind has to end a ride the dropdown started
-		task.spawn(function() input.InputBegan:Fire(pressed, false) end)
-		MockRun(8)
+		press()
 		local letGo, why = released()
 		expect("the bind also stops a ride started from the methods list", letGo, why)
 
@@ -995,13 +999,18 @@ else
 	-- the harness lost something the ride needs: say which, rather than pass silently
 	local missing = "bind=" .. tostring(controlBind ~= nil) .. " root=" .. tostring(myRoot ~= nil)
 		.. " target=" .. tostring(peerRoot ~= nil) .. " frame=" .. tostring(peerFrame ~= nil)
-	expect("control object hides our own character while riding", false, missing)
-	expect("the ridden body is stowed below the map, not under the target", false, missing)
+	expect("the ride parks our body under the map, where no player can see it", false, missing)
+	expect("the hiding is not a client-side trick", false, missing)
 	expect("a flailing target does not lift our character into view", false, missing)
+	expect("the parked body stays above a raised kill plane", false, missing)
+	expect("the ride survives the kill plane being raised", false, missing)
+	expect("an ownership flicker does not drop the ride", false, missing)
+	expect("pressing the bind a second time stops the ride", false, missing)
+	expect("the bind starts a new ride after the previous one was stopped", false, missing)
 	expect("control object gives the character back when the ride ends", false, missing)
 	expect("the methods list offers riding a target", false, missing)
 	expect("applying the methods list rides the target instead of showing our body", false, missing)
-	expect("a ride started from the methods list ends with the target", false, missing)
+	expect("the bind also stops a ride started from the methods list", false, missing)
 end
 
 -- whatever happened above, the cursor is nobody's body again
