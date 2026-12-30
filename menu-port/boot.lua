@@ -832,15 +832,23 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	seed(humanoid, "Ragdolled", "Attachment")
 	local spawnPoint = seed(workspace, "SpawnLocation", "SpawnLocation")
 	spawnPoint.Position = Vector3.new(0, 5, 0)
-	for _, peer in ipairs(peers) do
+	local victimOwner = nil
+	for index, peer in ipairs(peers) do
 		local body = workspace:FindFirstChild(peer.Name)
 		local frame = body and body:FindFirstChildWhichIsA("Humanoid")
 		if frame ~= nil then
 			frame.Health = frame.MaxHealth
 		end
 		local head = body and body:FindFirstChild("Head")
-		if head ~= nil and head:FindFirstChild("PartOwner") == nil then
-			seed(head, "PartOwner", "StringValue").Value = localPlayer.Name
+		local tag = head and head:FindFirstChild("PartOwner")
+		if tag == nil and head ~= nil then
+			tag = seed(head, "PartOwner", "StringValue")
+		end
+		if tag ~= nil then
+			tag.Value = localPlayer.Name
+		end
+		if index == 1 then
+			victimOwner = tag
 		end
 	end
 	-- the script lowers the kill plane while it runs; put it back where a normal place has it
@@ -852,18 +860,29 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 	controlBind:SetValue(controlKey)
 	local pressed = { KeyCode = Enum.KeyCode.K, UserInputType = Enum.UserInputType.Keyboard }
 	local input = game:GetService("UserInputService")
-	-- the ride holds a render loop inside the key handler, so the press has to run in a thread of
-	-- its own or it would spin the driver
+
+	-- how much of the local character is out of sight, and whether it is back on screen
+	local function hiddenParts()
+		local total, hidden = 0, 0
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") then
+				total = total + 1
+				if part.LocalTransparencyModifier == 1 then hidden = hidden + 1 end
+			end
+		end
+		return total, hidden
+	end
+	local function released()
+		local total, hidden = hiddenParts()
+		return hidden == 0 and myRoot.Anchored == false and myRoot.CanCollide == true
+			and myRoot.CFrame.Position.Y > -100,
+			hidden .. "/" .. total .. " hidden, y=" .. tostring(myRoot.CFrame.Position.Y)
+			.. " anchored=" .. tostring(myRoot.Anchored) .. " collide=" .. tostring(myRoot.CanCollide)
+	end
+
 	task.spawn(function() input.InputBegan:Fire(pressed, false) end)
 	MockRun(6)
-
-	local parts, hidden = 0, 0
-	for _, part in ipairs(character:GetDescendants()) do
-		if part:IsA("BasePart") then
-			parts = parts + 1
-			if part.LocalTransparencyModifier == 1 then hidden = hidden + 1 end
-		end
-	end
+	local parts, hidden = hiddenParts()
 	expect("control object hides our own character while riding", parts > 0 and hidden == parts,
 		hidden .. "/" .. parts .. " parts locally hidden")
 
@@ -881,18 +900,41 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		stillParked < -200 and stillParked < 900 - 200,
 		"target y=900, ours y=" .. tostring(stillParked))
 
-	-- the ride ends when the body under it stops being a body: the loop's own guard
-	peerFrame.Health = 0
-	MockRun(6)
-	local leftHidden = 0
-	for _, part in ipairs(character:GetDescendants()) do
-		if part:IsA("BasePart") and part.LocalTransparencyModifier ~= 0 then leftHidden = leftHidden + 1 end
+	-- "adamı kontrol ediyom kontrol etmeyi bırakıyo": the server reclaims the target's ownership
+	-- for a moment on every ragdoll, teleport and fling, and the ride used to end on the first one
+	if victimOwner ~= nil then
+		victimOwner.Value = "Nobody"
+		MockRun(14)
+		local held, heldHidden = hiddenParts()
+		expect("an ownership flicker does not drop the ride", held > 0 and heldHidden == held
+			and myRoot.CFrame.Position.Y < -200,
+			heldHidden .. "/" .. held .. " still hidden, y=" .. tostring(myRoot.CFrame.Position.Y))
+		victimOwner.Value = localPlayer.Name
+		MockRun(6)
+	else
+		expect("an ownership flicker does not drop the ride", false,
+			"the victim has no PartOwner tag to take away")
 	end
-	expect("control object gives the character back when the ride ends", leftHidden == 0
-		and myRoot.Anchored == false and myRoot.CanCollide == true
-		and myRoot.CFrame.Position.Y > -100,
-		leftHidden .. " parts still hidden, y=" .. tostring(myRoot.CFrame.Position.Y)
-		.. " anchored=" .. tostring(myRoot.Anchored) .. " collide=" .. tostring(myRoot.CanCollide))
+
+	-- "tekrar T'ye bastığımda kontrolü durdursun": the same press has to give the body back
+	task.spawn(function() input.InputBegan:Fire(pressed, false) end)
+	MockRun(6)
+	local off, offWhy = released()
+	expect("pressing the bind a second time stops the ride", off, offWhy)
+
+	-- and the bind has to arm again afterwards, not stay swallowed
+	task.spawn(function() input.InputBegan:Fire(pressed, false) end)
+	MockRun(8)
+	local rearmed, rearmedHidden = hiddenParts()
+	expect("the bind starts a new ride after the previous one was stopped",
+		rearmed > 0 and rearmedHidden == rearmed and myRoot.CFrame.Position.Y < -200,
+		rearmedHidden .. "/" .. rearmed .. " hidden, y=" .. tostring(myRoot.CFrame.Position.Y))
+
+	-- the ride still ends when the body under it stops being a body: the loop's own guard
+	peerFrame.Health = 0
+	MockRun(8)
+	local gone, goneWhy = released()
+	expect("control object gives the character back when the ride ends", gone, goneWhy)
 
 	for _, peer in ipairs(peers) do
 		local body = workspace:FindFirstChild(peer.Name)
@@ -931,16 +973,11 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			total > 0 and riding == total and myRoot.CFrame.Position.Y < -200,
 			riding .. "/" .. total .. " hidden, y=" .. tostring(myRoot.CFrame.Position.Y))
 
-		-- and it has to let go again when the body under it stops being a body
-		peerFrame.Health = 0
+		-- the two entry points share one state, so the bind has to end a ride the dropdown started
+		task.spawn(function() input.InputBegan:Fire(pressed, false) end)
 		MockRun(8)
-		local leftovers = 0
-		for _, part in ipairs(character:GetDescendants()) do
-			if part:IsA("BasePart") and part.LocalTransparencyModifier ~= 0 then leftovers = leftovers + 1 end
-		end
-		expect("a ride started from the methods list ends with the target", leftovers == 0
-			and myRoot.Anchored == false and myRoot.CanCollide == true,
-			leftovers .. " parts still hidden, anchored=" .. tostring(myRoot.Anchored))
+		local letGo, why = released()
+		expect("the bind also stops a ride started from the methods list", letGo, why)
 
 		local ridden = workspace:FindFirstChild(peers[1].Name)
 		local riddenFrame = ridden and ridden:FindFirstChildWhichIsA("Humanoid")
@@ -952,7 +989,7 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		expect("applying the methods list rides the target instead of showing our body", false,
 			"dropdown=" .. tostring(methods ~= nil)
 			.. " button=" .. tostring(applyMethodsButton ~= nil))
-		expect("a ride started from the methods list ends with the target", false, "nothing applied")
+		expect("the bind also stops a ride started from the methods list", false, "nothing applied")
 	end
 else
 	-- the harness lost something the ride needs: say which, rather than pass silently

@@ -7,7 +7,8 @@ and the fix belongs to the feature, not to the menu.  Each rule has to fire exac
 rule that stops matching after an upstream change fails the build instead of shipping the bug
 back.
 
-  control object   the ridden body no longer trails ten studs under the target
+  control object   the ridden body is parked out of sight, the bind stops what it started,
+                   and a momentary loss of ownership no longer ends the ride
 """
 
 LABEL = "script fixes"
@@ -86,6 +87,57 @@ CONTROL_RESTORE = '''\t\t\t\t\tk.CanCollide = thread.CanCollide
 CONTROL_RESTORE_OLD = '''\t\t\t\t\tk.CanCollide = thread.CanCollide
 \t\t\t\t\tk.CanQuery = thread.CanQuery'''
 
+# "tekrar T'ye bastığımda kontrolü durdursun"
+#
+# The ride holds a render loop until it ends, and the bind called it from inside the key handler,
+# so that handler never returned: the picker kept its "already firing" guard and every later press
+# of the same key was swallowed.  Started on its own thread the handler returns, and the bind
+# behaves like the toggle its label promises.
+CONTROL_BIND = '''\t\t\tif parent2 or records.ControllingSomeone then
+\t\t\t\t-- the ride runs a render loop until it ends: called from this handler it would keep
+\t\t\t\t-- the handler busy and the next press of the same key would never get through
+\t\t\t\ttask.spawn(system.ControlCharacter, parent2)
+\t\t\tend'''
+
+CONTROL_BIND_OLD = '''\t\t\tif parent2 or records.ControllingSomeone then
+\t\t\t\tsystem.ControlCharacter(parent2)
+\t\t\tend'''
+
+# "adamı kontrol ediyom kontrol etmeyi bırakıyo"
+#
+# Every frame the loop asked whether the target's body was ours and, when it was not, spent up to
+# 0.2 s of Heartbeats trying to take it back -- and if that failed the ride was over.  The server
+# reclaims ownership on every ragdoll, teleport and fling, so a ride rarely lasted.  It now holds
+# the target through those moments, re-asks for ownership only every so often (the attempt blocks),
+# and stops for the reasons that actually mean something.
+CONTROL_HOLD = '''\t\t\tlocal ok, result = pcall(function()
+\t\t\t\twhile true do'''
+
+CONTROL_HOLD_NEW = '''\t\t\t-- how many frames the target has been out of our hands so far; the loop
+\t\t\t-- below uses it to decide when it is worth asking for the body back
+\t\t\tlocal missed = 0
+
+\t\t\tlocal ok, result = pcall(function()
+\t\t\t\twhile true do'''
+
+CONTROL_GRAB = '''\t\t\t\t\t\tif not (not system.IsPartOwner(humanoidRootPart) and not system.SNO(humanoidRootPart, 0.2)) then'''
+
+CONTROL_GRAB_NEW = '''\t\t\t\t\t\tif not system.IsPartOwner(humanoidRootPart) then
+\t\t\t\t\t\t\tmissed = missed + 1
+
+\t\t\t\t\t\t\t-- taking the body back is a blocking call, so it is worth asking for now
+\t\t\t\t\t\t\t-- and then rather than on every frame of the ride
+\t\t\t\t\t\t\tif missed % 20 == 1 then
+\t\t\t\t\t\t\t\t-- a failed ownership attempt has no business ending the ride: it reaches
+\t\t\t\t\t\t\t\t-- into the game's own parts and can throw on any of them
+\t\t\t\t\t\t\t\tpcall(system.SNO, humanoidRootPart, 0.2)
+\t\t\t\t\t\t\tend
+\t\t\t\t\t\tend
+
+\t\t\t\t\t\t-- the attempt above yields, and the ride can have been ended from the keybind
+\t\t\t\t\t\t-- while it was in there, so the state is checked again before driving the body
+\t\t\t\t\t\tif controlCharacter.Active and bundle.States.ControlCharacter == controlCharacter then'''
+
 RULES = (
     ("control object: the ridden body is stowed below the map", CONTROL_STOW_OLD, CONTROL_STOW),
     ("control object: every frame re-stows it, not ten studs under the target",
@@ -94,11 +146,17 @@ RULES = (
      CONTROL_MEASURE_OLD, CONTROL_MEASURE),
     ("control object: hiding and anchoring are undone on the way out",
      CONTROL_RESTORE_OLD, CONTROL_RESTORE),
+    ("control object: the bind can be pressed again to stop the ride",
+     CONTROL_BIND_OLD, CONTROL_BIND),
+    ("control object: the loop counts the frames it is not holding the target",
+     CONTROL_HOLD, CONTROL_HOLD_NEW),
+    ("control object: an ownership flicker does not end the ride",
+     CONTROL_GRAB, CONTROL_GRAB_NEW),
 )
 
 
 def apply(text):
-    """Rewrite the four places control object touches the local character."""
+    """Rewrite the places control object parks, hides, starts and keeps the ridden body."""
     for label, old, new in RULES:
         found = text.count(old)
         if found != 1:
@@ -111,5 +169,7 @@ def apply(text):
     body = text[start:stop if stop > start else len(text)]
     if "CFrame.new(0, -10, 0)" in body:
         raise SystemExit("control object still parks the local body under the target")
+    if "if not (not system.IsPartOwner(humanoidRootPart)" in body:
+        raise SystemExit("control object still ends the ride on the first ownership flicker")
     print("%s: %d rules fired" % (LABEL, len(RULES)))
     return text
