@@ -188,6 +188,71 @@ RAGDOLL_AFTER = '''\t\tlocal ridePhysicsState = nil
 \t\t\treturn ridePhysicsState ~= nil and state == ridePhysicsState
 \t\tend
 
+\t\t-- A ragdolled body has no working joints, so it cannot be driven at all: waiting for a
+\t\t-- ragdoll to pass is losing the player, not steering them.  Here a ragdoll is the marker
+\t\t-- above and the joints the game swapped out for it, so both are put back -- the marker
+\t\t-- first, because system.ToggleMotor6D restores nothing while it still says ragdolled, then
+\t\t-- the game's own helper when the game has one and the plain joint writes when it does not,
+\t\t-- then the state so the Humanoid takes its controls back.  Every step is pcall'd, because
+\t\t-- a game that keeps its own grip on the body is answered by the caller, not here.
+\t\tsystem.StandTarget = function(character, humanoid)
+\t\t\tif humanoid == nil then
+\t\t\t\treturn
+\t\t\tend
+
+\t\t\tlocal marker = nil
+\t\t\tpcall(function()
+\t\t\t\tmarker = humanoid:FindFirstChild("Ragdolled")
+\t\t\tend)
+
+\t\t\tpcall(function()
+\t\t\t\tif marker ~= nil then
+\t\t\t\t\tmarker.Value = false
+\t\t\t\tend
+\t\t\tend)
+
+\t\t\t-- the joints, both ways: the game's own helper where the game has one -- it only works
+\t\t\t-- on the rig it was written for -- and the plain writes, which reach a body whose joints
+\t\t\t-- live on the limbs instead of on a Torso.
+\t\t\tpcall(function()
+\t\t\t\tif system.ToggleMotor6D ~= nil and character ~= nil then
+\t\t\t\t\tsystem.ToggleMotor6D(character, true, false)
+\t\t\t\tend
+\t\t\tend)
+
+\t\t\tpcall(function()
+\t\t\t\tfor _, part in character:GetChildren() do
+\t\t\t\t\tif part:IsA("BasePart") then
+\t\t\t\t\t\tfor _, joint in part:GetChildren() do
+\t\t\t\t\t\t\tif joint:IsA("Motor6D") then
+\t\t\t\t\t\t\t\tjoint.Enabled = true
+\t\t\t\t\t\t\telseif joint:IsA("BallSocketConstraint") then
+\t\t\t\t\t\t\t\tjoint.Enabled = false
+\t\t\t\t\t\t\tend
+\t\t\t\t\tend
+\t\t\t\tend
+\t\t\t\tend
+\t\t\tend)
+
+\t\t\t-- and the game's own answer to a ragdoll: this is the remote the script fires to end one,
+\t\t\t-- so it is asked along with the rest.  It is the only part of standing a body up that
+\t\t\t-- could reach the other players; a server that honours it for its own player only says
+\t\t\t-- nothing back, which the ride finds out by looking at the marker again.
+\t\t\tpcall(function()
+\t\t\t\tlocal events = ReplicatedStorage and ReplicatedStorage:FindFirstChild("CharacterEvents")
+\t\t\t\tlocal ended = events and events:FindFirstChild("RagdollRemote")
+\t\t\t\tlocal root = character and character:FindFirstChild("HumanoidRootPart")
+
+\t\t\t\tif ended ~= nil and root ~= nil then
+\t\t\t\t\tended:FireServer(root, 0)
+\t\t\t\tend
+\t\t\tend)
+
+\t\t\tpcall(function()
+\t\t\t\thumanoid:ChangeState(Enum.HumanoidStateType.Running)
+\t\t\tend)
+\t\tend
+
 \t\tsystem.ControlCharacter = function(arg, options)'''
 
 REST = ("before", '''\t\t\t\t\t\t\tcurrentCamera.CameraSubject = humanoid
@@ -195,20 +260,34 @@ REST = ("before", '''\t\t\t\t\t\t\tcurrentCamera.CameraSubject = humanoid
 REST_AFTER = '''\t\t\t\t\t\t\tcurrentCamera.CameraSubject = humanoid
 \t\t\t\t\t\t\thumanoid.Sit = false
 
-\t\t\t\t\t\t\t-- "adam ragdoll girince infjump gibi bişi oluyo": a ragdolled body is being
-\t\t\t\t\t\t\t-- thrown around by the game\'s own constraints, and a CFrame written on top of
-\t\t\t\t\t\t\t-- that every single frame is the two forces fighting -- the body pops upward
-\t\t\t\t\t\t\t-- once per frame, which is the infinite-jump look.  So nothing is written onto
-\t\t\t\t\t\t\t-- a body that is down: no re-levelling, no push, and the endless re-grab waits
-\t\t\t\t\t\t\t-- with it.  Our own body stays where it stands instead of being parked ten
-\t\t\t\t\t\t\t-- studs under a flying one.  The ride is NOT ended -- the next frame drives
-\t\t\t\t\t\t\t-- them again the moment they are back on their feet.
+\t\t\t\t\t\t\t-- "adam ragdoll girince infjump gibi bi\u015fi oluyo" and "bu seferde ragdoll
+\t\t\t\t\t\t\t-- girince kontrol edemiyoruz" are the same body seen from two sides: a ragdoll
+\t\t\t\t\t\t\t-- writes a CFrame over the game's own constraints every frame, which throws the
+\t\t\t\t\t\t\t-- player upward once per frame, while writing nothing at all hands them to the
+\t\t\t\t\t\t\t-- ragdoll and loses the ride.  So the ride stands them up and keeps driving.
+\t\t\t\t\t\t\t-- Only a ragdoll the game refuses to give back is waited out -- that one body is
+\t\t\t\t\t\t\t-- genuinely being thrown around, and writing onto it is the launch.  Nothing is
+\t\t\t\t\t\t\t-- pushed, nothing is re-grabbed, our own body is not parked under a flying one,
+\t\t\t\t\t\t\t-- and the ride is not ended either: it takes them back the frame they are up.
 \t\t\t\t\t\t\tif system.IsRagdolled(humanoid) then
+\t\t\t\t\t\t\t\tlocal downFor = (controlCharacter.DownFor or 0) + 1
+\t\t\t\t\t\t\t\tcontrolCharacter.DownFor = downFor
+
+\t\t\t\t\t\t\t\t-- once for the ragdoll, then again every quarter second in case the game
+\t\t\t\t\t\t\t\t-- only stands the body up for the frame it was asked
+\t\t\t\t\t\t\t\tif downFor == 1 or downFor % 20 == 0 then
+\t\t\t\t\t\t\t\t\tsystem.StandTarget(humanoid.Parent, humanoid)
+\t\t\t\t\t\t\t\tend
+
 \t\t\t\t\t\t\t\thumanoid.Jump = false
 \t\t\t\t\t\t\t\tconceal()
 \t\t\t\t\t\t\t\tRunService.Heartbeat:Wait()
-\t\t\t\t\t\t\t\tcontinue
-\t\t\t\t\t\t\tend'''
+
+\t\t\t\t\t\t\t\tif system.IsRagdolled(humanoid) then
+\t\t\t\t\t\t\t\t\tcontinue
+\t\t\t\t\t\t\t\tend
+\t\t\t\t\t\t\tend
+\t\t\t\t\t\t\tcontrolCharacter.DownFor = nil'''
 
 PULSE = ("before", '''\t\t\t\tif controlCharacter.Active and humanoid.Parent then
 \t\t\t\t\thumanoid.Jump = true
@@ -285,6 +364,8 @@ def apply(text):
         ("Mode = wanted", "a ride does not record the hold it was asked for"),
         ("controlCharacter.Holding then", "nothing ever uses the recorded hold"),
         ("system.IsRagdolled(humanoid) then", "a ragdolled target is driven on top of its own forces"),
+        ("system.StandTarget(humanoid.Parent, humanoid)",
+         "a ragdolled target is left on the ground instead of stood back up"),
         ("humanoid.Jump = controlCharacter.JumpQueued == true", "the jump flag is left on the body"),
         ('payload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)',
          "the riding body no longer follows the target from where the ride needs to be"),
@@ -301,8 +382,15 @@ def apply(text):
                              % (LABEL, needle))
     if "humanoid.Jump = true" in body:
         raise SystemExit("%s: the ride leaves the jump flag set, which is an infinite jump" % LABEL)
-    if "continue" not in text[text.index("if system.IsRagdolled(humanoid) then"):]:
+    rest = text[text.index("if system.IsRagdolled(humanoid) then"):]
+    rest = rest[:rest.index("\n\t\t\t\t\t\t\tlocal lookVector")]
+    if "continue" not in rest:
         raise SystemExit("%s: resting on a ragdoll would end the ride instead of waiting it out"
+                         % LABEL)
+    if rest.count("system.IsRagdolled(humanoid)") < 2:
+        raise SystemExit("%s: a body the game still holds down would be driven anyway" % LABEL)
+    if "downFor %" not in rest:
+        raise SystemExit("%s: standing a target up would be attempted on every single frame"
                          % LABEL)
     if body.count("pcall(system.Grab, humanoidRootPart)") < 2:
         raise SystemExit("%s: the infinite hold has to be fired at the start and on every frame"
