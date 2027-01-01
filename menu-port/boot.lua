@@ -1262,6 +1262,84 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			expect("switching the invisibility off after a ride brings the body back", false,
 				"no toggle")
 		end
+		-- "alttaki bi eşyayı tutcam derken targetlediğimiz adamı tutuyoruz sürekli bu yüzden
+		-- eşyaları tutamyoruz ... şey yap, targetlenen oyuncuyu tutamayalım": the game holds one
+		-- thing at a time.  Everything the player picks up shares a single weld
+		-- (workspace.GrabParts.GrabPart.WeldConstraint.Part1), and the endless re-fire took that one
+		-- slot back for the ridden body on every frame, so an object left the player's hands the
+		-- instant it was grabbed.  The ride now yields the slot, and takes it back when it is free.
+		local slot = MockGrabSlot
+		local crate = nil
+		if slot ~= nil and slot.Weld ~= nil and MockFiresOn ~= nil then
+			peerFrame.Health = peerFrame.MaxHealth
+			mouseStub.Target = peerRoot
+			MockRaycastHit = peerRoot
+			crate = seed(slot.Parts, "WoodenCrate", "Part")
+
+			-- pressed while the player already has something in hand: no line is taken at all
+			slot.Weld.Part1 = crate
+			local heldBefore = MockFiresOn(peerRoot, "SetNetworkOwner")
+			pressHold()
+			ticks(12)
+			expect("a ride pressed while an object is held leaves that object in the slot",
+				MockFiresOn(peerRoot, "SetNetworkOwner") == heldBefore and slot.Weld.Part1 == crate,
+				"fires=" .. (MockFiresOn(peerRoot, "SetNetworkOwner") - heldBefore)
+				.. " rewelded=" .. tostring(slot.Weld.Part1 ~= crate))
+			local yieldOn, yieldOnWhy = riding()
+			expect("a ride that yields the grab slot is still a ride", yieldOn, yieldOnWhy)
+
+			-- the object is let go: the hold is a hold again, frame after frame
+			slot.Weld.Part1 = nil
+			ticks(6)
+			local freeBefore = MockFiresOn(peerRoot, "SetNetworkOwner")
+			ticks(12)
+			expect("the ride takes the grab slot back once the object is let go",
+				MockFiresOn(peerRoot, "SetNetworkOwner") - freeBefore >= 8 and slot.Weld.Part1 == peerRoot,
+				"fires=" .. (MockFiresOn(peerRoot, "SetNetworkOwner") - freeBefore)
+				.. " slot=" .. tostring(slot.Weld.Part1 ~= peerRoot))
+
+			-- and an object picked up mid-ride is not torn away: the line the ride held is handed
+			-- back once, and then nothing is re-claimed while the slot is busy
+			local backBefore = MockFiresOn(peerRoot, "DestroyGrabLine")
+			slot.Weld.Part1 = crate
+			ticks(3)
+			local handed = MockFiresOn(peerRoot, "DestroyGrabLine") - backBefore
+			local idleBefore = MockFiresOn(peerRoot, "SetNetworkOwner")
+			ticks(12)
+			expect("the infinite hold gives its grab line back to an object the player picks up",
+				handed == 1, "lines handed back=" .. handed)
+			expect("the ride leaves the object in the slot while it waits",
+				MockFiresOn(peerRoot, "SetNetworkOwner") == idleBefore and slot.Weld.Part1 == crate,
+				"fires=" .. (MockFiresOn(peerRoot, "SetNetworkOwner") - idleBefore)
+				.. " rewelded=" .. tostring(slot.Weld.Part1 ~= crate))
+
+			-- handing the line back may not be the end of the ride: the whole point of yielding the
+			-- slot is to hold the object and keep driving the target at the same time
+			MockWatchCFrame(peerRoot)
+			-- a ride that is still driving follows a target that moves; a dead one leaves our body
+			-- parked where it stopped, so the target is thrown across the map and chased
+			peerRoot.CFrame = CFrame.new(140, 60, 140)
+			ticks(4)
+			local droveBack, droveWhy = riding()
+			expect("the ride keeps driving the target after handing its grab line back",
+				droveBack and MockCFrameHits(peerRoot) > 0,
+				"writes=" .. MockCFrameHits(peerRoot) .. " " .. droveWhy)
+			press()
+		else
+			expect("a ride pressed while an object is held leaves that object in the slot", false,
+				"no grab slot")
+			expect("a ride that yields the grab slot is still a ride", false, "no grab slot")
+			expect("the ride takes the grab slot back once the object is let go", false, "no grab slot")
+			expect("the infinite hold gives its grab line back to an object the player picks up", false,
+				"no grab slot")
+			expect("the ride leaves the object in the slot while it waits", false, "no grab slot")
+			expect("the ride keeps driving the target after handing its grab line back", false,
+				"no grab slot")
+		end
+		if crate ~= nil then
+			crate:Destroy()
+		end
+
 		-- "adam ragdoll girince infjump gibi bişi oluyo" and, one report later, "bu seferde
 		-- ragdoll girince kontrol edemiyoruz" are the same body seen from two sides.  A ragdolled
 		-- humanoid has no working joints, so it cannot be driven at all: a ride that writes a

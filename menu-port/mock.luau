@@ -625,6 +625,10 @@ local propertyDefaults = {
 	CanQuery = function() return true end,
 	CanTouch = function() return true end,
 	Anchored = function() return false end,
+-- a weld that was never pointed at anything has no other side: Roblox answers nil here, and a
+-- wildcard node in its place makes "something is in the grab slot" undetectable from outside
+Part0 = function() return nil end,
+Part1 = function() return nil end,
 	Massless = function() return false end,
 	-- a part the client only renders, never a gameplay property: it hides a body on one screen and
 	-- on that screen only, so nothing in the port writes it
@@ -848,11 +852,34 @@ methods.Clone = function(self) return Instance.new(self.__class) end
 MockRemoteCalls = setmetatable({}, { __mode = "k" })
 MockRemoteNames = {}
 MockRemoteArgs = {}
+-- which instance each fire was aimed at: the game fires SetNetworkOwner for every grab in the
+-- place, so counting the remote alone cannot tell our ride's line from somebody else's hold
+MockRemoteTargets = setmetatable({}, { __mode = "k" })
 methods.FireServer = function(self, ...)
 	MockRemoteCalls[self] = (MockRemoteCalls[self] or 0) + 1
 	local label = tostring(self.Name)
 	MockRemoteNames[label] = (MockRemoteNames[label] or 0) + 1
-	MockRemoteArgs[label] = { ... }
+	local args = { ... }
+	MockRemoteArgs[label] = args
+	local aimed = args[1]
+	if aimed ~= nil then
+		local byTarget = MockRemoteTargets[self]
+		if byTarget == nil then
+			byTarget = setmetatable({}, { __mode = "k" })
+			MockRemoteTargets[self] = byTarget
+		end
+		byTarget[aimed] = (byTarget[aimed] or 0) + 1
+	end
+	-- what the server does with those two calls: taking ownership of a part welds it into the one
+	-- grab slot, and handing it back welds it out again -- which is the whole reason holding an
+	-- object and holding a ridden player are the same decision
+	if MockGrabSlot ~= nil and MockGrabSlot.Weld ~= nil and aimed ~= nil then
+		if label == "SetNetworkOwner" then
+			MockGrabSlot.Weld.Part1 = aimed
+		elseif label == "DestroyGrabLine" and MockGrabSlot.Weld.Part1 == aimed then
+			MockGrabSlot.Weld.Part1 = nil
+		end
+	end
 	return nil
 end
 -- how many times a named remote was fired, and the arguments of the last call
@@ -863,6 +890,20 @@ function MockRemoteHits(instance)
 	if instance == nil then return -1 end
 	return MockRemoteCalls[instance] or 0
 end
+
+-- how many times the game's grab remote with this name was fired at this one instance: the ride
+-- takes the body with SetNetworkOwner and hands it back with DestroyGrabLine, and both are fired
+-- for every other grab in the place, so "our body, our remote" is the only reading that tells a
+-- yield from a re-claim
+function MockFiresOn(instance, name)
+	if instance == nil then return -1 end
+	local remote = MockGrabRemotes and MockGrabRemotes[name]
+	if remote == nil then return -1 end
+	local byTarget = MockRemoteTargets[remote]
+	if byTarget == nil then return 0 end
+	return byTarget[instance] or 0
+end
+
 methods.AddToTag = function() end
 methods.HasTag = function() return false end
 methods.GetFullName = function(self) return self.Name end
@@ -1891,6 +1932,38 @@ do
 		SetNetworkOwner = seedRemote("SetNetworkOwner"),
 		CreateGrabLine = seedRemote("CreateGrabLine"),
 		DestroyGrabLine = seedRemote("DestroyGrabLine"),
+	}
+
+	-- The one slot the game holds things with, seeded before the script runs: whatever the player
+	-- picks up -- a part, a model, a body somebody else grabbed -- shares this single
+	-- WeldConstraint.Part1, which is exactly why a ride that re-fires its own grab on every frame
+	-- leaves nothing else in the world holdable.
+	local world = makeService("Workspace")
+	local grabParts = Instance.new("Folder")
+	grabParts.Name = "GrabParts"
+	grabParts.Parent = world
+	local grabPart = Instance.new("Part")
+	grabPart.Name = "GrabPart"
+	grabPart.Parent = grabParts
+	local grabWeld = Instance.new("WeldConstraint")
+	grabWeld.Name = "WeldConstraint"
+	grabWeld.Part0 = grabPart
+	grabWeld.Parent = grabPart
+	local beamPart = Instance.new("Part")
+	beamPart.Name = "BeamPart"
+	beamPart.Parent = grabParts
+	local grabBeam = Instance.new("Beam")
+	grabBeam.Name = "GrabBeam"
+	grabBeam.Parent = beamPart
+	local dragPart = Instance.new("Part")
+	dragPart.Name = "DragPart"
+	dragPart.Parent = grabParts
+	MockGrabSlot = {
+		Parts = grabParts,
+		Grab = grabPart,
+		Weld = grabWeld,
+		Beam = beamPart,
+		Drag = dragPart,
 	}
 end
 

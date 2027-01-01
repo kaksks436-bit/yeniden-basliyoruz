@@ -81,7 +81,11 @@ CLAIM_AFTER = '''\t\t\t-- "Control v1.1" holds the target the way the grab & aur
 \t\t\t-- every frame of the ride, so a server handing the body back loses it again at once
 \t\t\tif controlCharacter.Holding then
 \t\t\t\tsystem.DisableEndGrabEarly()
-\t\t\t\tpcall(system.Grab, humanoidRootPart)
+\t\t\t\t-- an object already in the slot stays there; the ride waits for it to be let go
+\t\t\t\tif not system.HoldBusy(humanoidRootPart) then
+\t\t\t\t\tcontrolCharacter.Grabbed = humanoidRootPart
+\t\t\t\t\tpcall(system.Grab, humanoidRootPart)
+\t\t\t\tend
 \t\t\tend
 
 \t\t\tif not system.SNO(humanoidRootPart) or not controlCharacter.Active or bundle.States.ControlCharacter ~= controlCharacter then'''
@@ -91,9 +95,20 @@ HOLD = ("before", '''\t\t\t\t\t\t\tconceal()
 HOLD_AFTER = '''\t\t\t\t\t\t\tconceal()
 \t\t\t\t\t\t\tpayload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)
 
-\t\t\t\t\t\t\t-- the infinite hold, frame after frame, exactly like bundle.Grabs.Infinite
+\t\t\t\t\t\t\t-- the infinite hold, frame after frame, exactly like bundle.Grabs.Infinite --
+\t\t\t\t\t\t\t-- but only while the slot is free: the moment the player picks an object up, the
+\t\t\t\t\t\t\t-- ride gives its own grab line back and owns the body for the server again, so the
+\t\t\t\t\t\t\t-- object can be held and the ridden player cannot be grabbed a second time
 \t\t\t\t\t\t\tif controlCharacter.Holding then
-\t\t\t\t\t\t\t\tpcall(system.Grab, humanoidRootPart)
+\t\t\t\t\t\t\t\tif system.HoldBusy(humanoidRootPart) then
+\t\t\t\t\t\t\t\t\tif controlCharacter.Grabbed then
+\t\t\t\t\t\t\t\t\t\tcontrolCharacter.Grabbed = nil
+\t\t\t\t\t\t\t\t\t\tpcall(system.RNO, humanoidRootPart)
+\t\t\t\t\t\t\t\t\tend
+\t\t\t\t\t\t\t\telse
+\t\t\t\t\t\t\t\t\tcontrolCharacter.Grabbed = humanoidRootPart
+\t\t\t\t\t\t\t\t\tpcall(system.Grab, humanoidRootPart)
+\t\t\t\t\t\t\t\tend
 \t\t\t\t\t\t\tend'''
 
 BINDS = ("before", '''\t\tsystem.AddKeybind(catalog.ControlBinds, "ControlObject", "Control Object", nil, "Press", function()
@@ -151,7 +166,7 @@ RESTORE_AFTER = '''\t\t\t-- our own parts are only on loan: the "Invisible (Ever
 \t\t\tend'''
 
 RAGDOLL = ("before", '''\t\tsystem.ControlCharacter = function(arg, options)''')
-RAGDOLL_AFTER = '''\t\tlocal ridePhysicsState = nil
+RAGDOLL_AFTER = '''\t\t-- The game's grab system keeps a single slot: workspace.GrabParts.GrabPart is\n\t\t-- welded to whatever the local player is holding, and system.Grab is only one\n\t\t-- SetNetworkOwner fire.  So a ride that re-fires it every frame takes that slot back for\n\t\t-- itself on every frame, and nothing else in the world can be held: the player grabs the\n\t\t-- body they are riding instead of the object under their hands.  The ride asks this first\n\t\t-- and hands its own line back for as long as the slot belongs to something else.\n\t\tsystem.HoldBusy = function(root)\n\t\t\tlocal grabParts = workspace:FindFirstChild("GrabParts")\n\t\t\tif grabParts == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal grabPart = grabParts:FindFirstChild("GrabPart")\n\t\t\tif grabPart == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal grabWeld = grabPart:FindFirstChildOfClass("WeldConstraint")\n\t\t\tif grabWeld == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal held = grabWeld.Part1\n\t\t\tif held == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\treturn held ~= root\n\t\tend\n\n\t\tlocal ridePhysicsState = nil
 \t\tpcall(function()
 \t\t\tridePhysicsState = Enum.HumanoidStateType.Physics
 \t\tend)
@@ -363,6 +378,10 @@ def apply(text):
         ('["%s"]' % HOLD_LABEL, "the methods list cannot dispatch the infinite hold"),
         ("Mode = wanted", "a ride does not record the hold it was asked for"),
         ("controlCharacter.Holding then", "nothing ever uses the recorded hold"),
+        ("system.HoldBusy(humanoidRootPart)", "the ride does not look at the grab slot it shares"),
+        ("return held ~= root", "the ride does not tell its own line from somebody else's hold"),
+        ("pcall(system.RNO, humanoidRootPart)",
+         "a yielding ride keeps the grab line it never gave up"),
         ("system.IsRagdolled(humanoid) then", "a ragdolled target is driven on top of its own forces"),
         ("system.StandTarget(humanoid.Parent, humanoid)",
          "a ragdolled target is left on the ground instead of stood back up"),
@@ -392,6 +411,10 @@ def apply(text):
     if "downFor %" not in rest:
         raise SystemExit("%s: standing a target up would be attempted on every single frame"
                          % LABEL)
+    if body.count("system.HoldBusy(humanoidRootPart)") < 2:
+        raise SystemExit("%s: one of the two grab fires ignores the shared grab slot" % LABEL)
+    if "if controlCharacter.Grabbed then" not in body:
+        raise SystemExit("%s: the ride would hand its grab line back on every frame" % LABEL)
     if body.count("pcall(system.Grab, humanoidRootPart)") < 2:
         raise SystemExit("%s: the infinite hold has to be fired at the start and on every frame"
                          % LABEL)

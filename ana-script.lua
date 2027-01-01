@@ -19827,6 +19827,36 @@ end
 			end
 		end
 
+		-- The game's grab system keeps a single slot: workspace.GrabParts.GrabPart is
+		-- welded to whatever the local player is holding, and system.Grab is only one
+		-- SetNetworkOwner fire.  So a ride that re-fires it every frame takes that slot back for
+		-- itself on every frame, and nothing else in the world can be held: the player grabs the
+		-- body they are riding instead of the object under their hands.  The ride asks this first
+		-- and hands its own line back for as long as the slot belongs to something else.
+		system.HoldBusy = function(root)
+			local grabParts = workspace:FindFirstChild("GrabParts")
+			if grabParts == nil then
+				return false
+			end
+
+			local grabPart = grabParts:FindFirstChild("GrabPart")
+			if grabPart == nil then
+				return false
+			end
+
+			local grabWeld = grabPart:FindFirstChildOfClass("WeldConstraint")
+			if grabWeld == nil then
+				return false
+			end
+
+			local held = grabWeld.Part1
+			if held == nil then
+				return false
+			end
+
+			return held ~= root
+		end
+
 		local ridePhysicsState = nil
 		pcall(function()
 			ridePhysicsState = Enum.HumanoidStateType.Physics
@@ -19991,7 +20021,11 @@ end
 			-- every frame of the ride, so a server handing the body back loses it again at once
 			if controlCharacter.Holding then
 				system.DisableEndGrabEarly()
-				pcall(system.Grab, humanoidRootPart)
+				-- an object already in the slot stays there; the ride waits for it to be let go
+				if not system.HoldBusy(humanoidRootPart) then
+					controlCharacter.Grabbed = humanoidRootPart
+					pcall(system.Grab, humanoidRootPart)
+				end
 			end
 
 			if not system.SNO(humanoidRootPart) or not controlCharacter.Active or bundle.States.ControlCharacter ~= controlCharacter then
@@ -20117,9 +20151,20 @@ end
 							conceal()
 							payload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)
 
-							-- the infinite hold, frame after frame, exactly like bundle.Grabs.Infinite
+							-- the infinite hold, frame after frame, exactly like bundle.Grabs.Infinite --
+							-- but only while the slot is free: the moment the player picks an object up, the
+							-- ride gives its own grab line back and owns the body for the server again, so the
+							-- object can be held and the ridden player cannot be grabbed a second time
 							if controlCharacter.Holding then
-								pcall(system.Grab, humanoidRootPart)
+								if system.HoldBusy(humanoidRootPart) then
+									if controlCharacter.Grabbed then
+										controlCharacter.Grabbed = nil
+										pcall(system.RNO, humanoidRootPart)
+									end
+								else
+									controlCharacter.Grabbed = humanoidRootPart
+									pcall(system.Grab, humanoidRootPart)
+								end
 							end
 							-- one press, one jump: the flag is held for exactly one frame of the ride,
 						-- which is what lets the engine start the jump and be done with it
