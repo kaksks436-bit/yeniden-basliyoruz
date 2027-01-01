@@ -730,9 +730,27 @@ methods.Move = function(self, direction, relative)
 	self.MoveWasRelative = relative and true or false
 	return true
 end
+-- Every request to change a humanoid's state is recorded, including the ones the game refuses:
+-- a driver needs to tell "the ride never tried" apart from "the ride tried and was told no".
+MockStateAsks = setmetatable({}, { __mode = "k" })
 methods.ChangeState = function(self, state)
+	local asked = MockStateAsks[self] or { total = 0, last = nil }
+	asked.total = asked.total + 1
+	asked.last = state
+	MockStateAsks[self] = asked
+	-- a body the game is holding down: the client may ask for Running, and the ask is refused,
+	-- which is what a server-owned ragdoll looks like from here
+	if MockRagdollKeeper ~= nil and MockRagdollKeeper[self]
+		and self.State == Enum.HumanoidStateType.Physics then
+		return false
+	end
 	self.State = state
 	return true
+end
+function MockStateAsk(instance)
+	local asked = instance ~= nil and MockStateAsks[instance] or nil
+	if asked == nil then return 0, nil end
+	return asked.total, asked.last
 end
 -- Humanoid:GetState() is how a driver (and the ride's own ragdoll check) reads back what
 -- ChangeState put there; a humanoid that was never moved has no state of its own.
@@ -829,11 +847,17 @@ methods.Clone = function(self) return Instance.new(self.__class) end
 -- frame that it holds a part, so this is how a driver can see an infinite hold from outside.
 MockRemoteCalls = setmetatable({}, { __mode = "k" })
 MockRemoteNames = {}
+MockRemoteArgs = {}
 methods.FireServer = function(self, ...)
 	MockRemoteCalls[self] = (MockRemoteCalls[self] or 0) + 1
 	local label = tostring(self.Name)
 	MockRemoteNames[label] = (MockRemoteNames[label] or 0) + 1
+	MockRemoteArgs[label] = { ... }
 	return nil
+end
+-- how many times a named remote was fired, and the arguments of the last call
+function MockRemoteLast(name)
+	return MockRemoteNames[name] or 0, MockRemoteArgs[name]
 end
 function MockRemoteHits(instance)
 	if instance == nil then return -1 end
@@ -1069,7 +1093,16 @@ function instanceMeta.__index(instance, key)
 	return nil
 end
 
+-- A ragdoll this game will not give back: while an instance is kept, writing Value = false is
+-- refused.  That is a server-owned ragdoll -- the ride asks the body to stand up, the server
+-- says no, and the body stays down.  It is the one case in which driving really would fight the
+-- game's own forces, so a driver can turn this on to see whether the ride stops writing.
+MockRagdollKeeper = setmetatable({}, { __mode = "k" })
+
 function instanceMeta.__newindex(instance, key, value)
+	if key == "Value" and MockRagdollKeeper[instance] then
+		value = true
+	end
 	-- The harness models positions, not rotations, so a driver that has to know whether a loop
 	-- touched a body at all counts the writes instead: MockWatchCFrame starts the counter for one
 	-- instance and MockCFrameHits reads it back (-1 for an instance nobody is watching).
@@ -1829,6 +1862,22 @@ function getgenvsafe() return _G end
 -- be followed from the harness -- and the control rides are exactly that.
 do
 	local storage = makeService("ReplicatedStorage")
+	-- the game's own character remotes: the script resolves these as
+	-- ReplicatedStorage:WaitForChild(name .. "Events"):WaitForChild(remote), and ending a ragdoll
+	-- is one of them -- the only answer that stands a body back up for every player
+	local characterEvents = Instance.new("Folder")
+	characterEvents.Name = "CharacterEvents"
+	characterEvents.Parent = storage
+	local function seedInto(folder, name)
+		local remote = Instance.new("RemoteEvent")
+		remote.Name = name
+		remote.Parent = folder
+		return remote
+	end
+	MockGameRemotes = {
+		Struggle = seedInto(characterEvents, "Struggle"),
+		RagdollRemote = seedInto(characterEvents, "RagdollRemote"),
+	}
 	local grabEvents = Instance.new("Folder")
 	grabEvents.Name = "GrabEvents"
 	grabEvents.Parent = storage

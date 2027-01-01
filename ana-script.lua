@@ -19864,6 +19864,71 @@ end
 			return ridePhysicsState ~= nil and state == ridePhysicsState
 		end
 
+		-- A ragdolled body has no working joints, so it cannot be driven at all: waiting for a
+		-- ragdoll to pass is losing the player, not steering them.  Here a ragdoll is the marker
+		-- above and the joints the game swapped out for it, so both are put back -- the marker
+		-- first, because system.ToggleMotor6D restores nothing while it still says ragdolled, then
+		-- the game's own helper when the game has one and the plain joint writes when it does not,
+		-- then the state so the Humanoid takes its controls back.  Every step is pcall'd, because
+		-- a game that keeps its own grip on the body is answered by the caller, not here.
+		system.StandTarget = function(character, humanoid)
+			if humanoid == nil then
+				return
+			end
+
+			local marker = nil
+			pcall(function()
+				marker = humanoid:FindFirstChild("Ragdolled")
+			end)
+
+			pcall(function()
+				if marker ~= nil then
+					marker.Value = false
+				end
+			end)
+
+			-- the joints, both ways: the game's own helper where the game has one -- it only works
+			-- on the rig it was written for -- and the plain writes, which reach a body whose joints
+			-- live on the limbs instead of on a Torso.
+			pcall(function()
+				if system.ToggleMotor6D ~= nil and character ~= nil then
+					system.ToggleMotor6D(character, true, false)
+				end
+			end)
+
+			pcall(function()
+				for _, part in character:GetChildren() do
+					if part:IsA("BasePart") then
+						for _, joint in part:GetChildren() do
+							if joint:IsA("Motor6D") then
+								joint.Enabled = true
+							elseif joint:IsA("BallSocketConstraint") then
+								joint.Enabled = false
+							end
+					end
+				end
+				end
+			end)
+
+			-- and the game's own answer to a ragdoll: this is the remote the script fires to end one,
+			-- so it is asked along with the rest.  It is the only part of standing a body up that
+			-- could reach the other players; a server that honours it for its own player only says
+			-- nothing back, which the ride finds out by looking at the marker again.
+			pcall(function()
+				local events = ReplicatedStorage and ReplicatedStorage:FindFirstChild("CharacterEvents")
+				local ended = events and events:FindFirstChild("RagdollRemote")
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+
+				if ended ~= nil and root ~= nil then
+					ended:FireServer(root, 0)
+				end
+			end)
+
+			pcall(function()
+				humanoid:ChangeState(Enum.HumanoidStateType.Running)
+			end)
+		end
+
 		system.ControlCharacter = function(arg, options)
 			local wanted = type(options) == "table" and options.Mode or "Follow"
 			local running = bundle.States.ControlCharacter
@@ -20014,20 +20079,34 @@ end
 							currentCamera.CameraSubject = humanoid
 							humanoid.Sit = false
 
-							-- "adam ragdoll girince infjump gibi bişi oluyo": a ragdolled body is being
-							-- thrown around by the game's own constraints, and a CFrame written on top of
-							-- that every single frame is the two forces fighting -- the body pops upward
-							-- once per frame, which is the infinite-jump look.  So nothing is written onto
-							-- a body that is down: no re-levelling, no push, and the endless re-grab waits
-							-- with it.  Our own body stays where it stands instead of being parked ten
-							-- studs under a flying one.  The ride is NOT ended -- the next frame drives
-							-- them again the moment they are back on their feet.
+							-- "adam ragdoll girince infjump gibi bişi oluyo" and "bu seferde ragdoll
+							-- girince kontrol edemiyoruz" are the same body seen from two sides: a ragdoll
+							-- writes a CFrame over the game's own constraints every frame, which throws the
+							-- player upward once per frame, while writing nothing at all hands them to the
+							-- ragdoll and loses the ride.  So the ride stands them up and keeps driving.
+							-- Only a ragdoll the game refuses to give back is waited out -- that one body is
+							-- genuinely being thrown around, and writing onto it is the launch.  Nothing is
+							-- pushed, nothing is re-grabbed, our own body is not parked under a flying one,
+							-- and the ride is not ended either: it takes them back the frame they are up.
 							if system.IsRagdolled(humanoid) then
+								local downFor = (controlCharacter.DownFor or 0) + 1
+								controlCharacter.DownFor = downFor
+
+								-- once for the ragdoll, then again every quarter second in case the game
+								-- only stands the body up for the frame it was asked
+								if downFor == 1 or downFor % 20 == 0 then
+									system.StandTarget(humanoid.Parent, humanoid)
+								end
+
 								humanoid.Jump = false
 								conceal()
 								RunService.Heartbeat:Wait()
-								continue
+
+								if system.IsRagdolled(humanoid) then
+									continue
+								end
 							end
+							controlCharacter.DownFor = nil
 							local lookVector = currentCamera.CFrame.LookVector
 							local vector = Vector3.new(lookVector.X, 0, lookVector.Z)
 
