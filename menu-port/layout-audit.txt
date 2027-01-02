@@ -2,39 +2,23 @@
 # pages in the sidebar order the script creates them, sections in the order
 # each column stacks them.  (L) near column, (R) far column.
 
-Overview  [layout-dashboard]  Overview
-    R 1.  Session controls
-
-Character  [fingerprint-pattern]  Character
-    L 1.  Movement values
-    L 2.  Animation controls
+Movement  [fingerprint-pattern]  Movement
+    L 1.  Movement
     R 1.  Character behavior
-    R 2.  Character poses
 
-Travel  [route]  Travel
+Location  [route]  Location
     L 1.  Locations & travel
     R 1.  Player destinations
 
-Target people  [scan-face]  Target people
+Target player  [scan-face]  Target player
     L 1.  Choose players
     L 2.  Method
     R 1.  Run target actions
 
 Grab & auras  [orbit]  Grab & auras
     L 1.  Grab controls
-    L 2.  Click teleport
-    L 3.  Remove legs binds
-    L 4.  Remove arms binds
-    L 5.  Remove limbs binds
-    L 6.  Pallet spawn binds
-    L 7.  Object control binds
     R 1.  Line tools
     R 2.  Player auras
-    R 3.  Kill binds
-    R 4.  Void binds
-    R 5.  Fling binds
-    R 6.  Anchor binds
-    R 7.  Destroy binds
 
 Defense  [shield-half]  Defense
     L 1.  Protection switches
@@ -51,8 +35,7 @@ Object tools  [blocks]  Object tools
     L 1.  Anchoring
     L 2.  Object utilities
     R 1.  Object auras
-    R 2.  Aura behavior
-    R 3.  Object collections
+    R 2.  Object collections
 
 Effects  [sparkles]  Effects
     L 1.  Object effects
@@ -73,6 +56,8 @@ Automation  [workflow]  Automation
     R 1.  Automation targets
     R 2.  Transform tuning
 
+NSFW  [flame]  NSFW
+
 Visual overlays  [radar]  Visual overlays
     L 1.  Overlay controls
     R 1.  Character visuals
@@ -87,6 +72,19 @@ House  [map]  House
     L 1.  House controls
     R 1.  Plot destinations
 
+Keybinds  [command]  Keybinds
+    L 1.  Click teleport
+    L 2.  Remove legs binds
+    L 3.  Remove arms binds
+    L 4.  Remove limbs binds
+    L 5.  Pallet spawn binds
+    L 6.  Object control binds
+    R 1.  Kill binds
+    R 2.  Void binds
+    R 3.  Fling binds
+    R 4.  Anchor binds
+    R 5.  Destroy binds
+
 Access lists  [list-filter]  Access lists
     L 1.  Protected players
     R 1.  Allowed players
@@ -100,14 +98,10 @@ Utilities  [toolbox]  Utilities
     L 2.  Player inspection
     R 1.  Advanced network tools
 
-Preferences  [sliders-horizontal]  Preferences
-    L 1.  Font
-    L 2.  Alerts & sounds
+Config  [sliders-horizontal]  Config
     R 1.  Menu & input
 
 Appearance  [palette]  Themes, motion and interaction
 
-# moved back by this pass:
-    Plot destinations: Travel/Right -> House/Right
 
-# dropped on purpose: About bvc.dabest, Session activity
+# dropped on purpose: About bvc.dabest, Alerts & sounds, Animation controls, Aura behavior, Barriers, Character poses, Character shortcuts, Font, Object shortcuts, Player shortcuts, Session activity, Touch shortcuts, Trigger controls
