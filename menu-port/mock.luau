@@ -737,6 +737,28 @@ end
 -- Every request to change a humanoid's state is recorded, including the ones the game refuses:
 -- a driver needs to tell "the ride never tried" apart from "the ride tried and was told no".
 MockStateAsks = setmetatable({}, { __mode = "k" })
+-- which states this humanoid was told to refuse outright.  SetStateEnabled is how a script takes
+-- a state away from a body -- the only answer that stops a humanoid the engine keeps seating --
+-- so a driver has to see both the taking and the giving back.
+MockStateDisabled = setmetatable({}, { __mode = "k" })
+methods.SetStateEnabled = function(self, state, enabled)
+	local refused = MockStateDisabled[self]
+	if refused == nil then
+		refused = setmetatable({}, { __mode = "k" })
+		MockStateDisabled[self] = refused
+	end
+	refused[state] = not (enabled and true or false)
+	if refused[state] and self.State == state then
+		-- the engine does not leave a body in a state that has just been taken away
+		self.State = Enum.HumanoidStateType.Running
+	end
+	return true
+end
+methods.GetStateEnabled = function(self, state)
+	local refused = MockStateDisabled[self]
+	if refused == nil then return true end
+	return refused[state] ~= true
+end
 methods.ChangeState = function(self, state)
 	local asked = MockStateAsks[self] or { total = 0, last = nil }
 	asked.total = asked.total + 1
@@ -748,9 +770,21 @@ methods.ChangeState = function(self, state)
 		and self.State == Enum.HumanoidStateType.Physics then
 		return false
 	end
+	local refused = MockStateDisabled[self]
+	if refused ~= nil and refused[state] == true then
+		return false
+	end
 	self.State = state
 	return true
 end
+-- was this humanoid told to refuse this state?  nil = never touched, false = free, true = refused
+function MockStateRefused(instance, state)
+	if instance == nil or state == nil then return nil end
+	local refused = MockStateDisabled[instance]
+	if refused == nil then return false end
+	return refused[state] == true
+end
+
 function MockStateAsk(instance)
 	local asked = instance ~= nil and MockStateAsks[instance] or nil
 	if asked == nil then return 0, nil end

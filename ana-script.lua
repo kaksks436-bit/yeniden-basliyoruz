@@ -19793,6 +19793,15 @@ end
 			end
 
 			if controlCharacter.Humanoid.Parent then
+				-- the refusal was ours and only for the ride: a player who is given back has to be
+				-- able to sit in a chair again
+				if controlCharacter.SeatOff then
+					controlCharacter.SeatOff = nil
+					pcall(function()
+						controlCharacter.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+					end)
+				end
+
 				controlCharacter.Humanoid:Move(Vector3.zero, false)
 				controlCharacter.Humanoid.Jump = false
 				controlCharacter.Humanoid.AutoRotate = controlCharacter.AutoRotate
@@ -19850,7 +19859,7 @@ end
 			end
 
 			local held = grabWeld.Part1
-			if held == nil then
+			if held == nil or held.Parent == nil then
 				return false
 			end
 
@@ -20100,7 +20109,10 @@ end
 
 							-- taking the body back is a blocking call, so it is worth asking for now
 							-- and then rather than on every frame of the ride
-							if missed % 20 == 1 then
+							-- and not while the slot belongs to something else: asking for the body back
+							-- reaches into the game's own grab, which would tear the object out of the
+							-- player's hands on the very frame they picked it up
+							if missed % 20 == 1 and not system.HoldBusy(humanoidRootPart) then
 								-- a failed ownership attempt has no business ending the ride: it reaches
 								-- into the game's own parts and can throw on any of them
 								pcall(system.SNO, humanoidRootPart, 0.2)
@@ -20112,6 +20124,25 @@ end
 						if controlCharacter.Active and bundle.States.ControlCharacter == controlCharacter then
 							currentCamera.CameraSubject = humanoid
 							humanoid.Sit = false
+
+							-- „oyuncu hep oturuyo gözüküyo ... yürüyo gibi gösterebilir misin”: a body
+							-- the game holds with a grab weld is treated by the engine as sitting on
+							-- something, and the Seated state is what the animation controller plays off
+							-- -- which is exactly why a jump showed a walking player for a second and a
+							-- half before the state pulled them back down.  The ride refuses the state for
+							-- as long as it rides, once, and only for as long as it rides.
+							if controlCharacter.SeatOff == nil then
+								controlCharacter.SeatOff = true
+								pcall(function()
+									humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+								end)
+							end
+							-- a body already in the seated pose is stood out of it, and only while it is
+							-- actually seated: a target that is walking is never pushed
+							if humanoid.Sit or humanoid:GetState() == Enum.HumanoidStateType.Seated then
+								humanoid.Sit = false
+								pcall(humanoid.ChangeState, humanoid, Enum.HumanoidStateType.Running)
+							end
 
 							-- "adam ragdoll girince infjump gibi bişi oluyo" and "bu seferde ragdoll
 							-- girince kontrol edemiyoruz" are the same body seen from two sides: a ragdoll
