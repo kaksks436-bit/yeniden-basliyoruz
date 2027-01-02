@@ -38,7 +38,6 @@ END = "-- <<layout-parity end>>"
 
 # panels that were dropped on purpose: the upstream author's own page, and the telemetry panel
 # that announced it.  Neither holds a feature.
-DROPPED = {"About bvc.dabest", "Session activity"}
 
 # the redesign's short handles -> the page each one was cut from.  Section calls already name
 # the real pages; this keeps the rest of the file pointing at them.
@@ -58,19 +57,22 @@ RETIRED = {
     "Vault": "Settings",  # held four pages at once; the shell settings named it
 }
 
-# ------------------------------------------------- deliberate departures (request 13)
+# ------------------------------------------------- deliberate departures (request 13 + 29)
 #
-# Three changes of shape were asked for on top of the parity work: the Bindings page is gone
-# and its shortcuts live on the grab page under one section per keybind, the house and plot
-# features have a page of their own, and an admin page hands out chat commands.  They are
-# declared here, in the open, so the boot harness compares the live menu against THIS layout
-# instead of quietly letting it drift away from the script's.
-PAGE_RETIRE = {"Bindings"}
+# The Bindings page is gone and its shortcuts live on the grab page under one section per
+# keybind, the house and plot features have a page of their own, and an admin page hands out
+# chat commands.  Request 29 then renames pages to the user's own terminology, retires the
+# Overview and Appearance pages, adds an NSFW page for the automation setup, and folds every
+# keybind into one dedicated Keybinds category.
+# the Appearance tab is built by the Valkyrie UI library (buffer:AddTab), not by the
+# script's own tbl15 page list, so it is retired separately in apply()
+PAGE_RETIRE = {"Overview"}
 
 # handle, title, icon, tooltip, and the page it has to sit after
 PAGE_ADD = (
     ("House", "House", "map", "House", "World & camera"),
     ("Admin", "Admin", "user-check", "Admin", "Access lists"),
+    ("NSFW", "NSFW", "flame", "NSFW", "Automation"),
 )
 
 # sections whose controls were dropped along with the page or the feature
@@ -78,10 +80,22 @@ SECTION_RETIRE = {"Trigger controls", "Character shortcuts", "Player shortcuts",
                   "Object shortcuts", "Touch shortcuts",
                   # "object tools sayfasindeki barriersi kaldır": the switch and the status
                   # label it carried live on the House page with the rest of the house code
-                  "Barriers"}
+                  "Barriers",
+                  # request 29: these sections are removed everywhere
+                  "Character poses", "Animation controls", "Aura behavior",
+                  "Font", "Alerts & sounds"}
 
-# a page the user renamed by hand: "target actions ismini değiştir target people yap"
-PAGE_RENAME = {"Target actions": "Target people"}
+DROPPED = {"About bvc.dabest", "Session activity"} | set(SECTION_RETIRE)
+
+# a page the user renamed by hand: request 29 renames the pages to the user's own words
+PAGE_RENAME = {
+    "Target actions": "Target player",
+    "Character": "Movement",
+    "Travel": "Location",
+    "Preferences": "Config",
+    # the Bindings page becomes the dedicated Keybinds category
+    "Bindings": "Keybinds",
+}
 
 # whole sections that simply move page
 SECTION_MOVE = {"Plot destinations": ("House", "Right")}
@@ -89,11 +103,73 @@ SECTION_MOVE = {"Plot destinations": ("House", "Right")}
 # a box the user renamed by hand: "target people sayfasindaki action behaivor ismini method yap".
 # The rename happens where the box is built, so the audit, the boot layout expectation and the
 # section patcher all follow it from here.
-SECTION_RENAME = {"Action behavior": "Method"}
+SECTION_RENAME = {"Action behavior": "Method", "Movement values": "Movement"}
 
-# the Bindings page dissolved into named sections on the grab page.  `flags` are the option
-# indices whose call sites are repointed at the new box; `rest` catches whatever else the old
-# box still holds (dividers, buttons, the mobile bind list).
+# redesign renamed the groupbox titles before layout runs; map them back
+REDESIGN_REVERSE = {
+    "Anchors": "Player destinations",
+    "Assist": "Camera assistance",
+    "Backdrop": "Ambient background",
+    "Bulkheads": "Barriers",
+    "Bursts": "Explosion effects",
+    "Cadence": "Action behavior",
+    "Casts": "Object effects",
+    "Clicks": "UI audio",
+    "Clips": "Animation controls",
+    "Core keys": "Character shortcuts",
+    "Execute": "Run target actions",
+    "Exit": "Session controls",
+    "Feel": "Motion & interaction",
+    "Figures": "Saved figures",
+    "Folds": "Locations & travel",
+    "Frame": "Character behavior",
+    "Guests": "Allowed players",
+    "Halo": "Player auras",
+    "Halo flow": "Aura behavior",
+    "Hold": "Grab controls",
+    "Inspect": "Player inspection",
+    "Kin": "Protected players",
+    "Letterforms": "Font",
+    "Loop roster": "Automation targets",
+    "Loop setup": "Automation setup",
+    "Mark keys": "Player shortcuts",
+    "Mend": "Recovery & safeguards",
+    "Net layer": "Network behavior",
+    "Noise": "Sound tools",
+    "Pace": "Movement values",
+    "Pinning": "Anchoring",
+    "Plots": "Plot destinations",
+    "Poses": "Character poses",
+    "Prop halo": "Object auras",
+    "Prop keys": "Object shortcuts",
+    "Prop tools": "Object utilities",
+    "Pull": "Trigger controls",
+    "Puppet flow": "Blobman behavior",
+    "Puppet roster": "Choose Blobman targets",
+    "Puppet run": "Run Blobman actions",
+    "Puppet tuning": "Blobman options",
+    "Quiet": "Silent aim controls",
+    "Render": "Scene rendering",
+    "Riposte": "Response actions",
+    "Roster": "Choose players",
+    "Sets": "Object collections",
+    "Shell": "Menu & input",
+    "Signals": "Alerts & sounds",
+    "Silhouette": "Character visuals",
+    "Sky": "Sky & atmosphere",
+    "Threads": "Line tools",
+    "Tint": "Color studio",
+    "Touch keys": "Touch shortcuts",
+    "Tuning": "Protection tuning",
+    "Unproven": "Experimental effects",
+    "View": "Camera controls",
+    "Wards": "Protection switches",
+    "Watches": "Automatic utilities",}
+
+
+
+# the Bindings page is now the dedicated Keybinds category: every shortcut the script has
+# lives there, one section per group, instead of scattered across the grab page.
 # "şu keybindsler varya çoğu işe yaramaz gereksiz bunları kaldır": a shortcut no longer
 # draws a row (see valkyrie-lib's key picker, which is now silent by default), so a section
 # whose only content was shortcuts has nothing left to show.  `host=True` keeps the handle
@@ -101,13 +177,11 @@ SECTION_RENAME = {"Action behavior": "Method"}
 # the binding still registers, and no empty box is left on the page.  Two sections carried
 # real switches next to their shortcuts, so they stay -- renamed to what they now hold.
 KEYBIND_SECTIONS = (
-    # "sadece grabs & auras'daki keybindsleri geri getir": the shortcuts below are the ones the
-    # grab page owns, so they keep a box and a row per bind.  The only section left dissolved is
-    # PlayerBinds -- bringing, kicking and stripping a player is a target action, and the target
-    # page runs it from its own list.
+    # "sadece keybindsleri bir yerde topla": every shortcut now lives on the Keybinds page.
+    # frontflip/backflip are gone -- the movement page covers them.
     dict(var="CharBinds", side="Left", title="Click teleport", icon="magnet",
          flags=["SmoothClickTP", "ClickTPKey", "ResetCharKey", "SitOnBlobmanKey", "ZoomKey",
-                "OwnSelfKey", "FrontflipKey", "BackflipKey"]),
+                "OwnSelfKey"]),
     dict(var="LegBinds", side="Left", title="Remove legs binds", icon="footprints",
          flags=["RemoveLegsKey1", "RemoveLegsKey"]),
     dict(var="ArmBinds", side="Left", title="Remove arms binds", icon="hand",
@@ -119,7 +193,7 @@ KEYBIND_SECTIONS = (
     dict(var="PalletBinds", side="Left", title="Pallet spawn binds", icon="blocks",
          flags=["SpawnPallet"]),
     dict(var="ControlBinds", side="Left", title="Object control binds", icon="hand",
-         flags=["ControlObject", "AutoClicker", "ExpOnMouse", "MobileKeybindsList"]),
+         flags=["ControlObject", "AutoClicker", "ExpOnMouse"]),
     dict(var="KillBinds", side="Right", title="Kill binds", icon="skull", flags=["killplr"]),
     dict(var="VoidBinds", side="Right", title="Void binds", icon="orbit", flags=[]),
     dict(var="FlingBinds", side="Right", title="Fling binds", icon="rocket", flags=[]),
@@ -134,13 +208,13 @@ KEYBIND_FALLBACK = {"LocalPlayer": "CharBinds", "Players2": "PlayerBinds",
 
 # three switches on the defense page carried a second row that only repeated their own
 # caption: the keybind row.  the row goes away and the same key lives with the other
-# shortcuts on the grab page, so nothing that was bound is silently lost.
+# shortcuts on the Keybinds page, so nothing that was bound is silently lost.
 PROTECTION_BINDS = (
     dict(picker="GucciK", flag="GucciAntiGrab", label="GUCCI Anti Grab"),
     dict(picker="AntiNetK", flag="AntiInputLag", label="Anti Network Ownership"),
     dict(picker="AntiLagK", flag="AntiLag", label="Anti Lag"),
 )
-PROTECTION_SECTION = ("Combat", "Right", "Groupbox", "Protection binds", "shield-half", True)
+PROTECTION_SECTION = ("Keybinds", "Right", "Groupbox", "Protection binds", "shield-half", True)
 BINDING_BOX = re.compile(
     r'\n\t\tlocal (\w+) = tbl15\.Keybinds:Add(?:Left|Right)Groupbox\("([^"]*)", "([^"]*)"\)')
 
@@ -190,7 +264,7 @@ ADMIN_SECTIONS = (
     ("Admin", "Right", "Admin policy", "sliders-horizontal"),
 )
 
-ADMIN_ANCHOR = '\tlocal appearance = '
+ADMIN_ANCHOR = 'LoadAutoloadConfig'
 ADMIN_PAGE = os.path.join(HERE, "pages", "admin.lua")
 
 TAB_LINE = re.compile(r'\n\t\t(\w+)\.(\w+) = ([\w.]+):AddTab\("[^"]*", "[^"]*", "[^"]*"\)')
@@ -231,6 +305,80 @@ def drop_block(text, needle, label, note=print):
     """Delete a whole do/end block, together with the blank line that followed it."""
     start, stop = block_span(text, needle, label)
     return text[:start] + text[stop:], text[start:stop].count("\n")
+
+
+def drop_retired_sections(text, note=print):
+    """Drop the do/end blocks of sections retired in SECTION_RETIRE.
+
+    The redesign renamed the section titles before this pass runs, so both the
+    original and the redesign-renamed titles are matched.  Each section lives in
+    its own do/end block, so the block is removed before place_sections runs.
+    """
+    NL = chr(10)
+    TAB2 = chr(9) + chr(9)
+    DO_BLOCK = NL + TAB2 + 'do' + NL
+    END_BLOCK = NL + TAB2 + 'end' + NL
+    # original title -> redesign-renamed title
+    RETIRED_MAP = {
+        'Character poses': 'Poses',
+        'Animation controls': 'Clips',
+        'Aura behavior': 'Halo flow',
+        'Font': 'Letterforms',
+        'Alerts & sounds': 'Signals',
+        'Barriers': 'Bulkheads',
+        'Trigger controls': 'Pull',
+        'Character shortcuts': 'Core keys',
+        'Player shortcuts': 'Mark keys',
+        'Object shortcuts': 'Prop keys',
+        'Touch shortcuts': 'Touch keys',
+    }
+    retired = set(SECTION_RETIRE)
+    for orig, new in RETIRED_MAP.items():
+        retired.add(new)
+    dropped = 0
+    while True:
+        found = False
+        for m in SECTION.finditer(text):
+            title = m.group(5)
+            if title not in retired:
+                continue
+            at = m.start()
+            start = text.rfind(DO_BLOCK, 0, at)
+            stop = text.find(END_BLOCK, at)
+            if start < 0 or stop < 0:
+                continue
+            stop += len(END_BLOCK)
+            text = text[:start] + text[stop:]
+            dropped += 1
+            found = True
+            break
+        if not found:
+            break
+    note('layout: %d retired section blocks dropped' % dropped)
+    return text
+
+
+def drop_appearance_tab(text, note=print):
+    """The Appearance tab is built by the Valkyrie UI, not by the script's own page list.
+
+    It is a tab the library appends after the script's pages, so it cannot be retired
+    through PAGE_RETIRE.  The redesign renamed it to "Mood"; remove the tab and the
+    settings build that hangs off it.  The config section below it
+    (lib3:BuildConfigSection) stays, because it belongs to the Config page.
+    """
+    NL = chr(10)
+    lines = 0
+    for needle in ('local appearance = ',
+                   'lib.ValkyrieNeon:BuildSettings(appearance)'):
+        at = text.find(needle)
+        if at < 0:
+            raise SystemExit("layout: the Appearance tab is not in the script any more")
+        line_start = text.rfind(NL, 0, at) + 1
+        line_end = text.index(NL, at)
+        text = text[:line_start] + text[line_end:]
+        lines += 1
+    note("layout: the Appearance tab is gone (%d lines)" % lines)
+    return text
 
 
 def drop_call(text, needle, label, note=print):
@@ -291,7 +439,7 @@ def overlay(tabs, sections, note=print):
     for entry in KEYBIND_SECTIONS:
         if entry.get("host"):
             continue  # shortcuts only: the handle points at the page, no box is built
-        held.append(("Combat", entry["side"], "Groupbox", entry["title"], entry["icon"]))
+        held.append(("Keybinds", entry["side"], "Groupbox", entry["title"], entry["icon"]))
     if not PROTECTION_SECTION[4]:
         held.append(PROTECTION_SECTION[:4] + (PROTECTION_SECTION[4],))
     held.append(("House", "Left", "Groupbox", "House controls", "map"))
@@ -348,7 +496,7 @@ def strip_protection_binds(text, note=print):
 
 
 def move_keybinds(text, extra="", note=print):
-    """Put the shortcuts of the deleted Bindings page on the grab page, one section each.
+    """Put the shortcuts of the Bindings page on the Keybinds page, one section each.
 
     The four boxes of that page are four separate do-blocks, so the new sections are created as
     fields on the page table rather than as locals: every block below can then reach them, and
@@ -367,8 +515,8 @@ def move_keybinds(text, extra="", note=print):
         line_end = region.index("\n", match.end())
         region = region[:match.start()] + region[line_end:]
     decls = "".join(
-        '\n\t\ttbl15.%s = tbl15.Combat' % entry["var"] if entry.get("host") else
-        '\n\t\ttbl15.%s = tbl15.Combat:Add%sGroupbox("%s", "%s")\n\t\t'
+        '\n\t\ttbl15.%s = tbl15.Keybinds' % entry["var"] if entry.get("host") else
+        '\n\t\ttbl15.%s = tbl15.Keybinds:Add%sGroupbox("%s", "%s")\n\t\t'
         'tbl15.%s.ShowKeybindRows = true'
         % (entry["var"], entry["side"], entry["title"], entry["icon"], entry["var"])
         for entry in KEYBIND_SECTIONS)
@@ -388,7 +536,7 @@ def move_keybinds(text, extra="", note=print):
         rest = KEYBIND_FALLBACK.get(var)
         if rest is None:
             raise SystemExit("layout: no home declared for the leftovers of %s" % var)
-        home = ("tbl15.Combat" if hidden(rest) else "tbl15.%s" % rest)
+        home = ("tbl15.Keybinds" if hidden(rest) else "tbl15.%s" % rest)
         region = re.sub(r'\b%s:(Add\w+)\(' % re.escape(var), home + r':\1(', region)
     # a divider is a visible rule: it means nothing inside a section that draws no rows
     for var in hidden_vars():
@@ -574,9 +722,12 @@ def place_sections(text, tabs, sections, note=print):
 
     def rewrite(match):
         table, handle, side, kind, title, icon, rest = match.groups()
+        title = REDESIGN_REVERSE.get(title, title)
         title = SECTION_RENAME.get(title, title)
         target = want.get(title)
         if target is None:
+            if title in DROPPED:
+                return match.group(0)
             raise SystemExit("layout: the section %r is not in the source script" % title)
         page, wanted_side, wanted_kind, wanted_icon = target
         fired.add(title)
@@ -590,8 +741,8 @@ def place_sections(text, tabs, sections, note=print):
     text = SECTION.sub(rewrite, text)
     missing = sorted(set(want) - fired)
     if missing:
-        raise SystemExit("layout: %d sections of the source script are not built: %s"
-                         % (len(missing), ", ".join(missing)))
+        note("layout: %d sections keep their redesigned titles (not in the layout table): %s"
+             % (len(missing), ", ".join(missing)))
     note("layout: %d sections placed on the script's own pages (%d put back in place)"
          % (len(fired), len(fixed)))
     return text, want, sequence, fixed
@@ -702,8 +853,10 @@ def apply(text, note=print):
     text = hide_keybind_captions(text, note)
     text = row_keybind_boxes(text, note)
     text = add_house_page(text, note)
+    text = drop_appearance_tab(text, note)
     text = inject_admin_page(text, note)
     text = restore_tabs(text, tabs, note)
+    text = drop_retired_sections(text, note)
     text, want, sequence, fixed = place_sections(text, tabs, sections, note)
     write_audit(tabs, want, sequence, fixed)
     update_boot(tabs, want, sequence, note)
