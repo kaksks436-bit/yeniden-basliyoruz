@@ -1393,6 +1393,56 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 			expect("the seated state is given back with the character", false,
 				"no state refusal in the harness")
 		end
+		-- "mesala tavuk oluyorum ... o tavukta surekli bi yukarı inip cıkıyorum ... bos bos
+		-- dursam bile zıplıyo gibi duruyo, 3 cm 3 cm cıkıp iniyor" -- and the player's own answer to
+		-- it: "defense sayfasındaki anti-fling [objects noclip] onu acınca bu olmuyo".  Turning
+		-- collisions off stops the hopping, which pins it: the ride noclips the parts of both bodies
+		-- that exist when it is pressed, and a costume that dresses the player afterwards grows
+		-- limbs the ride never saw.  Those stay solid, and a body parked under another one is
+		-- pushed up by the physics correction on every step -- a few centimetres, forever.
+		if peerBody ~= nil and character ~= nil then
+			peerFrame.Health = peerFrame.MaxHealth
+			humanoid.Health = humanoid.MaxHealth
+			mouseStub.Target = peerRoot
+			MockRaycastHit = peerRoot
+			pressHold()
+			ticks(4)
+			local wing = seed(peerBody, "ChickenWing", "Part")
+			local ourWing = seed(character, "ChickenCostume", "Part")
+			wing.Transparency = 0
+			ourWing.Transparency = 0
+			ticks(24)
+			expect("a limb the costume grew mid-ride is taken out of the way",
+				wing.CanCollide == false,
+				"collide=" .. tostring(wing.CanCollide))
+			expect("our own new limb is hidden like the rest of the riding body",
+				ourWing.CanCollide == false and ourWing.Transparency == 1,
+				"collide=" .. tostring(ourWing.CanCollide)
+				.. " transparency=" .. tostring(ourWing.Transparency))
+			MockWatchWrite(wing, "CanCollide")
+			MockWatchWrite(ourWing, "Transparency")
+			ticks(24)
+			local wingWrites = MockWriteHits(wing, "CanCollide")
+			local ourWrites = MockWriteHits(ourWing, "Transparency")
+			expect("a part that is already out of the way is not rewritten every frame",
+				wingWrites == 0 and ourWrites == 0,
+				"collide=" .. wingWrites .. " transparency=" .. ourWrites)
+			-- the ride has to be stepped down before it can be let go, and both parts handed back
+			press()
+			press()
+			expect("a part that arrived mid-ride is given back as it was found",
+				wing.CanCollide == true and ourWing.Transparency == 0,
+				"collide=" .. tostring(wing.CanCollide)
+				.. " transparency=" .. tostring(ourWing.Transparency))
+			wing:Destroy()
+			ourWing:Destroy()
+		else
+			expect("a limb the costume grew mid-ride is taken out of the way", false, "no bodies")
+			expect("our own new limb is hidden like the rest of the riding body", false, "no bodies")
+			expect("a part that is already out of the way is not rewritten every frame", false,
+				"no bodies")
+			expect("a part that arrived mid-ride is given back as it was found", false, "no bodies")
+		end
 
 		-- "adam ragdoll girince infjump gibi bişi oluyo" and, one report later, "bu seferde
 		-- ragdoll girince kontrol edemiyoruz" are the same body seen from two sides.  A ragdolled

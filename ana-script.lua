@@ -19784,6 +19784,8 @@ end
 				ours[part] = true
 			end
 
+			-- every part the ride ever took -- including a costume's limbs that arrived after it
+			-- started -- is handed back with the value it was found at
 			for k, thread in controlCharacter.Parts, nil, nil do
 				if k.Parent then
 					k.CanCollide = thread.CanCollide
@@ -20068,6 +20070,31 @@ end
 
 			measure(thread, false)
 			measure(arg, true)
+			-- A body can grow new parts while the ride runs: this game dresses the player as a
+			-- chicken, and the costume's limbs are not there when the ride records the body it
+			-- hides and noclips.  Those new parts stay solid, and a body parked ten studs under
+			-- another one gets shoved back up by the physics correction on every step -- a small
+			-- endless vibration, which is exactly what the player's own anti-fling switch removes
+			-- by turning collisions off.  So anything that arrived since is adopted here, on loan
+			-- like the rest: recorded with the value it was found at and given back at the end.
+			local function adoptShapes(model, ours)
+				for _, part in ipairs(model:GetDescendants()) do
+					if part:IsA("BasePart") and part.Parent and controlCharacter.Parts[part] == nil then
+						controlCharacter.Parts[part] = {
+							CanCollide = part.CanCollide, CanQuery = part.CanQuery,
+							Transparency = part.Transparency,
+						}
+						part.CanCollide = false
+
+						if ours then
+							table.insert(controlCharacter.Ours, part)
+							part.Transparency = 1
+						else
+							part.CanQuery = false
+						end
+					end
+				end
+			end
 			humanoid.AutoRotate = false
 			currentCamera.CameraSubject = humanoid
 
@@ -20179,6 +20206,15 @@ end
 								humanoidRootPart.CFrame = CFrame.lookAt(humanoidRootPart.Position, humanoidRootPart.Position + vector.Unit)
 							end
 
+							-- looked for on a quarter second, not every frame: a costume swap is a slow
+							-- event and the walk over every part of two characters is not free
+							if controlCharacter.Shape == nil or controlCharacter.Shape <= 0 then
+								controlCharacter.Shape = 20
+								adoptShapes(thread, true)
+								adoptShapes(arg, false)
+							else
+								controlCharacter.Shape = controlCharacter.Shape - 1
+							end
 							conceal()
 							payload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)
 
