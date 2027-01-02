@@ -379,6 +379,65 @@ GIVEBACK_AFTER = '''\t\t\t\t-- the refusal was ours and only for the ride: a pla
 
 \t\t\t\tcontrolCharacter.Humanoid:Move(Vector3.zero, false)'''
 
+# a shape-shifting game puts new limbs on the body it is wearing after the ride started; the
+# ride noclied only the parts it found at the claim, so the rest stayed solid and the physics
+# correction vibrated the riding body a few centimetres up and down, forever, which is what the
+# player sees as a chicken that will not stop hopping
+ADOPT = ('before', '''\t\t\tmeasure(thread, false)
+\t\t\tmeasure(arg, true)
+\t\t\thumanoid.AutoRotate = false''')
+ADOPT_AFTER = '''\t\t\tmeasure(thread, false)
+\t\t\tmeasure(arg, true)
+\t\t\t-- A body can grow new parts while the ride runs: this game dresses the player as a
+\t\t\t-- chicken, and the costume's limbs are not there when the ride records the body it
+\t\t\t-- hides and noclips.  Those new parts stay solid, and a body parked ten studs under
+\t\t\t-- another one gets shoved back up by the physics correction on every step -- a small
+\t\t\t-- endless vibration, which is exactly what the player's own anti-fling switch removes
+\t\t\t-- by turning collisions off.  So anything that arrived since is adopted here, on loan
+\t\t\t-- like the rest: recorded with the value it was found at and given back at the end.
+\t\t\tlocal function adoptShapes(model, ours)
+\t\t\t\tfor _, part in ipairs(model:GetDescendants()) do
+\t\t\t\t\tif part:IsA(\"BasePart\") and part.Parent and controlCharacter.Parts[part] == nil then
+\t\t\t\t\t\tcontrolCharacter.Parts[part] = {
+\t\t\t\t\t\t\tCanCollide = part.CanCollide, CanQuery = part.CanQuery,
+\t\t\t\t\t\t\tTransparency = part.Transparency,
+\t\t\t\t\t\t}
+\t\t\t\t\t\tpart.CanCollide = false
+
+\t\t\t\t\t\tif ours then
+\t\t\t\t\t\t\ttable.insert(controlCharacter.Ours, part)
+\t\t\t\t\t\t\tpart.Transparency = 1
+\t\t\t\t\t\telse
+\t\t\t\t\t\t\tpart.CanQuery = false
+\t\t\t\t\t\tend
+\t\t\t\t\tend
+\t\t\t\tend
+\t\t\tend
+\t\t\thumanoid.AutoRotate = false'''
+
+SHAPE = ('before', '''\t\t\t\t\t\t\tconceal()
+\t\t\t\t\t\t\tpayload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)''')
+SHAPE_AFTER = '''\t\t\t\t\t\t\t-- looked for on a quarter second, not every frame: a costume swap is a slow
+\t\t\t\t\t\t\t-- event and the walk over every part of two characters is not free
+\t\t\t\t\t\t\tif controlCharacter.Shape == nil or controlCharacter.Shape <= 0 then
+\t\t\t\t\t\t\t\tcontrolCharacter.Shape = 20
+\t\t\t\t\t\t\t\tadoptShapes(thread, true)
+\t\t\t\t\t\t\t\tadoptShapes(arg, false)
+\t\t\t\t\t\t\telse
+\t\t\t\t\t\t\t\tcontrolCharacter.Shape = controlCharacter.Shape - 1
+\t\t\t\t\t\t\tend
+\t\t\t\t\t\t\tconceal()
+\t\t\t\t\t\t\tpayload.CFrame = humanoidRootPart.CFrame * CFrame.new(0, -10, 0)'''
+
+GIVENBACK = ('before', '''\t\t\tfor k, thread in controlCharacter.Parts, nil, nil do
+\t\t\t\tif k.Parent then
+\t\t\t\t\tk.CanCollide = thread.CanCollide''')
+GIVENBACK_AFTER = '''\t\t\t-- every part the ride ever took -- including a costume's limbs that arrived after it
+\t\t\t-- started -- is handed back with the value it was found at
+\t\t\tfor k, thread in controlCharacter.Parts, nil, nil do
+\t\t\t\tif k.Parent then
+\t\t\t\t\tk.CanCollide = thread.CanCollide'''
+
 RULES = (
     ("the ride takes a hold mode", SIGNATURE, SIGNATURE_AFTER),
     ("the two variants switch between each other", GUARD, GUARD_AFTER),
@@ -393,6 +452,9 @@ RULES = (
     ("the ride does not take the slot back through ownership either", YIELD, YIELD_AFTER),
     ("the ride refuses the seated state the grab weld puts the target in", SEAT, SEAT_AFTER),
     ("the seated state is given back with the character", GIVEBACK, GIVEBACK_AFTER),
+    ("a body that grows parts mid-ride is noclipped too", ADOPT, ADOPT_AFTER),
+    ("the new parts are looked for on a schedule, not every frame", SHAPE, SHAPE_AFTER),
+    ("parts that arrived mid-ride are given back as they were found", GIVENBACK, GIVENBACK_AFTER),
     ("the ride spends the press on one frame", DRIVE, DRIVE_AFTER),
 )
 
@@ -441,6 +503,11 @@ def apply(text):
          "nothing stops the ridden body from looking seated"),
         ("SetStateEnabled(Enum.HumanoidStateType.Seated, true)",
          "the seated state is never given back to a released player"),
+        ("local function adoptShapes(model, ours)",
+         "a costume that arrives after the ride started is never taken out of the way"),
+        ("adoptShapes(thread, true)", "our own new limbs stay solid and visible mid-ride"),
+        ("adoptShapes(arg, false)", "the ridden body's new limbs stay solid mid-ride"),
+        ("controlCharacter.Shape = 20", "the shape of both bodies would be walked every frame"),
         ("system.IsRagdolled(humanoid) then", "a ragdolled target is driven on top of its own forces"),
         ("system.StandTarget(humanoid.Parent, humanoid)",
          "a ragdolled target is left on the ground instead of stood back up"),
@@ -472,6 +539,8 @@ def apply(text):
                          % LABEL)
     if body.count("system.HoldBusy(humanoidRootPart)") < 2:
         raise SystemExit("%s: one of the two grab fires ignores the shared grab slot" % LABEL)
+    if body.count("adoptShapes(thread, true)") != 1 or body.count("adoptShapes(arg, false)") != 1:
+        raise SystemExit("%s: the mid-ride shape check would run more than once per frame" % LABEL)
     if body.count("if humanoid.Sit or humanoid:GetState()") != 1:
         raise SystemExit("%s: the seated pose would be rewritten on every single frame" % LABEL)
     if body.count("if controlCharacter.SeatOff == nil then") != 1:
