@@ -1339,6 +1339,60 @@ if controlBind ~= nil and myRoot ~= nil and peerRoot ~= nil and peerFrame ~= nil
 		if crate ~= nil then
 			crate:Destroy()
 		end
+		-- two shapes the yielding hold leaves behind.  First: the ride also asks for the body back
+		-- every twentieth frame through system.SNO, and that call reaches into the game's own grab
+		-- from the inside -- without the same guard an object stayed in the player's hands for at
+		-- most nineteen frames, which is the "şimdi oldu, az önce oldu" flicker.  Second: a body the
+		-- game holds with a grab weld is read by the engine as sitting on something, and the Seated
+		-- state is what the animation plays off -- "oyuncu hep oturuyo gözüküyo ... zıplayınca
+		-- 1-2 saniyeliğine yürüyo gibi gözüküyo" is that state, and a jump is the only thing that
+		-- ever escaped it.
+		if slot ~= nil and slot.Weld ~= nil and MockFiresOn ~= nil and MockStateRefused ~= nil then
+			peerFrame.Health = peerFrame.MaxHealth
+			mouseStub.Target = peerRoot
+			MockRaycastHit = peerRoot
+			crate = seed(slot.Parts, "WoodenCrate", "Part")
+			pressHold()
+			ticks(8)
+			expect("the ride takes the seated state away from the body it is holding",
+				MockStateRefused(peerFrame, Enum.HumanoidStateType.Seated) == true,
+				"refused=" .. tostring(MockStateRefused(peerFrame, Enum.HumanoidStateType.Seated)))
+
+			-- a body left in the seated pose is stood out of it, and a body that is already walking
+			-- is left alone: the push happens on the pose, not on every frame
+			peerFrame.Sit = true
+			peerFrame.State = Enum.HumanoidStateType.Seated
+			local pushedBefore = MockStateAsk(peerFrame)
+			ticks(3)
+			local pushedAfter = MockStateAsk(peerFrame)
+			expect("a target left in the seated pose is stood out of it",
+				peerFrame.Sit == false and pushedAfter > pushedBefore
+				and peerFrame.State ~= Enum.HumanoidStateType.Seated,
+				"sit=" .. tostring(peerFrame.Sit) .. " asks=" .. (pushedAfter - pushedBefore)
+				.. " state=" .. tostring(peerFrame.State))
+			local idleBefore = MockStateAsk(peerFrame)
+			ticks(12)
+			expect("a target that is already walking is not pushed every frame",
+				MockStateAsk(peerFrame) == idleBefore,
+				"asks=" .. (MockStateAsk(peerFrame) - idleBefore))
+
+			-- the ride has to be stepped down before it can be let go: the first press switches the
+			-- hold back to the plain ride, the second one ends it and calls the restore
+			press()
+			press()
+			expect("the seated state is given back with the character",
+				MockStateRefused(peerFrame, Enum.HumanoidStateType.Seated) == false,
+				"still refused")
+		else
+			expect("the ride takes the seated state away from the body it is holding", false,
+				"no state refusal in the harness")
+			expect("a target left in the seated pose is stood out of it", false,
+				"no state refusal in the harness")
+			expect("a target that is already walking is not pushed every frame", false,
+				"no state refusal in the harness")
+			expect("the seated state is given back with the character", false,
+				"no state refusal in the harness")
+		end
 
 		-- "adam ragdoll girince infjump gibi bişi oluyo" and, one report later, "bu seferde
 		-- ragdoll girince kontrol edemiyoruz" are the same body seen from two sides.  A ragdolled

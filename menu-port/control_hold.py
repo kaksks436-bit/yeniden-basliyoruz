@@ -166,7 +166,7 @@ RESTORE_AFTER = '''\t\t\t-- our own parts are only on loan: the "Invisible (Ever
 \t\t\tend'''
 
 RAGDOLL = ("before", '''\t\tsystem.ControlCharacter = function(arg, options)''')
-RAGDOLL_AFTER = '''\t\t-- The game's grab system keeps a single slot: workspace.GrabParts.GrabPart is\n\t\t-- welded to whatever the local player is holding, and system.Grab is only one\n\t\t-- SetNetworkOwner fire.  So a ride that re-fires it every frame takes that slot back for\n\t\t-- itself on every frame, and nothing else in the world can be held: the player grabs the\n\t\t-- body they are riding instead of the object under their hands.  The ride asks this first\n\t\t-- and hands its own line back for as long as the slot belongs to something else.\n\t\tsystem.HoldBusy = function(root)\n\t\t\tlocal grabParts = workspace:FindFirstChild("GrabParts")\n\t\t\tif grabParts == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal grabPart = grabParts:FindFirstChild("GrabPart")\n\t\t\tif grabPart == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal grabWeld = grabPart:FindFirstChildOfClass("WeldConstraint")\n\t\t\tif grabWeld == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal held = grabWeld.Part1\n\t\t\tif held == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\treturn held ~= root\n\t\tend\n\n\t\tlocal ridePhysicsState = nil
+RAGDOLL_AFTER = '''\t\t-- The game's grab system keeps a single slot: workspace.GrabParts.GrabPart is\n\t\t-- welded to whatever the local player is holding, and system.Grab is only one\n\t\t-- SetNetworkOwner fire.  So a ride that re-fires it every frame takes that slot back for\n\t\t-- itself on every frame, and nothing else in the world can be held: the player grabs the\n\t\t-- body they are riding instead of the object under their hands.  The ride asks this first\n\t\t-- and hands its own line back for as long as the slot belongs to something else.\n\t\tsystem.HoldBusy = function(root)\n\t\t\tlocal grabParts = workspace:FindFirstChild("GrabParts")\n\t\t\tif grabParts == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal grabPart = grabParts:FindFirstChild("GrabPart")\n\t\t\tif grabPart == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal grabWeld = grabPart:FindFirstChildOfClass("WeldConstraint")\n\t\t\tif grabWeld == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\tlocal held = grabWeld.Part1\n\t\t\tif held == nil or held.Parent == nil then\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\treturn held ~= root\n\t\tend\n\n\t\tlocal ridePhysicsState = nil
 \t\tpcall(function()
 \t\t\tridePhysicsState = Enum.HumanoidStateType.Physics
 \t\tend)
@@ -329,6 +329,56 @@ DRIVE_AFTER = (
     "\t\t\t\t\t\tcontrolCharacter.JumpQueued = false\n\n"
 ) + DRIVE_TAIL
 
+# the ride's ownership ask reaches into the game's own grab: system.SNO re-fires system.Grab
+# from inside itself while the body is not ours, so it takes the single slot back off whatever
+# the player is holding -- every twentieth frame, which is how an object still never stayed
+# in the player's hands while a ride was running
+YIELD = ('before', '''\t\t\t\t\t\t\tif missed % 20 == 1 then''')
+YIELD_AFTER = '''\t\t\t\t\t\t\t-- and not while the slot belongs to something else: asking for the body back
+\t\t\t\t\t\t\t-- reaches into the game's own grab, which would tear the object out of the
+\t\t\t\t\t\t\t-- player's hands on the very frame they picked it up
+\t\t\t\t\t\t\tif missed % 20 == 1 and not system.HoldBusy(humanoidRootPart) then'''
+
+# a ridden body is held by the game's own grab weld, and the engine reads a welded humanoid
+# as sitting on something: the Seated state is what drives the animation, so the target
+# looked seated the whole ride and only walked while a jump forced another state
+SEAT = ('before', '''\t\t\t\t\t\t\tcurrentCamera.CameraSubject = humanoid
+\t\t\t\t\t\t\thumanoid.Sit = false''')
+SEAT_AFTER = '''\t\t\t\t\t\t\tcurrentCamera.CameraSubject = humanoid
+\t\t\t\t\t\t\thumanoid.Sit = false
+
+\t\t\t\t\t\t\t-- \u201eoyuncu hep oturuyo g\u00f6z\u00fck\u00fcyo ... y\u00fcr\u00fcyo gibi g\u00f6sterebilir misin\u201d: a body
+\t\t\t\t\t\t\t-- the game holds with a grab weld is treated by the engine as sitting on
+\t\t\t\t\t\t\t-- something, and the Seated state is what the animation controller plays off
+\t\t\t\t\t\t\t-- -- which is exactly why a jump showed a walking player for a second and a
+\t\t\t\t\t\t\t-- half before the state pulled them back down.  The ride refuses the state for
+\t\t\t\t\t\t\t-- as long as it rides, once, and only for as long as it rides.
+\t\t\t\t\t\t\tif controlCharacter.SeatOff == nil then
+\t\t\t\t\t\t\t\tcontrolCharacter.SeatOff = true
+\t\t\t\t\t\t\t\tpcall(function()
+\t\t\t\t\t\t\t\t\thumanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+\t\t\t\t\t\t\t\tend)
+\t\t\t\t\t\t\tend
+\t\t\t\t\t\t\t-- a body already in the seated pose is stood out of it, and only while it is
+\t\t\t\t\t\t\t-- actually seated: a target that is walking is never pushed
+\t\t\t\t\t\t\tif humanoid.Sit or humanoid:GetState() == Enum.HumanoidStateType.Seated then
+\t\t\t\t\t\t\t\thumanoid.Sit = false
+\t\t\t\t\t\t\t\tpcall(humanoid.ChangeState, humanoid, Enum.HumanoidStateType.Running)
+\t\t\t\t\t\t\tend'''
+
+# and the refusal is on loan: ending the ride gives the state back
+GIVEBACK = ('before', '''\t\t\t\tcontrolCharacter.Humanoid:Move(Vector3.zero, false)''')
+GIVEBACK_AFTER = '''\t\t\t\t-- the refusal was ours and only for the ride: a player who is given back has to be
+\t\t\t\t-- able to sit in a chair again
+\t\t\t\tif controlCharacter.SeatOff then
+\t\t\t\t\tcontrolCharacter.SeatOff = nil
+\t\t\t\t\tpcall(function()
+\t\t\t\t\t\tcontrolCharacter.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+\t\t\t\t\tend)
+\t\t\t\tend
+
+\t\t\t\tcontrolCharacter.Humanoid:Move(Vector3.zero, false)'''
+
 RULES = (
     ("the ride takes a hold mode", SIGNATURE, SIGNATURE_AFTER),
     ("the two variants switch between each other", GUARD, GUARD_AFTER),
@@ -340,6 +390,9 @@ RULES = (
     ("the ride can tell a ragdolled body", RAGDOLL, RAGDOLL_AFTER),
     ("a ragdolled target is left to the game's own forces", REST, REST_AFTER),
     ("a jump press is armed, not stuck", PULSE, PULSE_AFTER),
+    ("the ride does not take the slot back through ownership either", YIELD, YIELD_AFTER),
+    ("the ride refuses the seated state the grab weld puts the target in", SEAT, SEAT_AFTER),
+    ("the seated state is given back with the character", GIVEBACK, GIVEBACK_AFTER),
     ("the ride spends the press on one frame", DRIVE, DRIVE_AFTER),
 )
 
@@ -382,6 +435,12 @@ def apply(text):
         ("return held ~= root", "the ride does not tell its own line from somebody else's hold"),
         ("pcall(system.RNO, humanoidRootPart)",
          "a yielding ride keeps the grab line it never gave up"),
+        ("if missed % 20 == 1 and not system.HoldBusy(humanoidRootPart) then",
+         "the ownership ask still reaches into the shared grab slot"),
+        ("SetStateEnabled(Enum.HumanoidStateType.Seated, false)",
+         "nothing stops the ridden body from looking seated"),
+        ("SetStateEnabled(Enum.HumanoidStateType.Seated, true)",
+         "the seated state is never given back to a released player"),
         ("system.IsRagdolled(humanoid) then", "a ragdolled target is driven on top of its own forces"),
         ("system.StandTarget(humanoid.Parent, humanoid)",
          "a ragdolled target is left on the ground instead of stood back up"),
@@ -413,6 +472,10 @@ def apply(text):
                          % LABEL)
     if body.count("system.HoldBusy(humanoidRootPart)") < 2:
         raise SystemExit("%s: one of the two grab fires ignores the shared grab slot" % LABEL)
+    if body.count("if humanoid.Sit or humanoid:GetState()") != 1:
+        raise SystemExit("%s: the seated pose would be rewritten on every single frame" % LABEL)
+    if body.count("if controlCharacter.SeatOff == nil then") != 1:
+        raise SystemExit("%s: the seated state would be refused on every single frame" % LABEL)
     if "if controlCharacter.Grabbed then" not in body:
         raise SystemExit("%s: the ride would hand its grab line back on every frame" % LABEL)
     if body.count("pcall(system.Grab, humanoidRootPart)") < 2:
